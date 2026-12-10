@@ -11,6 +11,7 @@ import platform
 import struct
 import subprocess
 import sys
+import tempfile
 import threading
 import time
 
@@ -298,6 +299,38 @@ def test_code_cache_api():
                       < int(line.split()[0].split("-")[1], 16)), "")
         check("W^X: trang đã seal không ghi được", perms[:3], "r-x")
     code_free(page, 4096)
+
+
+def test_syscalls():
+    # ID, cờ và errno theo chuẩn AXP: một đoạn mã đúng cho mọi OS
+    READ, WRITE, OPENAT, CLOSE, SOCKET, KILL = 0, 1, 2, 3, 8, 13
+    AT_FDCWD, CREATE_TRUNC_WRITE = -100, 1 | 0x40 | 0x200
+    call = api("axp_sys", I, U, I, I, I, I, I, I)
+
+    def sys_(number, *args):
+        return call(number, *args, *[0] * (6 - len(args)))
+
+    with tempfile.TemporaryDirectory() as tmp:
+        path = C.create_string_buffer(os.path.join(tmp, "dữ liệu.txt").encode())
+        text = C.create_string_buffer(b"axp syscall", 11)
+        got = C.create_string_buffer(64)
+        fd = sys_(OPENAT, AT_FDCWD, C.addressof(path), CREATE_TRUNC_WRITE, 0o644)
+        check("sys openat tạo file", fd > 2, True)
+        check("sys write file", sys_(WRITE, fd, C.addressof(text), 11), 11)
+        check("sys close", sys_(CLOSE, fd), 0)
+        fd = sys_(OPENAT, AT_FDCWD, C.addressof(path), 0)
+        check("sys read file", (sys_(READ, fd, C.addressof(got), 64), got.value),
+              (11, b"axp syscall"))
+        check("sys read cuối file", sys_(READ, fd, C.addressof(got), 64), 0)
+        sys_(CLOSE, fd)
+        missing = C.create_string_buffer(os.path.join(tmp, "khong-co").encode())
+        check("sys openat thiếu file -> -ENOENT",
+              sys_(OPENAT, AT_FDCWD, C.addressof(missing), 0), -2)
+    sock = sys_(SOCKET, 2, 1, 0)
+    check("sys socket", sock > 2, True)
+    check("sys close socket", sys_(CLOSE, sock), 0)
+    check("sys kill 0 (process còn sống)", sys_(KILL, os.getpid(), 0), 0)
+    check("sys id không tồn tại -> -ENOSYS", sys_(99), -38)
 
 
 def test_arena_api():

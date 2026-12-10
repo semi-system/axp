@@ -108,3 +108,22 @@ jobs:
         env:
           AXP_FIBER_MAX_MS: ${{ matrix.fiber_ms }}
         run: python3 tests/layer1/run_tests.py build/macos-${{ matrix.arch }} build/bytecode ${{ matrix.jit }}
+
+  layer1-windows-arm64:
+    needs: layer1-x86_64
+    runs-on: windows-11-arm
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/download-artifact@v8
+        with:
+          name: axp-bytecode
+          path: build/bytecode
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.12"
+          architecture: arm64
+      - name: Build
+        shell: bash
+        run: sh tools/build_windows_arm64.sh
+      - name: Test
+        run: python tests/layer1/run_tests.py build/windows-arm64 build/bytecode jit_arm64.axbc

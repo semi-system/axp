@@ -60,3 +60,9 @@ C(ffi_aligned):
 #ifdef __ELF__
 .section .note.GNU-stack, "", %progbits
 #endif
+
+#ifdef _WIN32
+.section .drectve,"yn"
+.ascii " -export:ffi_sum8 -export:ffi_sum10 -export:ffi_mix"
+.ascii " -export:ffi_neg32 -export:ffi_aligned"
+#endif

@@ -15,6 +15,8 @@
 
 #if defined(__APPLE__)
 #include "sys_macos.inc"
+#elif defined(_WIN32)
+#include "sys_windows.inc"
 #else
 #include "sys_linux.inc"
 #endif
@@ -153,6 +155,8 @@ vm_leave:
 #include "codecache.inc"
 #if defined(__APPLE__)
 #include "io_kqueue.inc"
+#elif defined(_WIN32)
+#include "io_iocp.inc"
 #else
 #include "uring.inc"
 #endif
@@ -160,4 +164,16 @@ vm_leave:
 
 #ifdef __ELF__
 .section .note.GNU-stack, "", %progbits
+#endif
+
+#ifdef _WIN32
+// Danh sách export của libaxp.dll
+.section .drectve,"yn"
+.ascii " -export:axp_vm_run -export:axp_vm_run_ex -export:axp_sys"
+.ascii " -export:axp_arena_create -export:axp_arena_alloc"
+.ascii " -export:axp_arena_reset -export:axp_arena_destroy"
+.ascii " -export:axp_fiber_switch -export:axp_fiber_make -export:__axp_ffi"
+.ascii " -export:axp_code_alloc -export:axp_code_seal -export:axp_code_free"
+.ascii " -export:axp_uring_init -export:axp_uring_submit"
+.ascii " -export:axp_uring_wait -export:axp_uring_close"
 #endif
