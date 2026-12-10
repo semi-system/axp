@@ -114,7 +114,7 @@ test: all
 	$(call reject,truncated,$(OUT)/truncated.axbc)
 	@! $(READELF) -d $(OUT)/libaxp.so | grep -q NEEDED && echo "PASS no libc"
 ifeq ($(PYTHON_TEST),1)
-	@python3 -I $(T)/test_vm.py $(OUT) $(BC)
+	@python3 -I -u -X faulthandler $(T)/test_vm.py $(OUT) $(BC)
 endif
 
 clean:
