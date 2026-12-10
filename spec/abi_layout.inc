@@ -115,3 +115,4 @@ AXP_ERR_DIV0        = -4        ; division by zero
 AXP_ERR_STACK       = -5        ; call stack / register stack overflow
 AXP_ERR_TYPE        = -6        ; operand is the wrong kind of handle
 AXP_ERR_FIBER       = -7        ; switched to a finished fiber / invalid fiber free
+AXP_ERR_ALIGN       = -8        ; unaligned atomic access

@@ -120,3 +120,48 @@ op_mem_store:
 .Lstore64:
     str     x2, [x0]
     NEXT
+
+// x<n> = R[operand].payload + imm32, trapping if not 8-byte aligned
+.macro ATOMIC_ADDRESS n, pos
+    RADDR   \n, \pos
+    ldr     x\n, [x\n]
+    ldrsw   x9, [VIP, #4]
+    add     x\n, x\n, x9
+    tst     x\n, #7
+    b.ne    vm_err_align
+.endm
+
+.balign 16
+op_atomic_load:
+    ATOMIC_ADDRESS 1, 2
+    RADDR   0, 1
+    ldar    x2, [x1]
+    str     x2, [x0]
+    SETTYPE x0, AXP_T_INT
+    NEXT
+
+.balign 16
+op_atomic_store:
+    ATOMIC_ADDRESS 0, 1
+    RADDR   1, 2
+    ldr     x2, [x1]
+    stlr    x2, [x0]
+    NEXT
+
+.balign 16
+op_atomic_cas:
+    ATOMIC_ADDRESS 1, 2
+    RADDR   2, 3
+    ldr     x2, [x2]                        // new value
+    RADDR   0, 1
+    ldr     x3, [x0]                        // expected
+1:  ldaxr   x4, [x1]
+    cmp     x4, x3
+    b.ne    2f
+    stlxr   w5, x2, [x1]
+    cbnz    w5, 1b
+    b       3f
+2:  clrex
+3:  str     x4, [x0]                        // old value
+    SETTYPE x0, AXP_T_INT
+    NEXT

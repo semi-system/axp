@@ -86,6 +86,9 @@ vm_err_stack:
 vm_err_type:
     mov     rax, AXP_ERR_TYPE
     jmp     vm_leave
+vm_err_align:
+    mov     rax, AXP_ERR_ALIGN
+    jmp     vm_leave
 vm_err_fiber:
     mov     rax, AXP_ERR_FIBER
     jmp     vm_leave
@@ -101,6 +104,9 @@ vm_jump_table:
     dq op_arena_new, op_arena_alloc, op_arena_reset
     dq op_mem_load, op_mem_store
     dq op_fiber_switch, op_syscall, op_ffi_call
+    dq op_mod_i64, op_and_i64, op_or_i64, op_xor_i64
+    dq op_shl_i64, op_shr_i64, op_sar_i64, op_i2f, op_f2i
+    dq op_atomic_load, op_atomic_store, op_atomic_cas
 assert ($ - vm_jump_table) / 8 = AXP_OP_COUNT
 
 TEXT_SECTION

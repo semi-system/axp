@@ -123,3 +123,43 @@ op_mem_store:
 .w64:
     mov     [rax], rsi
     NEXT
+
+; reg = R[operand].payload + imm32, trapping if not 8-byte aligned
+macro ATOMIC_ADDRESS reg, pos
+{
+    OPERAND ecx, pos
+    mov     reg, [VM_REGS + rcx]
+    movsxd  rcx, dword [VM_IP + 4]
+    add     reg, rcx
+    test    reg, 7
+    jnz     vm_err_align
+}
+
+align 16
+op_atomic_load:
+    ATOMIC_ADDRESS rdx, 2
+    OPERAND eax, 1
+    mov     rdx, [rdx]                      ; x86 loads are already acquire
+    mov     [VM_REGS + rax], rdx
+    mov     qword [VM_REGS + rax + ZVAL_TYPE], AXP_T_INT
+    NEXT
+
+align 16
+op_atomic_store:
+    ATOMIC_ADDRESS rdx, 1
+    OPERAND eax, 2
+    mov     rax, [VM_REGS + rax]
+    xchg    [rdx], rax                      ; locked: sequentially consistent
+    NEXT
+
+align 16
+op_atomic_cas:
+    ATOMIC_ADDRESS rdx, 2
+    OPERAND ecx, 3
+    mov     rcx, [VM_REGS + rcx]            ; new value
+    OPERAND r8d, 1
+    mov     rax, [VM_REGS + r8]             ; expected
+    lock cmpxchg [rdx], rcx
+    mov     [VM_REGS + r8], rax             ; old value
+    mov     qword [VM_REGS + r8 + ZVAL_TYPE], AXP_T_INT
+    NEXT

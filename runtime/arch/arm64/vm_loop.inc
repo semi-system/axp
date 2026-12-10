@@ -74,6 +74,9 @@ vm_err_stack:
 vm_err_type:
     mov     x0, #AXP_ERR_TYPE
     b       vm_leave
+vm_err_align:
+    mov     x0, #AXP_ERR_ALIGN
+    b       vm_leave
 vm_err_fiber:
     mov     x0, #AXP_ERR_FIBER
     b       vm_leave
@@ -90,6 +93,9 @@ vm_jump_table:
     .quad op_arena_new, op_arena_alloc, op_arena_reset
     .quad op_mem_load, op_mem_store
     .quad op_fiber_switch, op_syscall, op_ffi_call
+    .quad op_mod_i64, op_and_i64, op_or_i64, op_xor_i64
+    .quad op_shl_i64, op_shr_i64, op_sar_i64, op_i2f, op_f2i
+    .quad op_atomic_load, op_atomic_store, op_atomic_cas
 #ifdef __ELF__
 .if (. - vm_jump_table) / 8 != AXP_OP_COUNT
     .error "jump table does not match spec/isa.inc"

@@ -70,7 +70,7 @@ The verifier only rejects structurally invalid bytecode. It is **not a sandbox**
 
 ## Layout
 
-- `spec/`: ABI layout, the 28 opcodes (with semantics), logical syscall IDs
+- `spec/`: ABI layout, the 40 opcodes (with semantics), logical syscall IDs
 - `runtime/arch/x86_64/` (FASM), `runtime/arch/arm64/` (GNU/clang assembler): CPU and OS specific code (`sys_*`, `io_*`, `fiber_*`, `ffi_*`)
 - The two architecture directories are separate implementations of the same behavior (`verify.inc`, `io_iocp.inc`, `io_kqueue.inc`, `uring.inc`, ...). Change both together and add a case to the shared `tests/layer1/test_vm.py`.
 - `tests/layer1/`: runners, hand-written bytecode, ctypes test suite

@@ -1,5 +1,5 @@
 ; =============================================================================
-; AXP ISA: 28 opcodes, each instruction a fixed 64 bits
+; AXP ISA: 40 opcodes, each instruction a fixed 64 bits
 ;
 ;   byte 0   byte 1   byte 2   byte 3   byte 4..7
 ;   [ op ]   [ A  ]   [ B  ]   [ C  ]   [ imm32 (signed) ]
@@ -39,7 +39,20 @@ OP_SYSCALL          = 26    ; R[A] = AXP_SYS_<imm32>(R[B] .. R[B+C-1])
 OP_FFI_CALL         = 27    ; R[A] = (function at R[A])(R[B] .. R[B+C-1])
                             ; imm = AXP_FFI_RET_*
 
-AXP_OP_COUNT        = 28
+OP_MOD_I64          = 28    ; R[A] = R[B] % R[C], sign of R[B]; mod 0 -> AXP_ERR_DIV0
+OP_AND_I64          = 29
+OP_OR_I64           = 30
+OP_XOR_I64          = 31
+OP_SHL_I64          = 32    ; shift count is taken modulo 64
+OP_SHR_I64          = 33    ; logical
+OP_SAR_I64          = 34    ; arithmetic
+OP_I2F              = 35    ; R[A] = float(R[B])
+OP_F2I              = 36    ; truncates; saturates out of range, NaN -> 0
+OP_ATOMIC_LOAD      = 37    ; R[A] = mem64[R[B] + imm]        (sequentially consistent,
+OP_ATOMIC_STORE     = 38    ; mem64[R[A] + imm] = R[B]         address 8-byte aligned,
+OP_ATOMIC_CAS       = 39    ; expect R[A], address R[B] + imm, new R[C]; R[A] = old
+
+AXP_OP_COUNT        = 40
 AXP_INS_SIZE        = 8
 
 ; Widths of MEM_LOAD / MEM_STORE

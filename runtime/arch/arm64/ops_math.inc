@@ -93,3 +93,42 @@ F64_OP op_div_f64, fdiv
 CMP_OP op_cmp_eq, eq, eq
 CMP_OP op_cmp_lt, lt, mi
 CMP_OP op_cmp_le, le, ls
+
+.balign 16
+op_mod_i64:
+    OPERANDS3
+    ldr     x3, [x1]
+    ldr     x4, [x2]
+    cbz     x4, vm_err_div0
+    sdiv    x5, x3, x4
+    msub    x3, x5, x4, x3                  // INT64_MIN % -1 = 0
+    str     x3, [x0]
+    SETTYPE x0, AXP_T_INT
+    NEXT
+
+I64_OP op_and_i64, and
+I64_OP op_or_i64, orr
+I64_OP op_xor_i64, eor
+I64_OP op_shl_i64, lsl                      // register shifts use the count modulo 64
+I64_OP op_shr_i64, lsr
+I64_OP op_sar_i64, asr
+
+.balign 16
+op_i2f:
+    RADDR   0, 1
+    RADDR   1, 2
+    ldr     x2, [x1]
+    scvtf   d0, x2
+    str     d0, [x0]
+    SETTYPE x0, AXP_T_FLOAT
+    NEXT
+
+.balign 16
+op_f2i:
+    RADDR   0, 1
+    RADDR   1, 2
+    ldr     d0, [x1]
+    fcvtzs  x2, d0                          // saturates, NaN -> 0
+    str     x2, [x0]
+    SETTYPE x0, AXP_T_INT
+    NEXT

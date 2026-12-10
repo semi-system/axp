@@ -31,11 +31,12 @@ NATIVE_ADD = (struct.pack("<II", 0x8B010000, 0xD65F03C0) if ARM64
 
 (HALT, NOP, LOADI, LOADK, MOV, ADD, SUB, MUL, DIV, FADD, FSUB, FMUL, FDIV,
  EQ, LT, LE, JMP, JF, CALL, RET, ANEW, AALLOC, ARESET, LOAD, STORE, FIBER,
- SYSCALL, FFI) = range(28)
+ SYSCALL, FFI, MOD, AND, OR, XOR, SHL, SHR, SAR, I2F, F2I,
+ ALOAD, ASTORE, CAS) = range(40)
 SPAWN, SWAP, SELF, FREE = range(4)
 T_NULL, T_BOOL, T_INT, T_FLOAT, T_STR = range(5)
 T_PTR = 9
-ERR_FORMAT, ERR_VERIFY, ERR_NOMEM, ERR_DIV0, ERR_STACK, ERR_TYPE, ERR_FIBER = range(-1, -8, -1)
+ERR_FORMAT, ERR_VERIFY, ERR_NOMEM, ERR_DIV0, ERR_STACK, ERR_TYPE, ERR_FIBER, ERR_ALIGN = range(-1, -9, -1)
 
 
 class Zval(C.Structure):
@@ -130,6 +131,59 @@ def test_math():
     rc, r = run([ins(LOADK, 1, imm=0), ins(LOADK, 2, imm=1), ins(FADD, 3, 1, 2),
                  ins(FSUB, 4, 1, 2), ins(FMUL, 5, 1, 2), ins(FDIV, 6, 1, 2), END], [7.5, 2.5])
     check("f64 add/sub/mul/div", [r[n].f for n in (3, 4, 5, 6)], [10.0, 5.0, 18.75, 3.0])
+
+
+def test_integer_extensions():
+    values = [0, 1, -1, 7, -7, 63, 64, 2**62, -2**63, 2**63 - 1]
+
+    def signed(v):
+        return (v + 2**63) % 2**64 - 2**63
+
+    def rem(a, b):  # C semantics: the sign follows the dividend
+        r = abs(a) % abs(b)
+        return -r if a < 0 else r
+
+    wrong = []
+    for x in values:
+        for y in values:
+            ops = [AND, OR, XOR, SHL, SHR, SAR] + ([MOD] if y else [])
+            code = [ins(LOADK, 1, imm=0), ins(LOADK, 2, imm=1)]
+            code += [ins(op, 3 + n, 1, 2) for n, op in enumerate(ops)]
+            rc, r = run(code + [END], [x, y], out=10)
+            expected = [x & y, x | y, x ^ y, signed(x << (y & 63)),
+                        signed((x % 2**64) >> (y & 63)), x >> (y & 63)]
+            expected += [rem(x, y)] if y else []
+            if rc or [r[3 + n].i for n in range(len(ops))] != expected:
+                wrong.append((x, y))
+    check("MOD / AND / OR / XOR / SHL / SHR / SAR", wrong, [])
+    check("mod by zero", run([li(1, 1), li(2, 0), ins(MOD, 3, 1, 2), END])[0], ERR_DIV0)
+
+
+def test_conversions():
+    rc, r = run([li(1, -5), ins(I2F, 2, 1), END])
+    check("I2F", (r[2].f, r[2].t), (-5.0, T_FLOAT))
+    cases = [(2.9, 2), (-2.9, -2), (math.nan, 0), (math.inf, 2**63 - 1),
+             (-math.inf, -2**63), (1e300, 2**63 - 1), (-1e300, -2**63), (-2.0**63, -2**63)]
+    wrong = []
+    for value, expected in cases:
+        rc, r = run([ins(LOADK, 1, imm=0), ins(F2I, 2, 1), END], [value])
+        if (r[2].i, r[2].t) != (expected, T_INT):
+            wrong.append((value, r[2].i))
+    check("F2I truncates, saturates, NaN -> 0", wrong, [])
+
+
+def test_atomics():
+    code = [li(1, 4096), ins(ANEW, 2, 1), li(3, 16), ins(AALLOC, 4, 2, 3),
+            li(5, 10), ins(ASTORE, 4, 5, 0, 8), ins(ALOAD, 10, 4, 0, 8),
+            li(11, 10), li(6, 20), ins(CAS, 11, 4, 6, 8),     # succeeds
+            li(12, 10), li(7, 30), ins(CAS, 12, 4, 7, 8),     # fails
+            ins(ALOAD, 13, 4, 0, 8), END]
+    rc, r = run(code, out=16)
+    check("atomic load/store/CAS", (rc, r[10].i, r[11].i, r[12].i, r[13].i), (0, 10, 10, 20, 20))
+    for name, instruction in [("load", ins(ALOAD, 5, 4, 0, 4)), ("store", ins(ASTORE, 4, 5, 0, 4)),
+                              ("CAS", ins(CAS, 5, 4, 5, 4))]:
+        check(f"unaligned atomic {name} traps",
+              run(code[:4] + [instruction, END])[0], ERR_ALIGN)
 
 
 def test_compare():
@@ -237,7 +291,7 @@ def test_no_leak():
 
 def test_verifier():
     cases = {
-        "unknown opcode": [ins(28), END],
+        "unknown opcode": [ins(40), END],
         "LOADK out of pool": [ins(LOADK), END],
         "jump past the end": [ins(JMP, imm=2), END],
         "jump before the start": [ins(JMP, imm=-1), END],
