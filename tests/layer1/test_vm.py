@@ -248,7 +248,7 @@ def test_ffi():
 
 def test_code_cache_api():
     page = code_alloc(4096)
-    C.memmove(page, b"\x48\x8d\x04\x37\xc3", 5)
+    C.memmove(page, NATIVE_ADD, len(NATIVE_ADD))
     check("code_seal", code_seal(page, 4096), 0)
     add = C.CFUNCTYPE(I, I, I)(page)
     check("gọi mã trong code cache", add(40, 2), 42)
