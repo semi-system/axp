@@ -1,5 +1,6 @@
 #!/bin/sh
 # axp run FILE [ARGUMENT...] | axp build FILE... [-o OUTPUT]
+# axp build --single [--os linux] [--arch ARCH] FILE... -o OUTPUT
 here=$(cd "$(dirname "$0")" && pwd)
 if [ -x "$here/bin/axp-runner" ] && [ -f "$here/lib/axpc.axbc" ] && [ -d "$here/lib/stdlib" ]; then
     runner=$here/bin/axp-runner
@@ -18,4 +19,12 @@ else
     root=$here
 fi
 [ -x "$runner" ] || { echo "runner not found: $runner (build Layer 1 first)" >&2; exit 1; }
+if [ "${1-}" = "build" ] && [ "${2-}" = "--single" ]; then
+    if [ "$(uname -s)" != "Linux" ]; then
+        echo "axp build --single currently supports Linux only" >&2
+        exit 2
+    fi
+    shift 2
+    exec bash "$here/tools/axp-build-single.sh" "$runner" "$compiler" "$root" "$here" "$@"
+fi
 exec "$runner" "$compiler" --root "$root" "$@"

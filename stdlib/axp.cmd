@@ -1,5 +1,9 @@
 @echo off
 setlocal
+if /I "%~1"=="build" if /I "%~2"=="--single" (
+  echo axp build --single currently supports Linux only 1>&2
+  exit /b 2
+)
 if exist "%~dp0bin\axp-runner.exe" (
   "%~dp0bin\axp-runner.exe" "%~dp0lib\axpc.axbc" --root "%~dp0lib\stdlib" %*
 ) else (

@@ -81,6 +81,39 @@ for source in stdlib/tests/cases/*.axp stdlib/examples/*.axp; do
     report $? "$source" "$detail"
 done
 
+if [ "$(uname -s)" = Linux ]; then
+    (cd "$root" && sh stdlib/axp build --single stdlib/examples/hello.axp -o "$work/hello-single" \
+        >"$work/single-build.out" 2>"$work/single-build.err")
+    status=$?
+    detail=""
+    if [ "$status" -eq 0 ]; then
+        output=$("$work/hello-single" 2>"$work/single-run.err")
+        status=$?
+        [ "$status" -eq 0 ] || detail="executable exited $status;"
+        [ "$output" = "Hello from AXP!" ] || detail="$detail unexpected stdout;"
+    else
+        detail="single-file build failed: $(head -c 300 "$work/single-build.err")"
+    fi
+    [ -z "$detail" ]
+    report $? "single-file Linux executable" "$detail"
+
+    printf '%s\n' '$args = args(); echo count($args), " ", $args[2], "\n"; exit(7);' >"$work/single-args.axp"
+    (cd "$root" && sh stdlib/axp build --single "$work/single-args.axp" -o "$work/single-args" \
+        >"$work/single-args-build.out" 2>"$work/single-args-build.err")
+    status=$?
+    detail=""
+    if [ "$status" -eq 0 ]; then
+        output=$("$work/single-args" forwarded 2>"$work/single-args.err")
+        status=$?
+        [ "$status" -eq 7 ] || detail="executable exited $status, expected 7;"
+        [ "$output" = "3 forwarded" ] || detail="$detail unexpected stdout '$output';"
+    else
+        detail="single-file build failed: $(head -c 300 "$work/single-args-build.err")"
+    fi
+    [ -z "$detail" ]
+    report $? "single-file executable arguments and exit status" "$detail"
+fi
+
 echo
 echo "$failures failures"
 [ "$failures" -eq 0 ]

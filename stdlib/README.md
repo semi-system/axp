@@ -9,11 +9,20 @@ stdlib/axp build program.axp -o program.axbc
 sh stdlib/tests/run.sh                     # all tests
 ```
 
-On Windows use `stdlib\axp.cmd`. A release bundle includes a wrapper at its root, so run `axp.cmd run examples\http_server.axp` there. In the repository, the `axp` script is short for:
+On Windows use `stdlib\axp.cmd`. Release bundles include the runtime, compiler, and standard library but intentionally omit sample programs. In the repository, the `axp` script is short for:
 
 ```bash
 build/x86_64/axp-runner stdlib/seed/axpc.axbc --root stdlib run program.axp [arguments]
 ```
+
+On Linux, build a self-contained executable from one or more source files in the repository:
+
+```bash
+stdlib/axp build --single stdlib/examples/http_server.axp -o http-server
+./http-server
+```
+
+The target defaults to the current Linux architecture. To specify it explicitly, use `--os linux --arch x86_64` or `--os linux --arch arm64`. A cross-target build needs a matching standalone runner in `build/<arch>/`. The generated ELF embeds the assembly VM and bytecode and maps the bytecode from its own file; no C compiler or other AXP bundle files are needed to run it.
 
 ## Layout
 
@@ -128,7 +137,7 @@ curl 'http://127.0.0.1:8080/?name=AXP'
 curl http://127.0.0.1:8080/api/health
 ```
 
-From a release bundle, run the same example with `./axp run examples/http_server.axp` (or `axp.cmd run examples\http_server.axp` on Windows).
+Release bundles do not include these examples. They can still run or compile an `.axp` file supplied separately.
 
 The clustered example listens on port 8081 and starts four workers:
 

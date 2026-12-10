@@ -67,13 +67,22 @@ The fiber benchmark performs 2,000,000 switches. Its limit can be changed with `
 
 ## HTTP server examples
 
-Run the standalone server from the repository root:
+The server demos live in `stdlib/examples/` in the source repository. They are intentionally omitted from release bundles to keep them focused on the runtime, compiler, and standard library. Run the standalone server from the repository root:
 
 ```bash
 stdlib/axp run stdlib/examples/http_server.axp
 curl 'http://127.0.0.1:8080/?name=AXP'
 curl http://127.0.0.1:8080/api/health
 ```
+
+On Linux, build a self-contained executable from the source repository:
+
+```bash
+stdlib/axp build --single stdlib/examples/http_server.axp -o http-server
+./http-server
+```
+
+The generated Linux ELF embeds the assembly VM and compiled bytecode. It maps the bytecode from its own file; no AXP bundle files or C compiler are needed to run it. The target defaults to the current Linux architecture; specify it with `--os linux --arch x86_64` or `--os linux --arch arm64`. Cross-target builds require a matching standalone runner in `build/<arch>/`. A release bundle can build a single-file executable from a `.axp` source file you provide.
 
 The demo serves `/` and `/api/health`, and reads the `name` query parameter. Stop it with Ctrl+C. The clustered example starts four workers sharing port 8081 through `SO_REUSEPORT`:
 

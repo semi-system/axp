@@ -48,6 +48,7 @@ jobs:
         include:
           - target: linux-x86_64
             os: ubuntu-latest
+            arch: x86_64
             runner_path: build/x86_64/axp-runner
             runner_name: axp-runner
             runtime_lib: build/x86_64/libaxp.so
@@ -55,6 +56,7 @@ jobs:
             ext: tar.gz
           - target: linux-arm64
             os: ubuntu-24.04-arm
+            arch: arm64
             runner_path: build/arm64/axp-runner
             runner_name: axp-runner
             runtime_lib: build/arm64/libaxp.so
@@ -166,7 +168,12 @@ jobs:
           mkdir -p "dist/${BUNDLE}/lib/stdlib"
           cp -r stdlib/lib "dist/${BUNDLE}/lib/stdlib/lib"
           cp -r spec "dist/${BUNDLE}/lib/spec"
-          cp -r stdlib/examples "dist/${BUNDLE}/examples"
+          case "${{ matrix.target }}" in
+            linux-*)
+              cp "build/${{ matrix.arch }}/axp-single-runner" "dist/${BUNDLE}/bin/axp-single-runner"
+              cp -r stdlib/tools "dist/${BUNDLE}/tools"
+              ;;
+          esac
           cp README.md "dist/${BUNDLE}/README.md"
           cp stdlib/README.md "dist/${BUNDLE}/STDLIB.md"
 
@@ -176,8 +183,21 @@ jobs:
             cp stdlib/axp "dist/${BUNDLE}/axp"
             chmod +x "dist/${BUNDLE}/axp"
             chmod +x "dist/${BUNDLE}/bin/${{ matrix.runner_name }}"
-            output=$("dist/${BUNDLE}/axp" run "dist/${BUNDLE}/examples/hello.axp")
-            [ "$output" = "Hello from AXP!" ]
+            if [ "${{ matrix.target }}" = "linux-x86_64" ] || [ "${{ matrix.target }}" = "linux-arm64" ]; then
+              chmod +x "dist/${BUNDLE}/bin/axp-single-runner"
+            fi
+            smoke_source="${RUNNER_TEMP}/axp-release-smoke.axp"
+            printf '%s\n' 'echo "bundle smoke";' > "$smoke_source"
+            output=$("dist/${BUNDLE}/axp" run "$smoke_source")
+            [ "$output" = "bundle smoke" ]
+            if [ "${{ matrix.target }}" = "linux-x86_64" ] || [ "${{ matrix.target }}" = "linux-arm64" ]; then
+              single_output="${RUNNER_TEMP}/axp-single-smoke"
+              "dist/${BUNDLE}/axp" build --single --os linux --arch "${{ matrix.arch }}" "$smoke_source" -o "$single_output"
+              output=$("$single_output")
+              [ "$output" = "bundle smoke" ]
+              rm -f "$single_output"
+            fi
+            rm -f "$smoke_source"
           fi
 
           cd dist

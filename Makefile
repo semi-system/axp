@@ -38,10 +38,10 @@ JIT    := jit.axbc
 endif
 EXE_LDFLAGS = -z noexecstack -dynamic-linker $(INTERP) -rpath '$$ORIGIN'
 
-.PHONY: all bytecode windows macos-obj test clean
+.PHONY: all bytecode windows macos-obj single-runner test clean
 
-all: $(OUT)/testhost $(OUT)/libaxp.so $(OUT)/axp-runner $(OUT)/libffitest.so $(OUT)/native-fiber \
-     $(BYTECODE)
+all: $(OUT)/testhost $(OUT)/libaxp.so $(OUT)/axp-runner $(OUT)/axp-single-runner \
+     $(OUT)/libffitest.so $(OUT)/native-fiber $(BYTECODE)
 
 bytecode: $(BYTECODE)
 
@@ -74,6 +74,9 @@ $(OUT)/testhost.o: $(T)/arm64/runner.s $(GSPEC) | $(OUT)
 $(OUT)/%.o: $(T)/arm64/%.s $(GSPEC) | $(OUT)
 	$(AS) $(ASFLAGS) -o $@ $<
 
+$(OUT)/single_runner.o: $(T)/arm64/single_runner.s | $(OUT)
+	$(AS) -o $@ $<
+
 else
 
 $(OUT)/core.o: $(RT)/core.asm $(wildcard $(RT)/*.inc) $(SPEC) | $(OUT)
@@ -83,6 +86,9 @@ $(OUT)/testhost.o: $(T)/runner.asm $(SPEC) | $(OUT)
 	$(FASM) -d TESTHOST=1 $< $@
 
 $(OUT)/%.o: $(T)/%.asm $(SPEC) | $(OUT)
+	$(FASM) $< $@
+
+$(OUT)/single_runner.o: $(T)/single_runner.asm | $(OUT)
 	$(FASM) $< $@
 
 endif
@@ -95,6 +101,11 @@ $(OUT)/testhost: $(OUT)/testhost.o $(OUT)/libaxp.so $(OUT)/libffitest.so
 
 $(OUT)/axp-runner: $(OUT)/runner.o $(OUT)/libaxp.so
 	$(LD) $(EXE_LDFLAGS) -o $@ $< -L$(OUT) -laxp
+
+$(OUT)/axp-single-runner: $(OUT)/single_runner.o $(OUT)/core.o
+	$(LD) -z noexecstack -o $@ $^
+
+single-runner: $(OUT)/axp-single-runner
 
 $(OUT)/native-fiber: $(OUT)/test_native_fiber.o $(OUT)/libaxp.so
 	$(LD) $(EXE_LDFLAGS) -o $@ $< -L$(OUT) -laxp
