@@ -121,17 +121,20 @@ $(WIN)/ffitest.dll: $(T)/win64/ffitest.asm | $(WIN)
 $(WIN)/native-fiber.exe: $(T)/win64/native_fiber.asm | $(WIN)
 	$(FASM) $< $@
 
-# --- macOS x86-64: FASM emits ELF, tools/elf2macho.py converts it on the Mac --
+# --- macOS x86-64: FASM emits ELF, converted to assembly here ------------------
 MACOBJ := $(BUILD)/macos-x86_64/obj
 
 $(MACOBJ):
 	mkdir -p $@
 
-macos-obj: $(BYTECODE) | $(MACOBJ)
+# FASM writes ELF; tools/elf2macho.axp (an AXP program) turns it into Mach-O assembly
+macos-obj: $(BYTECODE) $(OUT)/axp-runner $(OUT)/libaxp.so | $(MACOBJ)
 	$(FASM) runtime/arch/x86_64/core_macos.asm $(MACOBJ)/core.o
 	$(FASM) $(T)/macos/runner.asm $(MACOBJ)/runner.o
 	$(FASM) $(T)/macos/native_fiber.asm $(MACOBJ)/native_fiber.o
 	$(FASM) $(T)/ffitest.asm $(MACOBJ)/ffitest.o
+	$(OUT)/axp-runner stdlib/seed/axpc.axbc --root stdlib build tools/elf2macho.axp -o $(MACOBJ)/elf2macho.axbc
+	for n in core ffitest runner native_fiber; do $(OUT)/axp-runner $(MACOBJ)/elf2macho.axbc $(MACOBJ)/$$n.o $(MACOBJ)/$$n.s || exit 1; done
 
 # --- Test ---------------------------------------------------------------------
 # $(call expect,<file.axbc>,<expected stdout>)

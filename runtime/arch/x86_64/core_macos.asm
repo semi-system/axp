@@ -1,6 +1,6 @@
 ; =============================================================================
 ; AXP Runtime Kernel, macOS x86-64. FASM cannot emit Mach-O, so this ELF object
-; is converted by tools/elf2macho.py into assembly for clang (symbols get "_").
+; is converted by tools/elf2macho.axp into assembly for clang (symbols get "_").
 ; =============================================================================
 format ELF64
 

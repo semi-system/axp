@@ -22,7 +22,7 @@ A general-purpose programming language built as three layers. **Layer 1** is the
 | Windows x64 | FASM (emits PE directly) | kernel32, ws2_32 | IOCP |
 | Windows ARM64 | clang + lld | kernel32, ws2_32 | IOCP |
 | macOS ARM64 | clang | libSystem | kqueue |
-| macOS x86-64 | FASM + `tools/elf2macho.py` | libSystem | kqueue |
+| macOS x86-64 | FASM + `tools/elf2macho.axp` | libSystem | kqueue |
 
 **macOS ARM64 is currently not tested in CI.** GitHub-hosted `macos-15` runners are capacity constrained and jobs stayed queued; QEMU cannot replace them (user mode runs Linux binaries only). The port last passed CI at commit `8882e75`; later changes to it only touched comments. Run the macOS ARM64 commands below on a real Mac to verify.
 

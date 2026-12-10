@@ -1,7 +1,7 @@
 #!/bin/sh
 # Build Layer 1 on macOS. Usage: tools/build_macos.sh <arm64|x86_64>
 #   arm64:  assembled directly with clang
-#   x86_64: needs build/macos-x86_64/obj/*.o produced with fasm by `make macos-obj`
+#   x86_64: needs build/macos-x86_64/obj/*.s produced on Linux by `make macos-obj`
 set -eu
 cd "$(dirname "$0")/.."
 arch=$1
@@ -21,14 +21,7 @@ if [ "$arch" = arm64 ]; then
     $CC -c -o "$out/native_fiber.o" tests/layer1/arm64/native_fiber_pal.S
 else
     for n in core ffitest runner native_fiber; do
-        if [ "$n" = ffitest ]; then
-            # System V as on Linux: shares the FASM source
-            src=$out/obj/ffitest.o
-        else
-            src=$out/obj/$n.o
-        fi
-        python3 tools/elf2macho.py "$src" "$out/$n.s"
-        $CC -c -o "$out/$n.o" "$out/$n.s"
+        $CC -c -o "$out/$n.o" "$out/obj/$n.s"
     done
 fi
 

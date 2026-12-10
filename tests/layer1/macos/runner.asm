@@ -2,7 +2,7 @@
 ; axp-runner (macOS x86-64): read an .axbc file and hand it to libaxp.dylib
 ;   Exit code: 64 = bad usage; 66 = cannot read file; 70 = VM error
 ; =============================================================================
-format ELF64                                ; converted to Mach-O by elf2macho.py
+format ELF64                                ; converted to Mach-O by elf2macho.axp
 
 extrn open
 extrn read
