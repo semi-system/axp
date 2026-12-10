@@ -1,0 +1,44 @@
+// strings leave arena blocks only through promote()
+function label(int $i): string {
+    arena {
+        arena {
+            return promote("item-" . $i);
+        }
+    }
+    return "";
+}
+
+function digits(int $n) {
+    $out = "";
+    for (int $i = 0; $i < $n; $i++) {
+        arena {
+            $out = promote($out . $i);
+        }
+    }
+    return $out;
+}
+
+echo label(7), " ", digits(12), "\n";
+
+// the promoted value survives later allocations
+$kept = "";
+arena {
+    $kept = promote(str_repeat("k", 5));
+}
+$other = str_repeat("z", 5);
+echo $kept, " ", $other, "\n";
+
+// per-request scope: the outer block frees everything that was promoted into it
+int $total = 0;
+for (int $request = 0; $request < 200; $request++) {
+    arena {
+        $last = "";
+        for (int $i = 0; $i < 50; $i++) {
+            arena {
+                $last = promote(str_repeat("p", 100));
+            }
+        }
+        $total += strlen($last);
+    }
+}
+echo $total, "\n";

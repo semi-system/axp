@@ -111,3 +111,14 @@ function_raw __le($a, $b): bool {
     if (__is_number($first) && __is_number($second)) { return __axp_le($a, $b); }
     __panic("cannot order these values");
 }
+
+// promote(): copy a string into `$target`, the arena outside the current block
+function_raw __promote($value, $target) {
+    int $tag = __axp_tag($value);
+    if ($tag != AXP_T_STR) { return $value; }
+    $current = __axp_global_get(0);
+    __axp_global_set(0, $target);
+    $copy = __concat($value, "");
+    __axp_global_set(0, $current);
+    return $copy;
+}

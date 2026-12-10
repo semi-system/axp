@@ -51,6 +51,33 @@ for (int $i = 0; $i < 3; $i++) {
 
 `function_asm` is not implemented yet.
 
+## Arenas and promote()
+
+Strings created inside `arena { }` are freed when the block ends. A value can only leave through an assignment to a variable outside the block, or through `return`, and a string must then be wrapped in `promote()`, which copies it into the arena that was current before the block. The compiler rejects the program otherwise. Numbers and string literals need nothing.
+
+```php
+$summary = "";
+arena {
+    $report = str_repeat("=", 40);          // freed at the end of the block
+    $summary = promote(substr($report, 0, 8));
+}
+```
+
+Promotion goes up one scope and nothing is freed there until that scope ends. In a long-running loop, give each iteration its own outer block, so that what was promoted dies with it:
+
+```php
+while (true) {
+    arena {                       // one request
+        $parsed = "";
+        arena {                   // scratch space
+            $parsed = promote(substr($line, 0, 80));
+        }
+    }
+}
+```
+
+Promoting straight into the default heap inside such a loop ends in "out of memory".
+
 ## Built-in functions
 
 | Area | Functions |
@@ -92,4 +119,4 @@ Global slot 0 holds the current arena; do not reuse it.
 - The static method JIT and `function_asm`.
 - `function_raw` is not inlined.
 - Dynamic operators are function calls, so typed code is much faster.
-- Strings created inside `arena { }` die with the block. Using one afterwards is a bug the compiler does not detect.
+- A loop that promotes keeps filling the outer arena (see below).

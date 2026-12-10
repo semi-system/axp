@@ -56,6 +56,21 @@ SIMPLE_INTRINSICS = {
 }
 
 
+def count_names(node, counts=None):
+    """How often each variable is read or assigned inside `node`."""
+    counts = {} if counts is None else counts
+    if isinstance(node, tuple) and node and node[0] in ("var", "assign"):
+        counts[node[2]] = counts.get(node[2], 0) + 1
+    if isinstance(node, (tuple, list)):
+        for child in node:
+            count_names(child, counts)
+    return counts
+
+
+def is_promote(node):
+    return node[0] == "call" and node[2] == "promote"
+
+
 class Label:
     position = None
 
@@ -117,6 +132,9 @@ class FunctionCompiler:
             self.slots[name] = len(self.slots)
             self.types[name] = declared
         self.collect(function.body)
+        self.references = count_names(function.body)
+        for name, _ in function.params:           # parameters always live outside
+            self.references[name] = float("inf")
         self.top = len(self.slots)
 
     def fail(self, message):
@@ -272,9 +290,40 @@ class FunctionCompiler:
         else:
             self.fail(f"unsupported statement {kind}")
 
+    def leaving_block(self, name):
+        """Index of the outermost arena block that `$name` outlives, or None."""
+        for level, (_, _, node) in enumerate(self.arenas):
+            if self.references.get(name, 0) > count_names(node).get(name, 0):
+                return level
+        return None
+
+    def escaping(self, expression, register, level, what):
+        """Evaluate a value that is assigned or returned.
+
+        `level` is the outermost arena block it leaves (None: it stays). Strings
+        live in the block's arena, so leaving requires an explicit promote(),
+        which copies the value into the arena that was current before the block.
+        """
+        promoted = is_promote(expression)
+        if promoted:
+            if len(expression[3]) != 1:
+                self.fail("promote() takes 1 argument")
+            expression = expression[3][0]
+        actual = self.expression(expression, register)
+        if level is None or actual in ("int", "float", "bool") or expression[0] == "literal":
+            return actual
+        if not promoted:
+            self.fail(f"{what} leaves an arena block: write promote(...) around the value "
+                      "(or declare a number type)")
+        self.call_helper("__promote", register, [register, self.arenas[level][0]])
+        return actual
+
     def assign(self, name, expression):
         register = self.allocate()
-        actual = self.expression(expression, register)
+        level = self.leaving_block(name)
+        if self.types.get(name) in ("int", "float", "bool"):
+            level = None                    # converted to a number below
+        actual = self.escaping(expression, register, level, f"${name}")
         self.convert(register, actual, self.types.get(name), f"${name}")
         self.emit(spec.OP_MOV, self.slots[name], register)
 
@@ -318,7 +367,10 @@ class FunctionCompiler:
                 self.fail(f"'{self.function.name}' must return {expected}")
             self.load(register, 0 if self.is_main else None)
         else:
-            actual = self.expression(node[2], register)
+            level = 0 if self.arenas else None
+            if expected in ("int", "float", "bool"):
+                level = None
+            actual = self.escaping(node[2], register, level, "return value")
             self.convert(register, actual, expected, "return value")
         self.leave_arenas(0)
         self.emit(spec.OP_HALT if self.is_main else spec.OP_RET, register)
@@ -333,13 +385,13 @@ class FunctionCompiler:
         self.emit(spec.OP_GLOBAL, 0, arena, 1, HEAP_SLOT)
         if node[2]:
             self.emit(spec.OP_MOV, self.slots[node[2]], arena)
-        self.arenas.append((saved, arena))
+        self.arenas.append((saved, arena, node))
         self.block(node[3])
         self.leave_arenas(len(self.arenas) - 1)
         self.arenas.pop()
 
     def leave_arenas(self, depth):
-        for saved, arena in reversed(self.arenas[depth:]):
+        for saved, arena, _ in reversed(self.arenas[depth:]):
             self.emit(spec.OP_GLOBAL, 0, saved, 1, HEAP_SLOT)
             temporary = self.allocate()
             self.emit(spec.OP_MOV, temporary, arena)
@@ -490,6 +542,8 @@ class FunctionCompiler:
             if not self.function.raw:
                 self.fail(f"{name} is only available inside function_raw")
             return self.intrinsic(name, arguments, destination)
+        if name == "promote":
+            self.fail("promote() can only wrap an assigned or returned value")
         target = self.program.functions.get(name)
         if target is None:
             self.fail(f"undefined function {name}()")
@@ -579,8 +633,8 @@ def compile_source(text, source="<input>"):
         add_functions(program, functions)
     functions, statements = parse(text, source)
     for function in functions:
-        if function.name.startswith("__"):
-            raise CompileError("names starting with '__' are reserved", function.line, source)
+        if function.name.startswith("__") or function.name == "promote":
+            raise CompileError("this function name is reserved", function.line, source)
     add_functions(program, functions)
 
     main = Function("main", [], None, statements, False, 1, source)

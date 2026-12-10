@@ -1,0 +1,6 @@
+// error: $name leaves an arena block
+$name = "";
+arena {
+    $name = "a" . "b";
+}
+echo $name;
