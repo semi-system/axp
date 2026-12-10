@@ -1,0 +1,30 @@
+$list = [3, 1, 4];
+$list[] = 1;
+$list[0] += 10;
+echo count($list), " ", $list[0], " ", $list[3], "\n";
+$map = ["one" => 1, "two" => 2];
+$map["three"] = 3;
+$map["one"] = 100;
+echo count($map), " ", $map["one"] + $map["three"], " ", has($map, "two"), "|", has($map, "four"), "|\n";
+foreach_keys($map);
+function foreach_keys(array $m) {
+    $names = keys($m);
+    for (int $i = 0; $i < count($names); $i++) { echo $names[$i], ";"; }
+    echo "\n";
+}
+// many string and sparse int keys
+$big = [];
+for (int $i = 0; $i < 2000; $i++) { $big["k" . $i] = $i * 2; $big[$i * 7] = $i; }
+echo count($big), " ", $big["k1999"], " ", $big[13993], "\n";
+// nested arrays are shared by reference
+$grid = [[], []];
+$grid[1][] = "x";
+$row = $grid[1];
+$row[] = "y";
+echo count($grid[1]), $grid[1][0], $grid[1][1], " ", array_pop($row), count($grid[1]), "\n";
+// an outer array filled from inside an arena block
+$kept = [];
+for (int $i = 0; $i < 100; $i++) {
+    arena { $kept[] = promote("v" . $i); $kept["key" . $i] = $i; }
+}
+echo $kept[0], " ", $kept["key99"], "\n";

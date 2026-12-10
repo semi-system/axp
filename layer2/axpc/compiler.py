@@ -16,12 +16,12 @@ from .errors import CompileError
 from .parser import Function, parse
 
 STDLIB = pathlib.Path(__file__).resolve().parents[1] / "stdlib"
-HEAP_BYTES = 16 << 20       # default heap for strings
+HEAP_BYTES = 64 << 20       # default heap for strings and arrays
 BLOCK_BYTES = 4 << 20       # one `arena { }` block
 HEAP_SLOT = 0               # global slot holding the current arena
 
 TAG_OF = {"int": spec.AXP_T_INT, "float": spec.AXP_T_FLOAT, "bool": spec.AXP_T_BOOL,
-          "string": spec.AXP_T_STR, "buf": spec.AXP_T_PTR}
+          "string": spec.AXP_T_STR, "buf": spec.AXP_T_PTR, "array": spec.AXP_T_ARRAY}
 
 INT_OPS = {"+": spec.OP_ADD_I64, "-": spec.OP_SUB_I64, "*": spec.OP_MUL_I64,
            "/": spec.OP_DIV_I64, "%": spec.OP_MOD_I64}
@@ -267,6 +267,8 @@ class FunctionCompiler:
             self.expression(node[2], self.allocate())
         elif kind == "assign":
             self.assign(node[2], node[3])
+        elif kind == "set":
+            self.set_element(node[2], node[3], node[4])
         elif kind == "echo":
             for value in node[2]:
                 register = self.allocate()
@@ -333,6 +335,22 @@ class FunctionCompiler:
         actual = self.escaping(expression, register, level, f"${name}")
         self.convert(register, actual, self.types.get(name), f"${name}")
         self.emit(spec.OP_MOV, self.slots[name], register)
+
+    def set_element(self, base, key, value):
+        """base[key] = value, or base[] = value when key is None."""
+        root = base
+        while root[0] == "index":
+            root = root[2]
+        level = self.leaving_block(root[2]) if root[0] == "var" else None
+        array = self.allocate()
+        self.expression(base, array)
+        registers = [array]
+        if key is not None:
+            registers.append(self.allocate())
+            self.expression(key, registers[-1])
+        registers.append(self.allocate())
+        self.escaping(value, registers[-1], level, "array element")
+        self.call_helper("__push" if key is None else "__set", array, registers)
 
     def jump_unless(self, condition, target):
         register = self.allocate()
@@ -497,6 +515,32 @@ class FunctionCompiler:
             self.load(destination, spec.CONSTANTS[node[2]])
             return "int"
         saved = self.top
+        if kind == "index":
+            if node[3] is None:
+                self.fail("[] can only be assigned to")
+            base, key = self.allocate(), self.allocate()
+            self.expression(node[2], base)
+            self.expression(node[3], key)
+            self.call_helper("__get", destination, [base, key])
+            self.top = saved
+            return None
+        if kind == "array":
+            array = self.allocate()
+            self.call_helper("__array_new", array, [])
+            for key, item in node[2]:
+                top = self.top
+                registers = [array]
+                if key is not None:
+                    registers.append(self.allocate())
+                    self.expression(key, registers[-1])
+                registers.append(self.allocate())
+                self.expression(item, registers[-1])
+                ignored = self.allocate()
+                self.call_helper("__push" if key is None else "__set", ignored, registers)
+                self.top = top
+            self.emit(spec.OP_MOV, destination, array)
+            self.top = saved
+            return "array"
         if kind == "unary":
             result = self.unary(node[2], node[3], destination)
         elif kind == "binary":

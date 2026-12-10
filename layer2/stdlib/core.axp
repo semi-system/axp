@@ -116,6 +116,7 @@ function_raw __le($a, $b): bool {
 function_raw __promote($value, $target) {
     int $tag = __axp_tag($value);
     if ($tag == AXP_T_PTR) { __panic("promote() cannot copy a buf: create it outside the block"); }
+    if ($tag == AXP_T_ARRAY) { __panic("promote() cannot copy an array yet: create it outside the block"); }
     if ($tag != AXP_T_STR) { return $value; }
     $current = __axp_global_get(0);
     __axp_global_set(0, $target);

@@ -1,0 +1,204 @@
+// Arrays: ordered maps with int or string keys, shared by reference.
+// A list (keys 0..n-1) needs no hash index and is looked up directly.
+//
+// Header (64 bytes): count, capacity, entries, index, index size, -, arena
+// Entry  (32 bytes): key value, element value
+
+function_raw __array_new(): array {
+    $arena = __axp_global_get(0);
+    int $header = __alloc(64);
+    int $entries = __alloc(128);
+    __axp_mem_store($header, AXP_W64, 0);
+    __axp_mem_store($header + 8, AXP_W64, 4);
+    __axp_mem_store($header + 16, AXP_W64, $entries);
+    __axp_mem_store($header + 24, AXP_W64, 0);
+    __axp_mem_store($header + 32, AXP_W64, 0);
+    __axp_mem_store($header + 48, AXP_WZVAL, $arena);   // growth goes here
+    int $zval = __alloc(16);
+    __axp_mem_store($zval, AXP_W64, $header);
+    __axp_mem_store($zval + 8, AXP_W32, AXP_T_ARRAY);
+    __axp_mem_store($zval + 12, AXP_W32, 0);
+    return __axp_mem_load_zval($zval);
+}
+
+// memory from the arena the array was created in
+function_raw __array_memory(int $header, int $bytes): int {
+    $arena = __axp_mem_load_zval($header + 48);
+    $memory = __axp_arena_alloc($arena, $bytes);
+    if (!$memory) { __panic("out of memory"); }
+    return __axp_as_int($memory);
+}
+
+function_raw __hash($key): int {
+    int $tag = __axp_tag($key);
+    if ($tag == AXP_T_INT) { return __axp_as_int($key) & 0x7FFFFFFF; }
+    if ($tag != AXP_T_STR) { __panic("array keys must be int or string"); }
+    int $length = __axp_len($key);
+    int $at = __axp_as_int($key);
+    int $hash = 2166136261;
+    for (int $i = 0; $i < $length; $i++) {
+        $hash = (($hash ^ __axp_mem_load($at + $i, AXP_W8)) * 16777619) & 0x7FFFFFFF;
+    }
+    return $hash;
+}
+
+function_raw __key_equals(int $entry, $key): bool {
+    int $stored = __axp_mem_load($entry + 8, AXP_W32);
+    int $tag = __axp_tag($key);
+    if ($stored != $tag) { return false; }
+    if ($tag == AXP_T_INT) {
+        int $number = __axp_mem_load($entry, AXP_W64);
+        return $number == __axp_as_int($key);
+    }
+    return __compare(__axp_mem_load_zval($entry), $key) == 0;
+}
+
+// address of the entry holding `key`, or 0
+function_raw __find(int $header, $key): int {
+    int $count = __axp_mem_load($header, AXP_W64);
+    int $entries = __axp_mem_load($header + 16, AXP_W64);
+    int $index = __axp_mem_load($header + 24, AXP_W64);
+    int $tag = __axp_tag($key);
+    if ($tag == AXP_T_INT) {
+        int $position = __axp_as_int($key);
+        if ($position >= 0 && $position < $count) {
+            int $direct = $entries + $position * 32;
+            if (__key_equals($direct, $key)) { return $direct; }
+        }
+    }
+    if ($index == 0) { return 0; }
+    int $size = __axp_mem_load($header + 32, AXP_W64);
+    int $slot = __hash($key) & ($size - 1);
+    while (true) {
+        int $used = __axp_mem_load($index + $slot * 4, AXP_W32);
+        if ($used == 0) { return 0; }
+        int $entry = $entries + ($used - 1) * 32;
+        if (__key_equals($entry, $key)) { return $entry; }
+        $slot = ($slot + 1) & ($size - 1);
+    }
+    return 0;
+}
+
+function_raw __index_add(int $header, int $position) {
+    int $index = __axp_mem_load($header + 24, AXP_W64);
+    int $size = __axp_mem_load($header + 32, AXP_W64);
+    int $entries = __axp_mem_load($header + 16, AXP_W64);
+    int $slot = __hash(__axp_mem_load_zval($entries + $position * 32)) & ($size - 1);
+    while (__axp_mem_load($index + $slot * 4, AXP_W32) != 0) {
+        $slot = ($slot + 1) & ($size - 1);
+    }
+    __axp_mem_store($index + $slot * 4, AXP_W32, $position + 1);
+}
+
+function_raw __index_build(int $header, int $size) {
+    int $index = __array_memory($header, $size * 4);
+    for (int $i = 0; $i < $size; $i++) {
+        __axp_mem_store($index + $i * 4, AXP_W32, 0);
+    }
+    __axp_mem_store($header + 24, AXP_W64, $index);
+    __axp_mem_store($header + 32, AXP_W64, $size);
+    int $count = __axp_mem_load($header, AXP_W64);
+    for (int $j = 0; $j < $count; $j++) {
+        __index_add($header, $j);
+    }
+}
+
+function_raw __set(array $array, $key, $value) {
+    int $header = __axp_as_int($array);
+    int $found = __find($header, $key);
+    if ($found != 0) {
+        __axp_mem_store($found + 16, AXP_WZVAL, $value);
+        return null;
+    }
+    int $count = __axp_mem_load($header, AXP_W64);
+    int $capacity = __axp_mem_load($header + 8, AXP_W64);
+    int $entries = __axp_mem_load($header + 16, AXP_W64);
+    if ($count == $capacity) {
+        $capacity *= 2;
+        int $bigger = __array_memory($header, $capacity * 32);
+        __copy($bigger, $entries, $count * 32);
+        $entries = $bigger;
+        __axp_mem_store($header + 8, AXP_W64, $capacity);
+        __axp_mem_store($header + 16, AXP_W64, $entries);
+    }
+    // a string key is copied so that it lives as long as the array
+    $owned = __promote($key, __axp_mem_load_zval($header + 48));
+    int $entry = $entries + $count * 32;
+    __axp_mem_store($entry, AXP_WZVAL, $owned);
+    __axp_mem_store($entry + 16, AXP_WZVAL, $value);
+    __axp_mem_store($header, AXP_W64, $count + 1);
+
+    int $index = __axp_mem_load($header + 24, AXP_W64);
+    if ($index != 0) {
+        int $size = __axp_mem_load($header + 32, AXP_W64);
+        if (($count + 1) * 2 > $size) {
+            __index_build($header, $size * 2);
+        } else {
+            __index_add($header, $count);
+        }
+        return null;
+    }
+    int $tag = __axp_tag($key);
+    if ($tag == AXP_T_INT && __axp_as_int($key) == $count) { return null; }   // still a list
+    int $wanted = 8;
+    while ($wanted < ($count + 1) * 2) { $wanted *= 2; }
+    __index_build($header, $wanted);
+}
+
+function_raw __push(array $array, $value) {
+    __set($array, count($array), $value);
+}
+
+function_raw __get($array, $key) {
+    int $tag = __axp_tag($array);
+    if ($tag != AXP_T_ARRAY) { __panic("[] needs an array"); }
+    int $found = __find(__axp_as_int($array), $key);
+    if ($found == 0) { __panic(__concat("undefined array key ", $key)); }
+    return __axp_mem_load_zval($found + 16);
+}
+
+function_raw count(array $array): int {
+    return __axp_mem_load(__axp_as_int($array), AXP_W64);
+}
+
+function_raw has(array $array, $key): bool {
+    return __find(__axp_as_int($array), $key) != 0;
+}
+
+function_raw keys(array $array): array {
+    int $header = __axp_as_int($array);
+    int $count = __axp_mem_load($header, AXP_W64);
+    int $entries = __axp_mem_load($header + 16, AXP_W64);
+    $result = __array_new();
+    for (int $i = 0; $i < $count; $i++) {
+        __push($result, __axp_mem_load_zval($entries + $i * 32));
+    }
+    return $result;
+}
+
+// remove and return the last element
+function_raw array_pop(array $array) {
+    int $header = __axp_as_int($array);
+    int $count = __axp_mem_load($header, AXP_W64);
+    if ($count == 0) { __panic("array_pop() on an empty array"); }
+    int $entry = __axp_mem_load($header + 16, AXP_W64) + ($count - 1) * 32;
+    $value = __axp_mem_load_zval($entry + 16);
+    __axp_mem_store($header, AXP_W64, $count - 1);
+    int $size = __axp_mem_load($header + 32, AXP_W64);
+    if (__axp_mem_load($header + 24, AXP_W64) != 0) { __index_build($header, $size); }
+    return $value;
+}
+
+function_raw is_array($value): bool { int $tag = __axp_tag($value); return $tag == AXP_T_ARRAY; }
+function_raw is_string($value): bool { int $tag = __axp_tag($value); return $tag == AXP_T_STR; }
+function_raw is_int($value): bool { int $tag = __axp_tag($value); return $tag == AXP_T_INT; }
+function_raw is_float($value): bool { int $tag = __axp_tag($value); return $tag == AXP_T_FLOAT; }
+function_raw is_bool($value): bool { int $tag = __axp_tag($value); return $tag == AXP_T_BOOL; }
+function_raw is_null($value): bool { int $tag = __axp_tag($value); return $tag == AXP_T_NULL; }
+
+// byte at a position, without creating a substring
+function_raw byte_at(string $text, int $position): int {
+    int $length = __axp_len($text);
+    if ($position < 0 || $position >= $length) { return -1; }
+    return __axp_mem_load(__axp_as_int($text) + $position, AXP_W8);
+}

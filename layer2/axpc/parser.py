@@ -2,7 +2,7 @@
 from .errors import CompileError
 from .lexer import tokenize
 
-TYPES = ("int", "float", "bool", "string", "buf")
+TYPES = ("int", "float", "bool", "string", "buf", "array")
 
 # lowest precedence first, as in PHP 8
 BINARY = (("||",), ("&&",), ("|",), ("^",), ("&",), ("==", "!="), ("<", "<=", ">", ">="),
@@ -177,7 +177,19 @@ class Parser:
             operator = self.next()[1][0]
             step = ("binary", line, operator, ("var", line, value), ("literal", line, 1))
             return ("assign", line, value, step, None)
-        return ("expression", line, self.expression())
+        node = self.expression()
+        if node[0] == "index":
+            if self.peek()[0] == "punct" and self.peek()[1] in ASSIGN:
+                operator = self.next()[1]
+                value = self.expression()
+                if operator != "=":
+                    if node[3] is None:
+                        self.error(f"cannot use {operator} with []")
+                    value = ("binary", line, operator[:-1], node, value)
+                return ("set", line, node[2], node[3], value)
+            if node[3] is None:
+                self.error("[] can only be assigned to")
+        return ("expression", line, node)
 
     def if_statement(self):
         line = self.next()[2]
@@ -222,6 +234,15 @@ class Parser:
         return self.primary()
 
     def primary(self):
+        node = self.atom()
+        while self.at("["):
+            line = self.next()[2]
+            key = None if self.at("]") else self.expression()
+            self.expect("]")
+            node = ("index", line, node, key)
+        return node
+
+    def atom(self):
         kind, value, line = self.next()
         if kind in ("int", "float", "string"):
             return ("literal", line, value)
@@ -239,6 +260,17 @@ class Parser:
                     break
             self.expect(")")
             return ("call", line, value, arguments)
+        if value == "[":
+            items = []
+            while not self.at("]"):
+                key, item = None, self.expression()
+                if self.accept("=>"):
+                    key, item = item, self.expression()
+                items.append((key, item))
+                if not self.accept(","):
+                    break
+            self.expect("]")
+            return ("array", line, items)
         if value == "(":
             node = self.expression()
             self.expect(")")

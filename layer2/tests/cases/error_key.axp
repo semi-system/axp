@@ -1,0 +1,3 @@
+// error: undefined array key
+$a = [1];
+echo $a[5];
