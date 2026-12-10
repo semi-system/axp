@@ -1,6 +1,7 @@
 # make [test]                  build/test cho kiến trúc máy đang chạy
 # make bytecode                file .axbc (cần fasm, tức máy x86-64)
 # make windows                 build/windows-x86_64 (fasm xuất thẳng PE, không linker)
+# make macos-obj               object FASM cho macOS x86-64 (rồi tools/build_macos.sh)
 # Cross ARM64 trên x86-64:
 #   make test ARCH=arm64 CROSS=aarch64-linux-gnu- \
 #        RUN="qemu-aarch64 -L /usr/aarch64-linux-gnu" PYTHON_TEST=0
@@ -37,7 +38,7 @@ JIT    := jit.axbc
 endif
 EXE_LDFLAGS = -z noexecstack -dynamic-linker $(INTERP) -rpath '$$ORIGIN'
 
-.PHONY: all bytecode windows test clean
+.PHONY: all bytecode windows macos-obj test clean
 
 all: $(OUT)/libaxp.so $(OUT)/axp-runner $(OUT)/libffitest.so $(OUT)/native-fiber \
      $(BYTECODE)
@@ -62,6 +63,10 @@ $(OUT)/core.pp.s: $(RT)/core.S $(wildcard $(RT)/*.inc) $(GSPEC) | $(OUT)
 
 $(OUT)/core.o: $(OUT)/core.pp.s
 	$(AS) $(ASFLAGS) -o $@ $<
+
+$(OUT)/ffitest.o: $(T)/arm64/ffitest.S $(T)/arm64/compat.h | $(OUT)
+	$(CPP) -P -x assembler-with-cpp -o $(OUT)/ffitest.pp.s $<
+	$(AS) -o $@ $(OUT)/ffitest.pp.s
 
 $(OUT)/%.o: $(T)/arm64/%.s $(GSPEC) | $(OUT)
 	$(AS) $(ASFLAGS) -o $@ $<
@@ -115,6 +120,18 @@ $(WIN)/ffitest.dll: $(T)/win64/ffitest.asm | $(WIN)
 
 $(WIN)/native-fiber.exe: $(T)/win64/native_fiber.asm | $(WIN)
 	$(FASM) $< $@
+
+# --- macOS x86-64: FASM sinh ELF, tools/elf2macho.py chuyển trên máy Mac ----
+MACOBJ := $(BUILD)/macos-x86_64/obj
+
+$(MACOBJ):
+	mkdir -p $@
+
+macos-obj: $(BYTECODE) | $(MACOBJ)
+	$(FASM) runtime/arch/x86_64/core_macos.asm $(MACOBJ)/core.o
+	$(FASM) $(T)/macos/runner.asm $(MACOBJ)/runner.o
+	$(FASM) $(T)/macos/native_fiber.asm $(MACOBJ)/native_fiber.o
+	$(FASM) $(T)/ffitest.asm $(MACOBJ)/ffitest.o
 
 # --- Test ---------------------------------------------------------------------
 # $(call expect,<file.axbc>,<stdout mong đợi>)

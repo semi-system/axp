@@ -15,10 +15,6 @@ include '../../../spec/sys_ids.inc'
 include 'hal_regs.inc'
 
 AXP_EXPORTS
-public axp_uring_init
-public axp_uring_submit
-public axp_uring_wait
-public axp_uring_close
 
 TEXT_SECTION
 include 'core_body.inc'

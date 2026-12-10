@@ -13,8 +13,8 @@
 
 .text
 
-#ifdef AXP_PAL
-#include "sys_pal.inc"
+#if defined(__APPLE__)
+#include "sys_macos.inc"
 #else
 #include "sys_linux.inc"
 #endif
@@ -151,8 +151,10 @@ vm_leave:
 #include "fiber.inc"
 #include "ffi.inc"
 #include "codecache.inc"
-#ifndef AXP_PAL
-#include "uring.inc"             // OS khác: runtime/pal/io_*.c
+#if defined(__APPLE__)
+#include "io_kqueue.inc"
+#else
+#include "uring.inc"
 #endif
 #include "vm_loop.inc"
 

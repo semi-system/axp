@@ -6,6 +6,8 @@ if AXP_OS = AXP_OS_LINUX
     include 'sys_linux.inc'
 else if AXP_OS = AXP_OS_WINDOWS
     include 'sys_win64.inc'
+else
+    include 'sys_macos.inc'
 end if
 include 'mem_arena.inc'
 
@@ -165,6 +167,8 @@ if AXP_OS = AXP_OS_LINUX
     include 'uring.inc'
 else if AXP_OS = AXP_OS_WINDOWS
     include 'io_iocp.inc'
+else
+    include 'io_kqueue.inc'
 end if
 include 'vm_loop.inc'
 

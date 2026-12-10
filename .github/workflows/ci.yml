@@ -21,6 +21,12 @@ jobs:
         run: make test
       - name: Cross-build Windows x64
         run: make windows
+      - name: Assemble macOS x86-64 objects
+        run: make macos-obj
+      - uses: actions/upload-artifact@v7
+        with:
+          name: axp-macos-x86_64-obj
+          path: build/macos-x86_64/obj/
       - uses: actions/upload-artifact@v7
         with:
           name: axp-windows-x86_64
@@ -74,3 +80,28 @@ jobs:
           path: build/windows-x86_64
       - name: Test
         run: python tests/layer1/run_tests.py build/windows-x86_64 build/bytecode jit_win64.axbc
+
+  layer1-macos:
+    needs: layer1-x86_64
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { arch: arm64, runner: macos-15, jit: jit_arm64.axbc }
+          - { arch: x86_64, runner: macos-15-intel, jit: jit.axbc }
+    runs-on: ${{ matrix.runner }}
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/download-artifact@v8
+        with:
+          name: axp-bytecode
+          path: build/bytecode
+      - uses: actions/download-artifact@v8
+        if: matrix.arch == 'x86_64'
+        with:
+          name: axp-macos-x86_64-obj
+          path: build/macos-x86_64/obj
+      - name: Build
+        run: sh tools/build_macos.sh ${{ matrix.arch }}
+      - name: Test
+        run: python3 tests/layer1/run_tests.py build/macos-${{ matrix.arch }} build/bytecode ${{ matrix.jit }}

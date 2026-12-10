@@ -3,10 +3,6 @@
 // x19-x28 là callee-saved (AAPCS64), sống sót qua syscall và FFI
 // =============================================================================
 
-#if defined(__APPLE__) || defined(_WIN32)
-#define AXP_PAL 1
-#endif
-
 VJT     .req x19            // Jump Table
 VIP     .req x20            // con trỏ lệnh bytecode
 VREGS   .req x21            // cửa sổ thanh ghi hiện tại
@@ -51,26 +47,16 @@ VFP     .req x24            // ô call frame trống kế tiếp
 #endif
 .endm
 
-// Khai báo hàm xuất ra ngoài.
-//   Linux:          \name
-//   Windows, macOS: \name nội bộ + core_\name cho runtime/pal/exports.c bọc lại
+// Khai báo hàm xuất ra ngoài (Mach-O thêm "_")
 .macro FUNC name
 #if defined(__APPLE__)
-    .global _core_\name
-_core_\name:
+    .global _\name
+_\name:
 #elif defined(_WIN32)
-    .global core_\name
-core_\name:
+    .global \name
 #else
     .global \name
     .type   \name, %function
 #endif
 \name:
 .endm
-
-// Tên symbol C
-#ifdef __APPLE__
-#define CSYM(name) _##name
-#else
-#define CSYM(name) name
-#endif
