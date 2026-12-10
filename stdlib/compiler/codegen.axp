@@ -2,7 +2,7 @@
 // Calling convention (the register window of the VM): the caller evaluates
 // arguments into consecutive free registers; CALL w makes them R0.. of the
 // callee; RET puts the result back into R[w]. Typed operands compile to single
-// unboxed opcodes, dynamic ones call the helpers in stdlib/core.axp.
+// unboxed opcodes, dynamic ones call the helpers in lib/core.axp.
 //
 // A program is a map: code, constants, constant_index, functions, entries,
 // needed, k (the spec constants). A function compiler is a map: p, fn, main,

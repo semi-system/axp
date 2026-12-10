@@ -1,6 +1,6 @@
 #!/bin/sh
-# Layer 2 tests without Python: bootstrap check, then every test program.
-# Usage: layer2/tests/run.sh [axp-runner]
+# Standard library and compiler tests without Python: bootstrap check, then every test program.
+# Usage: stdlib/tests/run.sh [axp-runner]
 #
 #   expected stdout:  name.out next to name.axp
 #   first lines:      // exit: N        exit code
@@ -16,11 +16,8 @@ if [ -z "$runner" ]; then
         Linux-aarch64) runner=build/arm64/axp-runner ;;
         Darwin-x86_64) runner=build/macos-x86_64/axp-runner ;;
         Darwin-arm64) runner=build/macos-arm64/axp-runner ;;
-        *) if [ "${PROCESSOR_ARCHITECTURE:-}" = ARM64 ]; then
-               runner=build/windows-arm64/axp-runner.exe
-           else
-               runner=build/windows-x86_64/axp-runner.exe
-           fi ;;
+        *) runner=build/windows-arm64/axp-runner.exe
+           [ -x "$runner" ] || runner=build/windows-x86_64/axp-runner.exe ;;
     esac
 fi
 case "$runner" in /* | ?:*) ;; *) runner=$root/$runner ;; esac
@@ -34,19 +31,19 @@ report() {  # status name detail
 }
 
 compile_compiler() {  # image output
-    "$runner" "$1" --root layer2 build layer2/compiler/*.axp -o "$2"
+    "$runner" "$1" --root stdlib build stdlib/compiler/*.axp -o "$2"
 }
-compile_compiler layer2/seed/axpc.axbc "$work/stage1.axbc"
+compile_compiler stdlib/seed/axpc.axbc "$work/stage1.axbc"
 report $? "the seed compiles the compiler" ""
 compile_compiler "$work/stage1.axbc" "$work/stage2.axbc"
 report $? "stage1 compiles the compiler" ""
 cmp -s "$work/stage1.axbc" "$work/stage2.axbc"
 report $? "stage1 and stage2 are identical" ""
-cmp -s "$work/stage1.axbc" layer2/seed/axpc.axbc
+cmp -s "$work/stage1.axbc" stdlib/seed/axpc.axbc
 report $? "the committed seed is up to date" "(run: make seed)"
 [ "$failures" -eq 0 ] || exit 1
 
-for source in layer2/tests/cases/*.axp layer2/examples/*.axp; do
+for source in stdlib/tests/cases/*.axp stdlib/examples/*.axp; do
     expected=${source%.axp}.out
     want_error=$(head -n 2 "$source" | sed -n 's|^// error: ||p')
     want_exit=$(head -n 2 "$source" | sed -n 's|^// exit: ||p')
@@ -55,7 +52,7 @@ for source in layer2/tests/cases/*.axp layer2/examples/*.axp; do
     fi
     # a copy in a scratch directory: tests may write files, `run` writes an image
     rm -rf "$work/case" && mkdir "$work/case" && cp "$source" "$work/case/test.axp"
-    (cd "$work/case" && "$runner" "$work/stage1.axbc" --root "$root/layer2" run test.axp \
+    (cd "$work/case" && "$runner" "$work/stage1.axbc" --root "$root/stdlib" run test.axp \
         >stdout 2>stderr)
     status=$?
     detail=""

@@ -4,15 +4,15 @@
 
 ```bash
 make                                       # build Layer 1 once (see the root README)
-layer2/axp run layer2/examples/fib.axp     # compile and run
-layer2/axp build program.axp -o program.axbc
-sh layer2/tests/run.sh                     # all tests
+stdlib/axp run stdlib/examples/fib.axp     # compile and run
+stdlib/axp build program.axp -o program.axbc
+sh stdlib/tests/run.sh                     # all tests
 ```
 
 On Windows use `layer2\axp.cmd`. The `axp` script is short for:
 
 ```bash
-build/x86_64/axp-runner layer2/seed/axpc.axbc --root layer2 run program.axp [arguments]
+build/x86_64/axp-runner stdlib/seed/axpc.axbc --root stdlib run program.axp [arguments]
 ```
 
 ## Layout
@@ -21,7 +21,7 @@ build/x86_64/axp-runner layer2/seed/axpc.axbc --root layer2 run program.axp [arg
 |---|---|
 | `compiler/*.axp` | the compiler: lexer, parser, code generator, command line |
 | `seed/axpc.axbc` | the compiled compiler (the bootstrap) |
-| `stdlib/*.axp`, `stdlib/MANIFEST` | built-in functions, written in AXP |
+| `lib/*.axp`, `lib/MANIFEST` | built-in functions, written in AXP |
 | `tests/cases/` | `name.axp` with the expected `name.out` |
 | `examples/` | sample programs (also run as tests) |
 
@@ -117,11 +117,11 @@ Each `arena { }` block maps and unmaps its own memory (two system calls), so avo
 
 ## Changing the standard library or the compiler
 
-1. **A built-in function:** write it in a file of `stdlib/` (add new files to `stdlib/MANIFEST`). Use `function` if plain AXP is enough, `function_raw` if it needs memory or a syscall. Only functions a program uses end up in its bytecode.
+1. **A built-in function:** write it in a file of `lib/` (add new files to `lib/MANIFEST`). Use `function` if plain AXP is enough, `function_raw` if it needs memory or a syscall. Only functions a program uses end up in its bytecode.
 2. Add a case in `tests/cases/`: `my_feature.axp` and `my_feature.out`. A first-line comment `// error: text` or `// exit: 3` expects a failure.
-3. Run `make seed`, then `sh layer2/tests/run.sh`. The tests require the committed seed to be exactly what the current sources produce.
+3. Run `make seed`, then `sh stdlib/tests/run.sh`. The tests require the committed seed to be exactly what the current sources produce.
 
-**In `stdlib/core.axp`, always give locals a type.** An operator on an untyped value is compiled into a call to those very helpers.
+**In `lib/core.axp`, always give locals a type.** An operator on an untyped value is compiled into a call to those very helpers.
 
 **Changing the language** (new syntax or code generation) needs two steps, because the seed must be able to compile the compiler: first teach the compiler the feature without using it in its own sources and run `make seed`; only then may the compiler or the standard library use it.
 

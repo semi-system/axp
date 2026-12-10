@@ -6,8 +6,8 @@ case "$(uname -s)-$(uname -m)" in
     Linux-aarch64) runner=$here/../build/arm64/axp-runner ;;
     Darwin-x86_64) runner=$here/../build/macos-x86_64/axp-runner ;;
     Darwin-arm64) runner=$here/../build/macos-arm64/axp-runner ;;
-    *) runner=$here/../build/windows-x86_64/axp-runner.exe
-       [ "${PROCESSOR_ARCHITECTURE:-}" = ARM64 ] && runner=$here/../build/windows-arm64/axp-runner.exe ;;
+    *) runner=$here/../build/windows-arm64/axp-runner.exe
+       [ -x "$runner" ] || runner=$here/../build/windows-x86_64/axp-runner.exe ;;
 esac
 [ -x "$runner" ] || { echo "runner not found: $runner (build Layer 1 first)" >&2; exit 1; }
 exec "$runner" "$here/seed/axpc.axbc" --root "$here" "$@"
