@@ -198,6 +198,7 @@ jobs:
   publish-release:
     name: Publish timestamped GitHub Release
     needs: build-bundles
+    if: ${{ always() && (needs.build-bundles.result == 'success' || needs.build-bundles.result == 'cancelled') }}
     runs-on: ubuntu-latest
     permissions:
       contents: write
