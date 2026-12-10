@@ -9,11 +9,13 @@ stdlib/axp build program.axp -o program.axbc
 sh stdlib/tests/run.sh                     # all tests
 ```
 
-On Windows use `stdlib\axp.cmd`. Release bundles include the runtime, compiler, and standard library but intentionally omit sample programs. In the repository, the `axp` script is short for:
+On Windows use `stdlib\axp.cmd`. Release bundles embed the standard library source in `axpc.axbc`, so no editable library source directory is shipped. They intentionally omit sample programs. In the repository, the `axp` script is short for:
 
 ```bash
 build/x86_64/axp-runner stdlib/seed/axpc.axbc --root stdlib run program.axp [arguments]
 ```
+
+After editing a module under `stdlib/lib/`, run `make seed` to refresh the embedded library and compiler bytecode.
 
 On Linux, build a self-contained executable from one or more source files in the repository:
 

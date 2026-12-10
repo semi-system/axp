@@ -3,8 +3,8 @@
 //   axp-runner axpc.axbc [--root DIR] build FILE... [-o OUTPUT]
 //   axp-runner axpc.axbc [--root DIR] run FILE [ARGUMENT...]
 //
-// DIR is the stdlib directory (lib/, and ../spec). By default it is the
-// parent of the directory holding axpc.axbc, as for stdlib/seed/axpc.axbc.
+// DIR is the compiler resource directory containing spec/. The standard
+// library sources are embedded in axpc.axbc.
 
 function usage() {
     stop("usage: axpc [--root DIR] build FILE... [-o OUTPUT] | run FILE [ARGUMENT...]");
@@ -83,20 +83,22 @@ function read_spec(string $path, array $constants) {
 
 function load_constants(string $root): array {
     $constants = [];
-    read_spec($root . "/../spec/abi_layout.inc", $constants);
-    read_spec($root . "/../spec/isa.inc", $constants);
-    read_spec($root . "/../spec/sys_ids.inc", $constants);
+    string $spec_root = $root . "/spec";
+    if (is_null(file_get_contents($spec_root . "/abi_layout.inc"))) {
+        $spec_root = $root . "/../spec";
+    }
+    read_spec($spec_root . "/abi_layout.inc", $constants);
+    read_spec($spec_root . "/isa.inc", $constants);
+    read_spec($spec_root . "/sys_ids.inc", $constants);
     return $constants;
 }
 
-// [name, text] of every standard library file, in manifest order
+// [name, base64-encoded source] of every standard library file
 function load_stdlib(string $root): array {
+    $encoded = embedded_stdlib();
     $files = [];
-    $names = lines(read_file($root . "/lib/MANIFEST"));
-    for (int $i = 0; $i < count($names); $i++) {
-        string $name = $names[$i];
-        if (strlen($name) == 0 || byte_at($name, 0) == 35) { continue; }
-        $files[] = ["lib/" . $name, read_file($root . "/lib/" . $name)];
+    for (int $i = 0; $i < count($encoded); $i++) {
+        $files[] = [$encoded[$i][0], base64_decode($encoded[$i][1])];
     }
     return $files;
 }

@@ -7,10 +7,14 @@ Release archives are platform-specific and do not include example programs. Brin
 - `axp` or `axp.cmd`: command wrapper
 - `axpc.axbc`: the AXP compiler, already compiled to AXP bytecode
 - `bin/`: platform runtime and shared runtime library
-- `stdlib/lib/` and `spec/`: standard library modules and compiler definitions
+- `spec/`: compiler definitions
 - `bin/axp-single-runner`: Linux-only runner used to build self-contained executables
 
-The compiler compiles `.axp` source files; the runtime executes generated `.axbc` bytecode. No C compiler is required.
+The standard library sources are embedded in `axpc.axbc`; there is no editable `stdlib/lib/` directory in the archive. The compiler compiles `.axp` source files; the runtime executes generated `.axbc` bytecode. No C compiler is required.
+
+An application bytecode image contains only the reachable standard library functions it uses. The standalone Linux executable embeds that image and the assembly runtime.
+
+Embedding removes the separate library source files, but it is not a tamper-proof security boundary. Verify the release checksum and run only trusted AXP programs; AXP bytecode is not sandboxed.
 
 ## 1. Run an AXP program
 

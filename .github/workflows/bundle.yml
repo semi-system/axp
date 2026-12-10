@@ -160,13 +160,14 @@ jobs:
         shell: bash
         run: |
           BUNDLE="axp-${GITHUB_RUN_NUMBER}-${{ matrix.target }}"
-          mkdir -p "dist/${BUNDLE}/bin" "dist/${BUNDLE}/stdlib"
+          mkdir -p "dist/${BUNDLE}/bin"
 
           cp "${{ matrix.runner_path }}" "dist/${BUNDLE}/bin/${{ matrix.runner_name }}"
           cp "${{ matrix.runtime_lib }}" "dist/${BUNDLE}/bin/${{ matrix.runtime_lib_name }}"
           cp stdlib/seed/axpc.axbc "dist/${BUNDLE}/axpc.axbc"
-          cp -r stdlib/lib "dist/${BUNDLE}/stdlib/lib"
           cp -r spec "dist/${BUNDLE}/spec"
+          test ! -e "dist/${BUNDLE}/lib"
+          test ! -e "dist/${BUNDLE}/stdlib"
           case "${{ matrix.target }}" in
             linux-*)
               cp "build/${{ matrix.arch }}/axp-single-runner" "dist/${BUNDLE}/bin/axp-single-runner"
@@ -187,14 +188,14 @@ jobs:
               chmod +x "dist/${BUNDLE}/bin/axp-single-runner"
             fi
             smoke_source="${RUNNER_TEMP}/axp-release-smoke.axp"
-            printf '%s\n' 'echo "bundle smoke";' > "$smoke_source"
+            printf '%s\n' 'echo strlen("AXP");' > "$smoke_source"
             output=$("dist/${BUNDLE}/axp" run "$smoke_source")
-            [ "$output" = "bundle smoke" ]
+            [ "$output" = "3" ]
             if [ "${{ matrix.target }}" = "linux-x86_64" ] || [ "${{ matrix.target }}" = "linux-arm64" ]; then
               single_output="${RUNNER_TEMP}/axp-single-smoke"
               "dist/${BUNDLE}/axp" build --single --os linux --arch "${{ matrix.arch }}" "$smoke_source" -o "$single_output"
               output=$("$single_output")
-              [ "$output" = "bundle smoke" ]
+              [ "$output" = "3" ]
               rm -f "$single_output"
             fi
             rm -f "$smoke_source"
