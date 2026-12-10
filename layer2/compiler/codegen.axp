@@ -1,0 +1,1026 @@
+// axpc in AXP: syntax tree -> .axbc image.
+// Mirrors layer2/axpc/compiler.py statement by statement: both compilers must
+// produce the same bytes (layer2/tests/selfhost.py checks it).
+//
+// A program is a map: code, constants, constant_index, functions, entries,
+// needed, k (the spec constants). A function compiler is a map: p, fn, main,
+// slots, types, loops, arenas, line, references, top. A label is [position].
+// A function node: ["function", name, params, return type, body, raw, line, source].
+
+function g_heap_bytes(): int { return 64 << 20; }
+function g_block_bytes(): int { return 4 << 20; }
+
+function g_fail(array $f, string $message) {
+    $fn = $f["fn"];
+    stop($fn[7] . ":" . $f["line"] . ": " . $message);
+}
+
+function k(array $f, string $name) {
+    $p = $f["p"];
+    $k = $p["k"];
+    return $k[$name];
+}
+
+function g_type_of(array $f, $name) {
+    $types = $f["types"];
+    if (has($types, $name)) { return $types[$name]; }
+    return null;
+}
+
+function g_is_scalar($type): bool { return $type == "int" || $type == "float" || $type == "bool"; }
+function g_is_number($type): bool { return $type == "int" || $type == "float"; }
+
+function g_tag_of(array $f, $type) {
+    if ($type == "int") { return k($f, "AXP_T_INT"); }
+    if ($type == "float") { return k($f, "AXP_T_FLOAT"); }
+    if ($type == "bool") { return k($f, "AXP_T_BOOL"); }
+    if ($type == "string") { return k($f, "AXP_T_STR"); }
+    if ($type == "buf") { return k($f, "AXP_T_PTR"); }
+    return k($f, "AXP_T_ARRAY");
+}
+
+// --- analysis ----------------------------------------------------------------
+function g_count_names($node, array $counts) {
+    if (!is_array($node)) { return $counts; }
+    int $length = count($node);
+    if ($length > 2 && ($node[0] == "var" || $node[0] == "assign")) {
+        $name = $node[2];
+        if (has($counts, $name)) { $counts[$name] = $counts[$name] + 1; }
+        else { $counts[$name] = 1; }
+    }
+    for (int $i = 0; $i < $length; $i++) { g_count_names($node[$i], $counts); }
+    return $counts;
+}
+
+function g_uses(array $counts, $name): int {
+    if (has($counts, $name)) { return $counts[$name]; }
+    return 0;
+}
+
+function g_slot(array $f, $name) {
+    $slots = $f["slots"];
+    if (!has($slots, $name)) { $slots[$name] = count($slots); }
+}
+
+// Give every local variable (and arena block) a register up front
+function g_collect(array $f, $node) {
+    if (!is_array($node)) { return null; }
+    int $length = count($node);
+    if ($length == 0) { return null; }
+    int $first = 0;
+    $kind = $node[0];
+    if (is_string($kind)) {
+        $first = 2;
+        if ($kind == "assign") {
+            g_slot($f, $node[2]);
+            $declared = $node[4];
+            if (!is_null($declared)) {
+                $types = $f["types"];
+                if (has($types, $node[2]) && $types[$node[2]] != $declared) {
+                    $f["line"] = $node[1];
+                    g_fail($f, "$" . $node[2] . " is declared with two types");
+                }
+                $types[$node[2]] = $declared;
+            }
+        } elseif ($kind == "carry") {
+            $id = $node[7];
+            g_slot($f, "#saved" . $id);
+            g_slot($f, "#current" . $id);
+            g_slot($f, "#other" . $id);
+        } elseif ($kind == "arena") {
+            $block_id = $node[4];
+            g_slot($f, "#saved" . $block_id);
+            g_slot($f, "#arena" . $block_id);
+            if (!is_null($node[2])) { g_slot($f, $node[2]); }
+        }
+    }
+    for (int $i = $first; $i < $length; $i++) { g_collect($f, $node[$i]); }
+}
+
+function g_new_function(array $p, array $fn, bool $is_main) {
+    $f = ["p" => $p, "fn" => $fn, "main" => $is_main, "slots" => [], "types" => [],
+          "loops" => [], "arenas" => [], "line" => $fn[6], "references" => [], "top" => 0];
+    $params = $fn[2];
+    $slots = $f["slots"];
+    $types = $f["types"];
+    for (int $i = 0; $i < count($params); $i++) {
+        $param = $params[$i];
+        $name = $param[0];
+        if (has($slots, $name)) { g_fail($f, "duplicate parameter $" . $name); }
+        $slots[$name] = count($slots);
+        $types[$name] = $param[1];
+    }
+    g_collect($f, $fn[4]);
+    $references = g_count_names($fn[4], []);
+    for (int $j = 0; $j < count($params); $j++) {
+        $parameter = $params[$j];
+        $references[$parameter[0]] = 1000000000;     // parameters always live outside
+    }
+    $f["references"] = $references;
+    $f["top"] = count($slots);
+    return $f;
+}
+
+// --- low level ---------------------------------------------------------------
+function g_emit(array $f, string $op, $a, $b, $c, $imm) {
+    $p = $f["p"];
+    $code = $p["code"];
+    $code[] = [k($f, "OP_" . $op), $a, $b, $c, $imm];
+}
+
+function g_label() { return [-1]; }
+
+function g_place(array $f, array $label) {
+    $p = $f["p"];
+    $label[0] = count($p["code"]);
+}
+
+function g_allocate(array $f, int $how_many): int {
+    int $first = $f["top"];
+    int $top = $first + $how_many;
+    $f["top"] = $top;
+    if ($top > k($f, "AXP_REG_COUNT")) { g_fail($f, "function needs more than 256 registers"); }
+    return $first;
+}
+
+function g_reg(array $f): int { return g_allocate($f, 1); }
+
+// the payload of any value, as an integer
+function_raw g_payload($value): int { return __axp_as_int($value); }
+
+function g_constant(array $f, $value): int {
+    $p = $f["p"];
+    $index = $p["constant_index"];
+    string $key = "";
+    if (is_string($value)) { $key = "s:" . $value; }
+    elseif (is_null($value)) { $key = "n:"; }
+    elseif (is_bool($value)) { $key = "b:" . g_payload($value); }
+    elseif (is_float($value)) { $key = "f:" . g_payload($value); }
+    else { $key = "i:" . $value; }
+    if (!has($index, $key)) {
+        $constants = $p["constants"];
+        $index[$key] = count($constants);
+        $constants[] = $value;
+    }
+    return $index[$key];
+}
+
+function g_load(array $f, int $register, $value) {
+    if (is_int($value) && $value >= -2147483648 && $value < 2147483648) {
+        g_emit($f, "LOADI", $register, 0, 0, $value);
+    } else {
+        g_emit($f, "LOADK", $register, 0, 0, g_constant($f, $value));
+    }
+}
+
+function g_reference(array $f, string $name) {
+    $p = $f["p"];
+    $entries = $p["entries"];
+    if (!has($entries, $name)) {
+        $entries[$name] = g_label();
+        $needed = $p["needed"];
+        $needed[] = $name;
+    }
+    return $entries[$name];
+}
+
+// call a function by name with registers `arguments` as its parameters
+function g_call_helper(array $f, string $name, int $destination, array $arguments) {
+    int $saved = $f["top"];
+    int $size = count($arguments);
+    if ($size < 1) { $size = 1; }
+    int $window = g_allocate($f, $size);
+    for (int $i = 0; $i < count($arguments); $i++) {
+        g_emit($f, "MOV", $window + $i, $arguments[$i], 0, 0);
+    }
+    g_emit($f, "CALL", $window, 0, 0, g_reference($f, $name));
+    g_emit($f, "MOV", $destination, $window, 0, 0);
+    $f["top"] = $saved;
+}
+
+function g_panic(array $f, string $message) {
+    int $saved = $f["top"];
+    int $register = g_reg($f);
+    g_load($f, $register, $message);
+    g_call_helper($f, "__panic", $register, [$register]);
+    $f["top"] = $saved;
+}
+
+function g_require_type(array $f, int $register, $expected, string $what) {
+    int $saved = $f["top"];
+    int $tag = g_reg($f);
+    int $want = g_reg($f);
+    g_emit($f, "TAG", $tag, $register, 0, 0);
+    g_load($f, $want, g_tag_of($f, $expected));
+    g_emit($f, "CMP_EQ", $tag, $tag, $want, 0);
+    $bad = g_label();
+    $done = g_label();
+    g_emit($f, "JMP_IF_FALSE", $tag, 0, 0, $bad);
+    g_emit($f, "JMP", 0, 0, 0, $done);
+    g_place($f, $bad);
+    g_panic($f, $what . " must be " . $expected);
+    g_place($f, $done);
+    $f["top"] = $saved;
+}
+
+function g_convert(array $f, int $register, $actual, $expected, string $what) {
+    if (is_null($expected) || $actual == $expected) { return null; }
+    if ($expected == "float" && $actual == "int") {
+        g_emit($f, "I2F", $register, $register, 0, 0);
+    } elseif (is_null($actual)) {
+        g_require_type($f, $register, $expected, $what);
+    } else {
+        g_fail($f, $what . " must be " . $expected . ", got " . $actual);
+    }
+}
+
+// --- function ----------------------------------------------------------------
+function g_compile(array $f) {
+    $fn = $f["fn"];
+    $params = $fn[2];
+    int $parameters = count($params);
+    if ($f["main"]) {
+        int $heap = g_allocate($f, 2);
+        g_load($f, $heap + 1, g_heap_bytes());
+        g_emit($f, "ARENA_NEW", $heap, $heap + 1, 0, 0);
+        g_emit($f, "GLOBAL", 0, $heap, 1, 0);
+        $f["top"] = $heap;
+    }
+    $slots = $f["slots"];
+    int $locals = count($slots);
+    for (int $register = $parameters; $register < $locals; $register++) {
+        g_load($f, $register, null);
+    }
+    g_block($f, $fn[4]);
+    int $result = g_reg($f);
+    if ($f["main"]) {
+        g_load($f, $result, 0);
+        g_emit($f, "HALT", $result, 0, 0, 0);
+    } else {
+        g_load($f, $result, null);
+        g_emit($f, "RET", $result, 0, 0, 0);
+    }
+}
+
+// --- statements --------------------------------------------------------------
+function g_block(array $f, array $statements) {
+    for (int $i = 0; $i < count($statements); $i++) {
+        $saved = $f["top"];
+        g_statement($f, $statements[$i]);
+        $f["top"] = $saved;
+    }
+}
+
+function g_statement(array $f, array $node) {
+    $kind = $node[0];
+    $f["line"] = $node[1];
+    if ($kind == "expression") { g_expression($f, $node[2], g_reg($f)); }
+    elseif ($kind == "assign") { g_assign($f, $node[2], $node[3]); }
+    elseif ($kind == "set") { g_set_element($f, $node[2], $node[3], $node[4]); }
+    elseif ($kind == "echo") {
+        $values = $node[2];
+        for (int $i = 0; $i < count($values); $i++) {
+            int $register = g_reg($f);
+            g_expression($f, $values[$i], $register);
+            g_call_helper($f, "__echo", $register, [$register]);
+        }
+    }
+    elseif ($kind == "block") { g_block($f, $node[2]); }
+    elseif ($kind == "if") { g_if($f, $node); }
+    elseif ($kind == "while") { g_loop($f, null, $node[2], null, $node[3]); }
+    elseif ($kind == "for") { g_loop($f, $node[2], $node[3], $node[4], $node[5]); }
+    elseif ($kind == "break" || $kind == "continue") {
+        $loops = $f["loops"];
+        if (count($loops) == 0) { g_fail($f, "'" . $kind . "' outside a loop"); }
+        $loop = $loops[count($loops) - 1];
+        g_leave_arenas($f, $loop[0]);
+        $target = $loop[1];
+        if ($kind == "break") { $target = $loop[2]; }
+        g_emit($f, "JMP", 0, 0, 0, $target);
+    }
+    elseif ($kind == "return") { g_return($f, $node); }
+    elseif ($kind == "carry") { g_carry($f, $node); }
+    elseif ($kind == "arena") { g_arena($f, $node); }
+    else { g_fail($f, "unsupported statement " . $kind); }
+}
+
+// an arena entry: [saved register, arena registers, node, carried names]
+function g_leaving_block(array $f, $name) {
+    $arenas = $f["arenas"];
+    for (int $level = 0; $level < count($arenas); $level++) {
+        $entry = $arenas[$level];
+        if (has($entry[3], $name)) { continue; }         // copied by the loop itself
+        $inside = g_count_names($entry[2], []);
+        if (g_uses($f["references"], $name) > g_uses($inside, $name)) { return $level; }
+    }
+    return null;
+}
+
+function g_is_promote(array $node): bool { return $node[0] == "call" && $node[2] == "promote"; }
+
+function g_escaping(array $f, array $expression, int $register, $level, string $what) {
+    bool $promoted = g_is_promote($expression);
+    $value = $expression;
+    if ($promoted) {
+        $arguments = $expression[3];
+        if (count($arguments) != 1) { g_fail($f, "promote() takes 1 argument"); }
+        $value = $arguments[0];
+    }
+    $actual = g_expression($f, $value, $register);
+    if (is_null($level) || g_is_scalar($actual) || $value[0] == "literal") { return $actual; }
+    if (!$promoted) {
+        g_fail($f, $what . " leaves an arena block: write promote(...) around the value (or declare a number type)");
+    }
+    $arenas = $f["arenas"];
+    $entry = $arenas[$level];
+    g_call_helper($f, "__promote", $register, [$register, $entry[0]]);
+    return $actual;
+}
+
+function g_assign(array $f, $name, array $expression) {
+    int $register = g_reg($f);
+    $level = g_leaving_block($f, $name);
+    if (g_is_scalar(g_type_of($f, $name))) { $level = null; }
+    $actual = g_escaping($f, $expression, $register, $level, "$" . $name);
+    g_convert($f, $register, $actual, g_type_of($f, $name), "$" . $name);
+    $slots = $f["slots"];
+    g_emit($f, "MOV", $slots[$name], $register, 0, 0);
+}
+
+function g_set_element(array $f, array $base, $key, array $value) {
+    $root = $base;
+    while ($root[0] == "index") { $root = $root[2]; }
+    $level = null;
+    if ($root[0] == "var") { $level = g_leaving_block($f, $root[2]); }
+    int $array = g_reg($f);
+    g_expression($f, $base, $array);
+    $registers = [$array];
+    if (!is_null($key)) {
+        int $slot = g_reg($f);
+        $registers[] = $slot;
+        g_expression($f, $key, $slot);
+    }
+    int $item = g_reg($f);
+    $registers[] = $item;
+    g_escaping($f, $value, $item, $level, "array element");
+    string $helper = "__set";
+    if (is_null($key)) { $helper = "__push"; }
+    g_call_helper($f, $helper, $array, $registers);
+}
+
+function g_jump_unless(array $f, array $condition, array $target) {
+    int $register = g_reg($f);
+    g_expression($f, $condition, $register);
+    g_emit($f, "JMP_IF_FALSE", $register, 0, 0, $target);
+    $f["top"] = $register;
+}
+
+function g_if(array $f, array $node) {
+    $otherwise = g_label();
+    $end = g_label();
+    g_jump_unless($f, $node[2], $otherwise);
+    g_block($f, $node[3]);
+    g_emit($f, "JMP", 0, 0, 0, $end);
+    g_place($f, $otherwise);
+    g_block($f, $node[4]);
+    g_place($f, $end);
+}
+
+function g_loop(array $f, $initial, $condition, $step, array $body) {
+    if (!is_null($initial)) { g_block($f, [$initial]); }
+    $start = g_label();
+    $next = g_label();
+    $end = g_label();
+    g_place($f, $start);
+    if (!is_null($condition)) { g_jump_unless($f, $condition, $end); }
+    $loops = $f["loops"];
+    $loops[] = [count($f["arenas"]), $next, $end];
+    g_block($f, $body);
+    array_pop($loops);
+    g_place($f, $next);
+    if (!is_null($step)) { g_block($f, [$step]); }
+    g_emit($f, "JMP", 0, 0, 0, $start);
+    g_place($f, $end);
+}
+
+function g_return(array $f, array $node) {
+    int $register = g_reg($f);
+    $fn = $f["fn"];
+    $expected = $fn[3];
+    if (is_null($node[2])) {
+        if (!is_null($expected)) { g_fail($f, "'" . $fn[1] . "' must return " . $expected); }
+        if ($f["main"]) { g_load($f, $register, 0); }
+        else { g_load($f, $register, null); }
+    } else {
+        $level = null;
+        if (count($f["arenas"]) > 0) { $level = 0; }
+        if (g_is_scalar($expected)) { $level = null; }
+        $actual = g_escaping($f, $node[2], $register, $level, "return value");
+        g_convert($f, $register, $actual, $expected, "return value");
+    }
+    g_leave_arenas($f, 0);
+    if ($f["main"]) { g_emit($f, "HALT", $register, 0, 0, 0); }
+    else { g_emit($f, "RET", $register, 0, 0, 0); }
+}
+
+function g_arena(array $f, array $node) {
+    $slots = $f["slots"];
+    int $saved = $slots["#saved" . $node[4]];
+    int $arena = $slots["#arena" . $node[4]];
+    int $size = g_reg($f);
+    g_emit($f, "GLOBAL", $saved, 0, 0, 0);
+    g_load($f, $size, g_block_bytes());
+    g_emit($f, "ARENA_NEW", $arena, $size, 0, 0);
+    g_emit($f, "GLOBAL", 0, $arena, 1, 0);
+    if (!is_null($node[2])) { g_emit($f, "MOV", $slots[$node[2]], $arena, 0, 0); }
+    g_reset_locals($f, $node[3]);
+    $arenas = $f["arenas"];
+    $arenas[] = [$saved, [$arena], $node, []];
+    g_block($f, $node[3]);
+    g_leave_arenas($f, count($arenas) - 1);
+    array_pop($arenas);
+}
+
+function g_leave_arenas(array $f, int $depth) {
+    $arenas = $f["arenas"];
+    for (int $i = count($arenas) - 1; $i >= $depth; $i--) {
+        $entry = $arenas[$i];
+        g_emit($f, "GLOBAL", 0, $entry[0], 1, 0);
+        $registers = $entry[1];
+        for (int $j = 0; $j < count($registers); $j++) { g_reset_arena($f, $registers[$j], 1); }
+    }
+}
+
+function g_reset_arena(array $f, int $register, int $destroy) {
+    int $temporary = g_reg($f);
+    g_emit($f, "MOV", $temporary, $register, 0, 0);
+    g_emit($f, "ARENA_RESET", $temporary, $destroy, 0, 0);
+    $f["top"] = $temporary;
+}
+
+function g_new_arena(array $f, int $register) {
+    int $size = g_reg($f);
+    g_load($f, $size, g_block_bytes());
+    g_emit($f, "ARENA_NEW", $register, $size, 0, 0);
+    $f["top"] = $size;
+}
+
+function g_reset_locals(array $f, array $body) {
+    $counts = g_count_names($body, []);
+    $names = keys($counts);
+    $slots = $f["slots"];
+    for (int $i = 0; $i < count($names); $i++) {
+        $name = $names[$i];
+        if ($counts[$name] == g_uses($f["references"], $name) && is_null(g_type_of($f, $name))) {
+            g_load($f, $slots[$name], null);
+        }
+    }
+}
+
+function g_copy_carried(array $f, array $names, int $target) {
+    $slots = $f["slots"];
+    for (int $i = 0; $i < count($names); $i++) {
+        if (!g_is_scalar(g_type_of($f, $names[$i]))) {
+            int $register = $slots[$names[$i]];
+            g_call_helper($f, "__promote", $register, [$register, $target]);
+        }
+    }
+}
+
+// ["carry", line, carried, initial, condition, step, body, id]
+function g_carry(array $f, array $node) {
+    $carried = $node[2];
+    $initial = $node[3];
+    $condition = $node[4];
+    $step = $node[5];
+    $body = $node[6];
+    $slots = $f["slots"];
+    $names = [];
+    $carried_set = [];
+    for (int $i = 0; $i < count($carried); $i++) {
+        $variable = $carried[$i];
+        $names[] = $variable[2];
+    }
+    $inside_counts = g_count_names($node, []);
+    for (int $j = 0; $j < count($names); $j++) {
+        $name = $names[$j];
+        if (!has($slots, $name) || g_uses($f["references"], $name) <= g_uses($inside_counts, $name)) {
+            g_fail($f, "carry ($" . $name . "): the variable must exist before the loop");
+        }
+        if (has($carried_set, $name)) { g_fail($f, "$" . $name . " is carried twice"); }
+        $carried_set[$name] = true;
+    }
+    int $saved = $slots["#saved" . $node[7]];
+    int $current = $slots["#current" . $node[7]];
+    int $other = $slots["#other" . $node[7]];
+    if (!is_null($initial)) { g_block($f, [$initial]); }
+    g_emit($f, "GLOBAL", $saved, 0, 0, 0);
+    g_new_arena($f, $current);
+    g_new_arena($f, $other);
+    g_emit($f, "GLOBAL", 0, $current, 1, 0);
+    $start = g_label();
+    $rotate = g_label();
+    $end = g_label();
+    g_place($f, $start);
+    g_reset_locals($f, $body);
+    if (!is_null($condition)) { g_jump_unless($f, $condition, $end); }
+    $arenas = $f["arenas"];
+    $loops = $f["loops"];
+    $arenas[] = [$saved, [$current, $other], $node, $carried_set];
+    $loops[] = [count($arenas), $rotate, $end];
+    g_block($f, $body);
+    g_place($f, $rotate);
+    if (!is_null($step)) { g_block($f, [$step]); }
+    array_pop($loops);
+    array_pop($arenas);
+    g_copy_carried($f, $names, $other);
+    g_reset_arena($f, $current, 0);
+    int $temporary = g_reg($f);
+    g_emit($f, "MOV", $temporary, $current, 0, 0);
+    g_emit($f, "MOV", $current, $other, 0, 0);
+    g_emit($f, "MOV", $other, $temporary, 0, 0);
+    $f["top"] = $temporary;
+    g_emit($f, "GLOBAL", 0, $current, 1, 0);
+    g_emit($f, "JMP", 0, 0, 0, $start);
+    g_place($f, $end);
+    g_copy_carried($f, $names, $saved);
+    g_emit($f, "GLOBAL", 0, $saved, 1, 0);
+    g_reset_arena($f, $current, 1);
+    g_reset_arena($f, $other, 1);
+}
+
+// --- expressions -------------------------------------------------------------
+// leave the value in `destination`; return its static type (null = dynamic)
+function g_expression(array $f, array $node, int $destination) {
+    $kind = $node[0];
+    $f["line"] = $node[1];
+    $slots = $f["slots"];
+    if ($kind == "literal") {
+        $value = $node[2];
+        g_load($f, $destination, $value);
+        if (is_bool($value)) { return "bool"; }
+        if (is_int($value)) { return "int"; }
+        if (is_float($value)) { return "float"; }
+        if (is_string($value)) { return "string"; }
+        return null;
+    }
+    if ($kind == "var") {
+        if (!has($slots, $node[2])) { g_fail($f, "undefined variable $" . $node[2]); }
+        g_emit($f, "MOV", $destination, $slots[$node[2]], 0, 0);
+        return g_type_of($f, $node[2]);
+    }
+    if ($kind == "constant") {
+        $fn = $f["fn"];
+        $p = $f["p"];
+        string $constant = $node[2];
+        if (!($fn[5] && substr($constant, 0, 4) == "AXP_" && has($p["k"], $constant))) {
+            g_fail($f, "unknown constant " . $constant);
+        }
+        g_load($f, $destination, k($f, $constant));
+        return "int";
+    }
+    $saved = $f["top"];
+    if ($kind == "index") {
+        if (is_null($node[3])) { g_fail($f, "[] can only be assigned to"); }
+        int $base = g_reg($f);
+        int $key = g_reg($f);
+        g_expression($f, $node[2], $base);
+        g_expression($f, $node[3], $key);
+        g_call_helper($f, "__get", $destination, [$base, $key]);
+        $f["top"] = $saved;
+        return null;
+    }
+    if ($kind == "array") {
+        int $array = g_reg($f);
+        g_call_helper($f, "__array_new", $array, []);
+        $items = $node[2];
+        for (int $i = 0; $i < count($items); $i++) {
+            $pair = $items[$i];
+            $top = $f["top"];
+            $registers = [$array];
+            if (!is_null($pair[0])) {
+                int $slot = g_reg($f);
+                $registers[] = $slot;
+                g_expression($f, $pair[0], $slot);
+            }
+            int $element = g_reg($f);
+            $registers[] = $element;
+            g_expression($f, $pair[1], $element);
+            int $ignored = g_reg($f);
+            string $helper = "__set";
+            if (is_null($pair[0])) { $helper = "__push"; }
+            g_call_helper($f, $helper, $ignored, $registers);
+            $f["top"] = $top;
+        }
+        g_emit($f, "MOV", $destination, $array, 0, 0);
+        $f["top"] = $saved;
+        return "array";
+    }
+    $result = null;
+    if ($kind == "unary") { $result = g_unary($f, $node[2], $node[3], $destination); }
+    elseif ($kind == "binary") { $result = g_binary($f, $node[2], $node[3], $node[4], $destination); }
+    else { $result = g_call($f, $node[2], $node[3], $destination); }
+    $f["top"] = $saved;
+    return $result;
+}
+
+function g_boolean(array $f, int $destination, int $source, bool $negate) {
+    $otherwise = g_label();
+    $end = g_label();
+    g_emit($f, "JMP_IF_FALSE", $source, 0, 0, $otherwise);
+    g_load($f, $destination, !$negate);
+    g_emit($f, "JMP", 0, 0, 0, $end);
+    g_place($f, $otherwise);
+    g_load($f, $destination, $negate);
+    g_place($f, $end);
+    return "bool";
+}
+
+function g_unary(array $f, string $operator, array $operand, int $destination) {
+    int $register = g_reg($f);
+    $actual = g_expression($f, $operand, $register);
+    if ($operator == "!") { return g_boolean($f, $destination, $register, true); }
+    int $other = g_reg($f);
+    if ($operator == "~") {
+        g_convert($f, $register, $actual, "int", "operand of ~");
+        g_load($f, $other, -1);
+        g_emit($f, "XOR_I64", $destination, $register, $other, 0);
+        return "int";
+    }
+    if ($actual == "int") {
+        g_load($f, $other, 0);
+        g_emit($f, "SUB_I64", $destination, $other, $register, 0);
+    } elseif ($actual == "float") {
+        g_load($f, $other, -1.0);
+        g_emit($f, "MUL_F64", $destination, $register, $other, 0);
+    } elseif (is_null($actual)) {
+        g_call_helper($f, "__neg", $destination, [$register]);
+    } else {
+        g_fail($f, "cannot negate " . $actual);
+    }
+    return $actual;
+}
+
+function g_binary(array $f, string $operator, array $left, array $right, int $destination) {
+    if ($operator == "&&" || $operator == "||") {
+        return g_logical($f, $operator, $left, $right, $destination);
+    }
+    int $a = g_reg($f);
+    int $b = g_reg($f);
+    $type_a = g_expression($f, $left, $a);
+    $type_b = g_expression($f, $right, $b);
+    if ($operator == ".") {
+        g_call_helper($f, "__concat", $destination, [$a, $b]);
+        return "string";
+    }
+    $bits = ["&" => "AND_I64", "|" => "OR_I64", "^" => "XOR_I64", "<<" => "SHL_I64", ">>" => "SAR_I64"];
+    if (has($bits, $operator)) {
+        g_convert($f, $a, $type_a, "int", "left side of " . $operator);
+        g_convert($f, $b, $type_b, "int", "right side of " . $operator);
+        g_emit($f, $bits[$operator], $destination, $a, $b, 0);
+        return "int";
+    }
+    if ($operator == "==" || $operator == "!=" || $operator == "<" || $operator == "<="
+            || $operator == ">" || $operator == ">=") {
+        return g_comparison($f, $operator, $a, $type_a, $b, $type_b, $destination);
+    }
+    $dynamic = ["+" => "__add", "-" => "__sub", "*" => "__mul", "/" => "__div", "%" => "__mod"];
+    if (is_null($type_a) || is_null($type_b)) {
+        g_call_helper($f, $dynamic[$operator], $destination, [$a, $b]);
+        return null;
+    }
+    if (!g_is_number($type_a) || !g_is_number($type_b)) {
+        g_fail($f, "'" . $operator . "' needs numbers, got " . $type_a . " and " . $type_b);
+    }
+    if ($type_a == "int" && $type_b == "int") {
+        $ints = ["+" => "ADD_I64", "-" => "SUB_I64", "*" => "MUL_I64", "/" => "DIV_I64", "%" => "MOD_I64"];
+        g_emit($f, $ints[$operator], $destination, $a, $b, 0);
+        return "int";
+    }
+    if ($operator == "%") { g_fail($f, "'%' needs integers"); }
+    if ($type_a == "int") { g_emit($f, "I2F", $a, $a, 0, 0); }
+    if ($type_b == "int") { g_emit($f, "I2F", $b, $b, 0, 0); }
+    $floats = ["+" => "ADD_F64", "-" => "SUB_F64", "*" => "MUL_F64", "/" => "DIV_F64"];
+    g_emit($f, $floats[$operator], $destination, $a, $b, 0);
+    return "float";
+}
+
+function g_comparison(array $f, string $operator, int $a, $type_a, int $b, $type_b, int $destination) {
+    string $op = $operator;
+    int $x = $a;
+    int $y = $b;
+    $type_x = $type_a;
+    $type_y = $type_b;
+    if ($op == ">" || $op == ">=") {        // a > b  <=>  b < a
+        $x = $b;
+        $y = $a;
+        $type_x = $type_b;
+        $type_y = $type_a;
+        if ($op == ">") { $op = "<"; }
+        else { $op = "<="; }
+    }
+    bool $direct = (g_is_number($type_x) && g_is_number($type_y))
+        || ($type_x == "bool" && $type_y == "bool");
+    if ($op == "==" || $op == "!=") {
+        if ($direct) { g_emit($f, "CMP_EQ", $destination, $x, $y, 0); }
+        else { g_call_helper($f, "__eq", $destination, [$x, $y]); }
+        if ($op == "!=") { g_boolean($f, $destination, $destination, true); }
+    } elseif ($direct) {
+        string $compare = "CMP_LE";
+        if ($op == "<") { $compare = "CMP_LT"; }
+        g_emit($f, $compare, $destination, $x, $y, 0);
+    } else {
+        string $helper = "__le";
+        if ($op == "<") { $helper = "__lt"; }
+        g_call_helper($f, $helper, $destination, [$x, $y]);
+    }
+    return "bool";
+}
+
+function g_logical(array $f, string $operator, array $left, array $right, int $destination) {
+    int $register = g_reg($f);
+    $end = g_label();
+    $short = g_label();
+    g_expression($f, $left, $register);
+    if ($operator == "&&") {
+        g_emit($f, "JMP_IF_FALSE", $register, 0, 0, $short);
+        g_expression($f, $right, $register);
+        g_boolean($f, $destination, $register, false);
+        g_emit($f, "JMP", 0, 0, 0, $end);
+        g_place($f, $short);
+        g_load($f, $destination, false);
+    } else {
+        g_emit($f, "JMP_IF_FALSE", $register, 0, 0, $short);
+        g_load($f, $destination, true);
+        g_emit($f, "JMP", 0, 0, 0, $end);
+        g_place($f, $short);
+        g_expression($f, $right, $register);
+        g_boolean($f, $destination, $register, false);
+    }
+    g_place($f, $end);
+    return "bool";
+}
+
+// --- calls -------------------------------------------------------------------
+function g_call(array $f, string $name, array $arguments, int $destination) {
+    $fn = $f["fn"];
+    $p = $f["p"];
+    if (substr($name, 0, 6) == "__axp_") {
+        if (!$fn[5]) { g_fail($f, $name . " is only available inside function_raw"); }
+        return g_intrinsic($f, $name, $arguments, $destination);
+    }
+    if ($name == "promote") { g_fail($f, "promote() can only wrap an assigned or returned value"); }
+    $functions = $p["functions"];
+    if (!has($functions, $name)) { g_fail($f, "undefined function " . $name . "()"); }
+    $target = $functions[$name];
+    $params = $target[2];
+    if (count($arguments) != count($params)) {
+        g_fail($f, $name . "() takes " . count($params) . " arguments, got " . count($arguments));
+    }
+    int $size = count($arguments);
+    if ($size < 1) { $size = 1; }
+    int $window = g_allocate($f, $size);
+    for (int $i = 0; $i < count($arguments); $i++) {
+        $f["top"] = $window + $i + 1;
+        $actual = g_expression($f, $arguments[$i], $window + $i);
+        $param = $params[$i];
+        if (!is_null($param[1])) {
+            g_convert($f, $window + $i, $actual, $param[1], "argument " . ($i + 1) . " of " . $name . "()");
+        }
+    }
+    g_emit($f, "CALL", $window, 0, 0, g_reference($f, $name));
+    g_emit($f, "MOV", $destination, $window, 0, 0);
+    return $target[3];
+}
+
+function g_constant_argument(array $f, array $node, string $name): int {
+    $p = $f["p"];
+    if ($node[0] == "literal" && is_int($node[2])) { return $node[2]; }
+    if ($node[0] == "constant" && has($p["k"], $node[2])) { return k($f, $node[2]); }
+    g_fail($f, $name . " needs a constant here");
+}
+
+// intrinsic -> [argument count, result type]
+function g_intrinsics() {
+    return [
+        "__axp_tag" => [1, "int"], "__axp_len" => [1, "int"],
+        "__axp_as_int" => [1, "int"], "__axp_as_float" => [1, "float"],
+        "__axp_i2f" => [1, "float"], "__axp_f2i" => [1, "int"],
+        "__axp_fadd" => [2, "float"], "__axp_fsub" => [2, "float"],
+        "__axp_fmul" => [2, "float"], "__axp_fdiv" => [2, "float"],
+        "__axp_iadd" => [2, "int"], "__axp_isub" => [2, "int"], "__axp_imul" => [2, "int"],
+        "__axp_idiv" => [2, "int"], "__axp_imod" => [2, "int"],
+        "__axp_eq" => [2, "bool"], "__axp_lt" => [2, "bool"], "__axp_le" => [2, "bool"],
+        "__axp_mem_load" => [2, "int"], "__axp_mem_store" => [3, "null"],
+        "__axp_mem_load_zval" => [1, null],
+        "__axp_arena_alloc" => [2, null], "__axp_global_get" => [1, null],
+        "__axp_global_set" => [2, "null"]
+    ];
+}
+
+function g_intrinsic(array $f, string $name, array $arguments, int $destination) {
+    if ($name == "__axp_sys") { return g_system_call($f, $arguments, $destination); }
+    $table = g_intrinsics();
+    if (!has($table, $name)) { g_fail($f, "unknown intrinsic " . $name); }
+    $entry = $table[$name];
+    $result = $entry[1];
+    if (count($arguments) != $entry[0]) { g_fail($f, $name . " takes " . $entry[0] . " arguments"); }
+    if ($name == "__axp_global_get") {
+        g_emit($f, "GLOBAL", $destination, 0, 0, g_constant_argument($f, $arguments[0], $name));
+        return $result;
+    }
+    int $constant = -1;
+    if ($name == "__axp_mem_load" || $name == "__axp_mem_store") { $constant = 1; }
+    if ($name == "__axp_global_set") { $constant = 0; }
+    int $immediate = 0;
+    if ($constant >= 0) { $immediate = g_constant_argument($f, $arguments[$constant], $name); }
+    $registers = [];
+    for (int $i = 0; $i < count($arguments); $i++) {
+        if ($i != $constant) {
+            int $register = g_reg($f);
+            $registers[] = $register;
+            g_expression($f, $arguments[$i], $register);
+        }
+    }
+    $simple = [
+        "__axp_fadd" => "ADD_F64", "__axp_fsub" => "SUB_F64", "__axp_fmul" => "MUL_F64",
+        "__axp_fdiv" => "DIV_F64", "__axp_iadd" => "ADD_I64", "__axp_isub" => "SUB_I64",
+        "__axp_imul" => "MUL_I64", "__axp_idiv" => "DIV_I64", "__axp_imod" => "MOD_I64",
+        "__axp_eq" => "CMP_EQ", "__axp_lt" => "CMP_LT", "__axp_le" => "CMP_LE"
+    ];
+    if (has($simple, $name)) {
+        g_emit($f, $simple[$name], $destination, $registers[0], $registers[1], 0);
+    } elseif ($name == "__axp_tag") {
+        g_emit($f, "TAG", $destination, $registers[0], 0, 0);
+    } elseif ($name == "__axp_len") {
+        g_emit($f, "TAG", $destination, $registers[0], 1, 0);
+    } elseif ($name == "__axp_as_int" || $name == "__axp_as_float") {
+        g_emit($f, "MOV", $destination, $registers[0], 0, 0);
+    } elseif ($name == "__axp_i2f") {
+        g_emit($f, "I2F", $destination, $registers[0], 0, 0);
+    } elseif ($name == "__axp_f2i") {
+        g_emit($f, "F2I", $destination, $registers[0], 0, 0);
+    } elseif ($name == "__axp_mem_load") {
+        g_emit($f, "MEM_LOAD", $destination, $registers[0], $immediate, 0);
+    } elseif ($name == "__axp_mem_load_zval") {
+        g_emit($f, "MEM_LOAD", $destination, $registers[0], k($f, "AXP_WZVAL"), 0);
+    } elseif ($name == "__axp_mem_store") {
+        g_emit($f, "MEM_STORE", $registers[0], $registers[1], $immediate, 0);
+        g_load($f, $destination, null);
+    } elseif ($name == "__axp_arena_alloc") {
+        g_emit($f, "ARENA_ALLOC", $destination, $registers[0], $registers[1], 0);
+    } else {                                // __axp_global_set(slot, value)
+        g_emit($f, "GLOBAL", 0, $registers[0], 1, $immediate);
+        g_load($f, $destination, null);
+    }
+    return $result;
+}
+
+function g_system_call(array $f, array $arguments, int $destination) {
+    int $given = count($arguments);
+    if ($given < 1 || $given > 1 + k($f, "AXP_SYS_MAX_ARGS")) {
+        g_fail($f, "__axp_sys takes an id and up to 6 arguments");
+    }
+    int $number = g_constant_argument($f, $arguments[0], "__axp_sys");
+    int $first = g_allocate($f, $given - 1);
+    for (int $i = 1; $i < $given; $i++) {
+        $f["top"] = $first + $i;
+        g_expression($f, $arguments[$i], $first + $i - 1);
+    }
+    int $base = 0;
+    if ($given > 1) { $base = $first; }
+    g_emit($f, "SYSCALL", $destination, $base, $given - 1, $number);
+    return "int";
+}
+
+// --- image -------------------------------------------------------------------
+function_raw g_image(array $p): buf {
+    $code = $p["code"];
+    $constants = $p["constants"];
+    $k = $p["k"];
+    int $constant_count = count($constants);
+    int $code_count = count($code);
+    int $header = __axp_as_int($k["AXBC_HEADER_SIZE"]);
+    int $text_tag = __axp_as_int($k["AXP_T_STR"]);
+    int $data_size = 0;
+    for (int $i = 0; $i < $constant_count; $i++) {
+        $value = $constants[$i];
+        int $tag = __axp_tag($value);
+        if ($tag == AXP_T_STR) { $data_size += __axp_len($value) + 1; }
+    }
+    int $code_offset = $header + $constant_count * 16;
+    int $data_offset = $code_offset + $code_count * 8;
+    int $total = $data_offset + $data_size;
+
+    // a buf (capacity, length, bytes) holding the whole file
+    $buffer = buf_new($total);
+    int $base = __axp_as_int($buffer);
+    __axp_mem_store($base + 8, AXP_W64, $total);
+    int $out = $base + 16;
+
+    __axp_mem_store($out, AXP_W32, __axp_as_int($k["AXBC_MAGIC"]));
+    __axp_mem_store($out + 4, AXP_W16, __axp_as_int($k["AXBC_VERSION"]));
+    __axp_mem_store($out + 6, AXP_W16, 0);
+    __axp_mem_store($out + 8, AXP_W32, $constant_count);
+    __axp_mem_store($out + 12, AXP_W32, $code_count);
+    __axp_mem_store($out + 16, AXP_W32, $header);
+    __axp_mem_store($out + 20, AXP_W32, $code_offset);
+    __axp_mem_store($out + 24, AXP_W32, $data_offset);
+    __axp_mem_store($out + 28, AXP_W32, $data_size);
+
+    int $used = 0;
+    for (int $n = 0; $n < $constant_count; $n++) {
+        $constant = $constants[$n];
+        int $kind = __axp_tag($constant);
+        int $at = $out + $header + $n * 16;
+        int $payload = __axp_as_int($constant);
+        int $aux = 0;
+        if ($kind == AXP_T_STR) {
+            $aux = __axp_len($constant);
+            int $source = $payload;
+            $payload = $used;
+            __copy($out + $data_offset + $used, $source, $aux);
+            __axp_mem_store($out + $data_offset + $used + $aux, AXP_W8, 0);
+            $used += $aux + 1;
+            $kind = $text_tag;
+        }
+        if ($kind == AXP_T_NULL) { $payload = 0; }
+        __axp_mem_store($at, AXP_W64, $payload);
+        __axp_mem_store($at + 8, AXP_W32, $kind);
+        __axp_mem_store($at + 12, AXP_W32, $aux);
+    }
+
+    for (int $position = 0; $position < $code_count; $position++) {
+        $instruction = $code[$position];
+        int $slot = $out + $code_offset + $position * 8;
+        __axp_mem_store($slot, AXP_W8, __axp_as_int($instruction[0]));
+        __axp_mem_store($slot + 1, AXP_W8, __axp_as_int($instruction[1]));
+        __axp_mem_store($slot + 2, AXP_W8, __axp_as_int($instruction[2]));
+        __axp_mem_store($slot + 3, AXP_W8, __axp_as_int($instruction[3]));
+        $imm = $instruction[4];
+        int $number = 0;
+        if (is_array($imm)) { $number = __axp_as_int($imm[0]) - $position; }
+        else { $number = __axp_as_int($imm); }
+        __axp_mem_store($slot + 4, AXP_W32, $number);
+    }
+    return $buffer;
+}
+
+// --- driver ------------------------------------------------------------------
+function g_add_functions(array $p, array $list) {
+    $functions = $p["functions"];
+    for (int $i = 0; $i < count($list); $i++) {
+        $fn = $list[$i];
+        if (has($functions, $fn[1])) {
+            stop($fn[7] . ":" . $fn[6] . ": " . $fn[1] . "() is already defined");
+        }
+        $functions[$fn[1]] = $fn;
+    }
+}
+
+// files: list of [name, text]; the last one is the program, the rest the stdlib
+function g_compile_program(array $files, array $constants): buf {
+    $p = ["code" => [], "constants" => [], "constant_index" => [], "functions" => [],
+          "entries" => [], "needed" => [], "k" => $constants];
+    $ids = ["n" => 0];
+    $statements = [];
+    $source = "";
+    for (int $i = 0; $i < count($files); $i++) {
+        $file = $files[$i];
+        $source = $file[0];
+        $parser = ["tokens" => tokenize($file[1], $source), "index" => 0,
+                   "source" => $source, "ids" => $ids];
+        $parsed = parse_program($parser);
+        $list = $parsed["functions"];
+        $top_level = $parsed["statements"];
+        if ($i + 1 < count($files)) {
+            if (count($top_level) > 0) {
+                stop($source . ": the standard library may only declare functions");
+            }
+        } else {
+            for (int $j = 0; $j < count($list); $j++) {
+                $fn = $list[$j];
+                if (substr($fn[1], 0, 2) == "__" || $fn[1] == "promote") {
+                    stop($source . ":" . $fn[6] . ": this function name is reserved");
+                }
+            }
+            $statements = $top_level;
+        }
+        g_add_functions($p, $list);
+    }
+
+    $main = ["function", "main", [], null, $statements, false, 1, $source];
+    g_compile(g_new_function($p, $main, true));
+    $needed = $p["needed"];
+    $functions = $p["functions"];
+    $entries = $p["entries"];
+    for (int $n = 0; $n < count($needed); $n++) {        // only reachable functions
+        $name = $needed[$n];
+        if (!has($functions, $name)) { stop($source . ": undefined function " . $name . "()"); }
+        g_place_entry($p, $entries[$name]);
+        g_compile(g_new_function($p, $functions[$name], false));
+    }
+    return g_image($p);
+}
+
+function g_place_entry(array $p, array $label) { $label[0] = count($p["code"]); }

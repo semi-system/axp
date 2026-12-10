@@ -1,0 +1,76 @@
+// axpc in AXP: entry point. Reads from standard input, writes the .axbc image to
+// standard output (the runner passes no command line to a program).
+//
+// Input:
+//   //@const NAME VALUE      one line per spec constant
+//   //@file stdlib/x.axp     then the text of that file; stdlib files first,
+//   //@file program.axp      the program to compile last
+
+function_raw read_input(): string {
+    int $capacity = 4 << 20;
+    int $buffer = __alloc($capacity + 1);
+    int $length = 0;
+    while ($length < $capacity) {
+        int $got = __axp_sys(AXP_SYS_READ, 0, $buffer + $length, $capacity - $length);
+        if ($got <= 0) { break; }
+        $length += $got;
+    }
+    return __make_string($buffer, $length);
+}
+
+function line_end(string $text, int $from): int {
+    int $length = strlen($text);
+    while ($from < $length && byte_at($text, $from) != 10) { $from++; }
+    return $from;
+}
+
+// is there a "//@" directive at this position (the start of a line)?
+function is_directive(string $text, int $at): bool {
+    return byte_at($text, $at) == 47 && byte_at($text, $at + 1) == 47 && byte_at($text, $at + 2) == 64;
+}
+
+// ["constants" => map, "files" => list of [name, text]]
+function split_input(string $input) {
+    $constants = [];
+    $files = [];
+    int $length = strlen($input);
+    int $at = 0;
+    $name = null;
+    int $start = 0;
+    while ($at < $length) {
+        int $end = line_end($input, $at);
+        if (is_directive($input, $at)) {
+            string $line = substr($input, $at + 3, $end - $at - 3);
+            if (substr($line, 0, 6) == "const ") {
+                string $rest = substr($line, 6, strlen($line) - 6);
+                int $space = strpos($rest, " ");
+                $constants[substr($rest, 0, $space)] = intval(substr($rest, $space + 1, strlen($rest) - $space - 1));
+            } else {
+                if (!is_null($name)) { $files[] = [$name, substr($input, $start, $at - $start)]; }
+                $name = substr($line, 5, strlen($line) - 5);
+                $start = $end + 1;
+            }
+        }
+        $at = $end + 1;
+    }
+    if (!is_null($name)) { $files[] = [$name, substr($input, $start, $length - $start)]; }
+    return ["constants" => $constants, "files" => $files];
+}
+
+function_raw write_output(buf $image) {
+    int $base = __axp_as_int($image);
+    int $length = buf_len($image);
+    int $done = 0;
+    while ($done < $length) {
+        int $written = __axp_sys(AXP_SYS_WRITE, 1, $base + 16 + $done, $length - $done);
+        if ($written <= 0) { __panic("cannot write the output"); }
+        $done += $written;
+    }
+}
+
+function run_compiler() {
+    $input = split_input(read_input());
+    write_output(g_compile_program($input["files"], $input["constants"]));
+}
+
+run_compiler();

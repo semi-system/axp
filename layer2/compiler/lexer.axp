@@ -1,0 +1,170 @@
+// axpc in AXP: source text -> list of [kind, value, line].
+// Mirrors layer2/axpc/lexer.py; keep both in step.
+
+function is_digit(int $c): bool { return $c >= 48 && $c <= 57; }
+function is_hex(int $c): bool {
+    return is_digit($c) || ($c >= 97 && $c <= 102) || ($c >= 65 && $c <= 70);
+}
+function is_alpha(int $c): bool {
+    return ($c >= 97 && $c <= 122) || ($c >= 65 && $c <= 90) || $c == 95;
+}
+function is_word(int $c): bool { return is_alpha($c) || is_digit($c); }
+
+function hex_value(int $c): int {
+    if (is_digit($c)) { return $c - 48; }
+    return ($c | 32) - 87;
+}
+
+function stop(string $message) {
+    __panic($message);
+}
+
+function unescape(string $raw) {
+    $out = "";
+    int $length = strlen($raw);
+    int $plain = 0;                     // start of the pending run without escapes
+    int $i = 0;
+    while ($i < $length) {
+        if (byte_at($raw, $i) != 92 || $i + 1 >= $length) { $i++; continue; }
+        $out .= substr($raw, $plain, $i - $plain);
+        int $c = byte_at($raw, $i + 1);
+        if ($c == 110) { $out .= "\n"; }
+        elseif ($c == 116) { $out .= "\t"; }
+        elseif ($c == 114) { $out .= "\r"; }
+        elseif ($c == 48) { $out .= "\0"; }
+        elseif ($c == 92 || $c == 34 || $c == 39 || $c == 36) { $out .= chr($c); }
+        else { $out .= substr($raw, $i, 2); }
+        $i += 2;
+        $plain = $i;
+    }
+    return $out . substr($raw, $plain, $length - $plain);
+}
+
+// length of the operator starting at $at, or 0
+function operator_length(string $text, int $at, array $three, array $two): int {
+    if (has($three, substr($text, $at, 3))) { return 3; }
+    if (has($two, substr($text, $at, 2))) { return 2; }
+    if (strpos("-+*/%.<>=!&|^~(){},;:[]", substr($text, $at, 1)) >= 0) { return 1; }
+    return 0;
+}
+
+function tokenize(string $text, string $source) {
+    $three = ["<<=" => 1, ">>=" => 1];
+    $two = ["=>" => 1, "==" => 1, "!=" => 1, "<=" => 1, ">=" => 1, "&&" => 1, "||" => 1,
+            "<<" => 1, ">>" => 1, "+=" => 1, "-=" => 1, "*=" => 1, "/=" => 1, "%=" => 1,
+            ".=" => 1, "++" => 1, "--" => 1];
+    $tokens = [];
+    int $length = strlen($text);
+    int $at = 0;
+    int $line = 1;
+    while ($at < $length) {
+        int $c = byte_at($text, $at);
+        int $next = byte_at($text, $at + 1);
+        if ($c == 10) { $line++; $at++; continue; }
+        if ($c == 32 || $c == 9 || $c == 13) { $at++; continue; }
+        if ($c == 35 || ($c == 47 && $next == 47)) {
+            while ($at < $length && byte_at($text, $at) != 10) { $at++; }
+            continue;
+        }
+        if ($c == 47 && $next == 42) {
+            int $end = $at + 2;
+            while ($end < $length && !(byte_at($text, $end) == 42 && byte_at($text, $end + 1) == 47)) {
+                $end++;
+            }
+            if ($end < $length) {
+                while ($at < $end) {
+                    if (byte_at($text, $at) == 10) { $line++; }
+                    $at++;
+                }
+                $at += 2;
+                continue;
+            }
+        }
+        int $start = $at;
+        if (is_digit($c)) {
+            if ($c == 48 && $next == 120 && is_hex(byte_at($text, $at + 2))) {
+                int $number = 0;
+                $at += 2;
+                while (is_hex(byte_at($text, $at))) {
+                    $number = $number * 16 + hex_value(byte_at($text, $at));
+                    $at++;
+                }
+                $tokens[] = ["int", $number, $line];
+                continue;
+            }
+            int $whole = 0;
+            while (is_digit(byte_at($text, $at))) {
+                $whole = $whole * 10 + byte_at($text, $at) - 48;
+                $at++;
+            }
+            if (byte_at($text, $at) != 46 || !is_digit(byte_at($text, $at + 1))) {
+                $tokens[] = ["int", $whole, $line];
+                continue;
+            }
+            // digits as a float, then one division: exact for up to 15 digits
+            float $mantissa = $whole;
+            float $scale = 1.0;
+            $at++;
+            while (is_digit(byte_at($text, $at))) {
+                $mantissa = $mantissa * 10.0 + (byte_at($text, $at) - 48);
+                $scale = $scale * 10.0;
+                $at++;
+            }
+            int $e = byte_at($text, $at);
+            if ($e == 101 || $e == 69) {
+                int $digits = $at + 1;
+                int $sign = byte_at($text, $digits);
+                if ($sign == 43 || $sign == 45) { $digits++; }
+                if (is_digit(byte_at($text, $digits))) {
+                    int $exponent = 0;
+                    $at = $digits;
+                    while (is_digit(byte_at($text, $at))) {
+                        $exponent = $exponent * 10 + byte_at($text, $at) - 48;
+                        $at++;
+                    }
+                    float $power = 1.0;
+                    for (int $i = 0; $i < $exponent; $i++) { $power = $power * 10.0; }
+                    if ($sign == 45) { $scale = $scale * $power; }
+                    else { $mantissa = $mantissa * $power; }
+                }
+            }
+            float $result = $mantissa / $scale;
+            $tokens[] = ["float", $result, $line];
+            continue;
+        }
+        if ($c == 36 && is_alpha($next)) {
+            $at++;
+            while (is_word(byte_at($text, $at))) { $at++; }
+            $tokens[] = ["var", substr($text, $start + 1, $at - $start - 1), $line];
+            continue;
+        }
+        if (is_alpha($c)) {
+            while (is_word(byte_at($text, $at))) { $at++; }
+            $tokens[] = ["name", substr($text, $start, $at - $start), $line];
+            continue;
+        }
+        if ($c == 34 || $c == 39) {
+            $at++;
+            int $newlines = 0;
+            while ($at < $length && byte_at($text, $at) != $c) {
+                if (byte_at($text, $at) == 92) { $at++; }
+                if (byte_at($text, $at) == 10) { $newlines++; }
+                $at++;
+            }
+            if ($at >= $length) { stop($source . ":" . $line . ": unterminated string"); }
+            $tokens[] = ["string", unescape(substr($text, $start + 1, $at - $start - 1)), $line];
+            $line += $newlines;
+            $at++;
+            continue;
+        }
+        int $size = operator_length($text, $at, $three, $two);
+        if ($size == 0) {
+            stop($source . ":" . $line . ": unexpected character '" . chr($c) . "'");
+        }
+        $tokens[] = ["punct", substr($text, $at, $size), $line];
+        $at += $size;
+    }
+    $tokens[] = ["eof", null, $line];
+    return $tokens;
+}
+

@@ -1,0 +1,368 @@
+// axpc in AXP: recursive descent parser. A node is [kind, line, ...].
+// Mirrors layer2/axpc/parser.py; keep both in step.
+//
+// A parser is a map: tokens, index, source, ids (shared counter for blocks).
+// A function is ["function", name, params, return type, body, raw, line, source].
+
+function peek(array $p, int $ahead) {
+    $tokens = $p["tokens"];
+    int $at = $p["index"] + $ahead;
+    if ($at >= count($tokens)) { $at = count($tokens) - 1; }
+    return $tokens[$at];
+}
+
+function advance(array $p) {
+    $token = peek($p, 0);
+    $p["index"] = $p["index"] + 1;
+    return $token;
+}
+
+function syntax_error(array $p, string $message) {
+    $token = peek($p, 0);
+    stop($p["source"] . ":" . $token[2] . ": " . $message);
+}
+
+function found(array $p): string {
+    $token = peek($p, 0);
+    return "'" . $token[1] . "'";
+}
+
+function at(array $p, string $value): bool {
+    $token = peek($p, 0);
+    return ($token[0] == "punct" || $token[0] == "name") && $token[1] == $value;
+}
+
+function accept(array $p, string $value): bool {
+    if (at($p, $value)) {
+        advance($p);
+        return true;
+    }
+    return false;
+}
+
+function expect(array $p, string $value) {
+    if (!at($p, $value)) { syntax_error($p, "expected '" . $value . "', found " . found($p)); }
+    return advance($p);
+}
+
+function expect_kind(array $p, string $kind) {
+    $token = peek($p, 0);
+    if ($token[0] != $kind) { syntax_error($p, "expected " . $kind . ", found " . found($p)); }
+    return advance($p);
+}
+
+function is_type_name($word): bool {
+    return $word == "int" || $word == "float" || $word == "bool" || $word == "string"
+        || $word == "buf" || $word == "array";
+}
+
+function is_assign($word): bool {
+    return $word == "=" || $word == "+=" || $word == "-=" || $word == "*=" || $word == "/="
+        || $word == "%=" || $word == ".=" || $word == "<<=" || $word == ">>=";
+}
+
+function next_id(array $p): int {
+    $ids = $p["ids"];
+    $ids["n"] = $ids["n"] + 1;
+    return $ids["n"];
+}
+
+// ["functions" => [...], "statements" => [...]]
+function parse_program(array $p) {
+    $functions = [];
+    $statements = [];
+    while (true) {
+        $token = peek($p, 0);
+        if ($token[0] == "eof") { break; }
+        if (at($p, "function") || at($p, "function_raw")) { $functions[] = parse_function($p); }
+        elseif (at($p, "function_asm")) { syntax_error($p, "function_asm is not implemented yet"); }
+        else { $statements[] = statement($p); }
+    }
+    return ["functions" => $functions, "statements" => $statements];
+}
+
+function type_name(array $p) {
+    $token = peek($p, 0);
+    if (!is_type_name($token[1])) { syntax_error($p, "unknown type " . found($p)); }
+    advance($p);
+    return $token[1];
+}
+
+function parse_function(array $p) {
+    $keyword = advance($p);
+    $name_token = expect_kind($p, "name");
+    expect($p, "(");
+    $params = [];
+    while (!at($p, ")")) {
+        $declared = null;
+        $token = peek($p, 0);
+        if ($token[0] == "name") { $declared = type_name($p); }
+        $variable = expect_kind($p, "var");
+        $params[] = [$variable[1], $declared];
+        if (!accept($p, ",")) { break; }
+    }
+    expect($p, ")");
+    $return_type = null;
+    if (accept($p, ":")) { $return_type = type_name($p); }
+    $body = block($p);
+    return ["function", $name_token[1], $params, $return_type, $body,
+            $keyword[1] == "function_raw", $keyword[2], $p["source"]];
+}
+
+function block(array $p) {
+    if (!at($p, "{")) { return [statement($p)]; }
+    expect($p, "{");
+    $statements = [];
+    while (!accept($p, "}")) {
+        $token = peek($p, 0);
+        if ($token[0] == "eof") { syntax_error($p, "missing '}'"); }
+        $statements[] = statement($p);
+    }
+    return $statements;
+}
+
+function condition(array $p) {
+    expect($p, "(");
+    $node = expression($p, 0);
+    expect($p, ")");
+    return $node;
+}
+
+// `carry ($a, $b)` after a loop header, or null
+function carry_clause(array $p) {
+    if (!accept($p, "carry")) { return null; }
+    expect($p, "(");
+    $names = [];
+    while (true) {
+        $token = expect_kind($p, "var");
+        $names[] = ["var", $token[2], $token[1]];
+        if (!accept($p, ",")) { break; }
+    }
+    expect($p, ")");
+    return $names;
+}
+
+function statement(array $p) {
+    $token = peek($p, 0);
+    $value = $token[1];
+    int $line = $token[2];
+    if ($token[0] == "name") {
+        if ($value == "if") { return if_statement($p); }
+        if ($value == "while") {
+            advance($p);
+            $test = condition($p);
+            $carried = carry_clause($p);
+            if (!is_null($carried)) {
+                return ["carry", $line, $carried, null, $test, null, block($p), next_id($p)];
+            }
+            return ["while", $line, $test, block($p)];
+        }
+        if ($value == "for") { return for_statement($p); }
+        if ($value == "arena") {
+            advance($p);
+            $name = null;
+            $following = peek($p, 0);
+            if ($following[0] == "var") {
+                advance($p);
+                $name = $following[1];
+            }
+            int $id = next_id($p);
+            return ["arena", $line, $name, block($p), $id];
+        }
+        if ($value == "return" || $value == "break" || $value == "continue" || $value == "echo") {
+            advance($p);
+            $node = [$value, $line];
+            if ($value == "echo") {
+                $values = [expression($p, 0)];
+                while (accept($p, ",")) { $values[] = expression($p, 0); }
+                $node[] = $values;
+            } elseif ($value == "return") {
+                if (at($p, ";")) { $node[] = null; }
+                else { $node[] = expression($p, 0); }
+            }
+            expect($p, ";");
+            return $node;
+        }
+    }
+    if (at($p, "{")) { return ["block", $line, block($p)]; }
+    $simple = simple_statement($p);
+    expect($p, ";");
+    return $simple;
+}
+
+// assignment, typed declaration, ++/-- or expression (no ';')
+function simple_statement(array $p) {
+    $token = peek($p, 0);
+    $kind = $token[0];
+    $value = $token[1];
+    int $line = $token[2];
+    $following = peek($p, 1);
+    $declared = null;
+    if ($kind == "name" && is_type_name($value) && $following[0] == "var") {
+        advance($p);
+        $declared = $value;
+        $token = peek($p, 0);
+        $kind = $token[0];
+        $value = $token[1];
+        $following = peek($p, 1);
+    }
+    if ($kind == "var" && $following[0] == "punct" && is_assign($following[1])) {
+        advance($p);
+        $operator_token = advance($p);
+        string $operator = $operator_token[1];
+        $result = expression($p, 0);
+        if ($operator != "=") {
+            $result = ["binary", $line, substr($operator, 0, strlen($operator) - 1),
+                       ["var", $line, $value], $result];
+        }
+        return ["assign", $line, $value, $result, $declared];
+    }
+    if (!is_null($declared)) { syntax_error($p, "a typed variable needs a value"); }
+    if ($kind == "var" && ($following[1] == "++" || $following[1] == "--")) {
+        advance($p);
+        $sign_token = advance($p);
+        $step = ["binary", $line, substr($sign_token[1], 0, 1), ["var", $line, $value],
+                 ["literal", $line, 1]];
+        return ["assign", $line, $value, $step, null];
+    }
+    $node = expression($p, 0);
+    if ($node[0] == "index") {
+        $next = peek($p, 0);
+        if ($next[0] == "punct" && is_assign($next[1])) {
+            advance($p);
+            string $op = $next[1];
+            $right = expression($p, 0);
+            if ($op != "=") {
+                if (is_null($node[3])) { syntax_error($p, "cannot use " . $op . " with []"); }
+                $right = ["binary", $line, substr($op, 0, strlen($op) - 1), $node, $right];
+            }
+            return ["set", $line, $node[2], $node[3], $right];
+        }
+        if (is_null($node[3])) { syntax_error($p, "[] can only be assigned to"); }
+    }
+    return ["expression", $line, $node];
+}
+
+function if_statement(array $p) {
+    $keyword = advance($p);
+    $test = condition($p);
+    $then = block($p);
+    $otherwise = [];
+    if (at($p, "elseif")) { $otherwise = [if_statement($p)]; }
+    elseif (accept($p, "else")) { $otherwise = block($p); }
+    return ["if", $keyword[2], $test, $then, $otherwise];
+}
+
+function for_statement(array $p) {
+    $keyword = advance($p);
+    int $line = $keyword[2];
+    expect($p, "(");
+    $initial = null;
+    if (!at($p, ";")) { $initial = simple_statement($p); }
+    expect($p, ";");
+    $test = null;
+    if (!at($p, ";")) { $test = expression($p, 0); }
+    expect($p, ";");
+    $step = null;
+    if (!at($p, ")")) { $step = simple_statement($p); }
+    expect($p, ")");
+    $carried = carry_clause($p);
+    if (!is_null($carried)) {
+        return ["carry", $line, $carried, $initial, $test, $step, block($p), next_id($p)];
+    }
+    return ["for", $line, $initial, $test, $step, block($p)];
+}
+
+// precedence of a binary operator, lowest is 0; -1 if it is not one
+function precedence($operator): int {
+    if ($operator == "||") { return 0; }
+    if ($operator == "&&") { return 1; }
+    if ($operator == "|") { return 2; }
+    if ($operator == "^") { return 3; }
+    if ($operator == "&") { return 4; }
+    if ($operator == "==" || $operator == "!=") { return 5; }
+    if ($operator == "<" || $operator == "<=" || $operator == ">" || $operator == ">=") { return 6; }
+    if ($operator == ".") { return 7; }
+    if ($operator == "<<" || $operator == ">>") { return 8; }
+    if ($operator == "+" || $operator == "-") { return 9; }
+    if ($operator == "*" || $operator == "/" || $operator == "%") { return 10; }
+    return -1;
+}
+
+function expression(array $p, int $level) {
+    if ($level == 11) { return unary($p); }
+    $node = expression($p, $level + 1);
+    while (true) {
+        $token = peek($p, 0);
+        if ($token[0] != "punct" || precedence($token[1]) != $level) { break; }
+        advance($p);
+        $right = expression($p, $level + 1);
+        $node = ["binary", $token[2], $token[1], $node, $right];
+    }
+    return $node;
+}
+
+function unary(array $p) {
+    $token = peek($p, 0);
+    if ($token[0] == "punct" && ($token[1] == "-" || $token[1] == "!" || $token[1] == "~")) {
+        advance($p);
+        return ["unary", $token[2], $token[1], unary($p)];
+    }
+    return primary($p);
+}
+
+function primary(array $p) {
+    $node = atom($p);
+    while (at($p, "[")) {
+        $bracket = advance($p);
+        $key = null;
+        if (!at($p, "]")) { $key = expression($p, 0); }
+        expect($p, "]");
+        $node = ["index", $bracket[2], $node, $key];
+    }
+    return $node;
+}
+
+function atom(array $p) {
+    $token = advance($p);
+    $kind = $token[0];
+    $value = $token[1];
+    int $line = $token[2];
+    if ($kind == "int" || $kind == "float" || $kind == "string") { return ["literal", $line, $value]; }
+    if ($kind == "var") { return ["var", $line, $value]; }
+    if ($kind == "name") {
+        if ($value == "true") { return ["literal", $line, true]; }
+        if ($value == "false") { return ["literal", $line, false]; }
+        if ($value == "null") { return ["literal", $line, null]; }
+        if (!accept($p, "(")) { return ["constant", $line, $value]; }
+        $arguments = [];
+        while (!at($p, ")")) {
+            $arguments[] = expression($p, 0);
+            if (!accept($p, ",")) { break; }
+        }
+        expect($p, ")");
+        return ["call", $line, $value, $arguments];
+    }
+    if ($value == "(") {
+        $inner = expression($p, 0);
+        expect($p, ")");
+        return $inner;
+    }
+    if ($value == "[") {
+        $items = [];
+        while (!at($p, "]")) {
+            $key = null;
+            $item = expression($p, 0);
+            if (accept($p, "=>")) {
+                $key = $item;
+                $item = expression($p, 0);
+            }
+            $items[] = [$key, $item];
+            if (!accept($p, ",")) { break; }
+        }
+        expect($p, "]");
+        return ["array", $line, $items];
+    }
+    $p["index"] = $p["index"] - 1;
+    syntax_error($p, "unexpected " . found($p));
+}

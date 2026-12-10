@@ -1,18 +1,25 @@
 # Layer 2: the AXP language
 
-`axpc` compiles `.axp` source to `.axbc` bytecode, which the Layer 1 runtime executes. This first compiler is a **bootstrap written in Python** (3.9+, no packages). It will later be rewritten in AXP.
+`axpc` compiles `.axp` source to `.axbc` bytecode, which the Layer 1 runtime executes. There are two implementations that produce **identical bytes**:
+
+- `compiler/*.axp`: the compiler written in AXP itself (**self-hosting**);
+- `axpc/*.py`: the bootstrap in Python (3.9+, no packages), used to build the first one.
+
+`tests/selfhost.py` compiles the AXP compiler with Python, lets it compile itself twice, requires all three images to be equal, and then checks that it matches Python on every test program. **A language change has to be made in both compilers.**
 
 ```bash
 make                                           # build Layer 1 once (see the root README)
 python3 layer2/axp.py run layer2/examples/fib.axp
 python3 layer2/axp.py build layer2/examples/fib.axp -o fib.axbc
 python3 layer2/tests/run.py                    # all tests
+python3 layer2/tests/selfhost.py               # bootstrap check
 ```
 
 ## Layout
 
 | Path | Content |
 |---|---|
+| `compiler/*.axp` | the self-hosted compiler: lexer, parser, code generator, driver |
 | `axpc/lexer.py`, `axpc/parser.py` | source to syntax tree |
 | `axpc/compiler.py` | syntax tree to bytecode |
 | `axpc/spec.py` | reads `../spec/*.inc`, so opcodes are defined in one place |
@@ -35,7 +42,8 @@ for (int $i = 0; $i < 3; $i++) {
 }
 ```
 
-- Types: `int`, `float`, `bool`, `string`, `buf`. Variables without a type are dynamic.
+- Types: `int`, `float`, `bool`, `string`, `buf`, `array`. Variables without a type are dynamic.
+- Arrays are ordered maps with `int` or `string` keys, passed by reference (unlike PHP, they are not copied on assignment).
 - Statements: assignment (`= += -= *= /= %= .= <<= >>= ++ --`), `echo`, `if` / `elseif` / `else`, `while`, `for` (both optionally with `carry`), `break`, `continue`, `return`, `arena { }`.
 - Operators, lowest first: `||`, `&&`, `|`, `^`, `&`, `== !=`, `< <= > >=`, `.`, `<< >>`, `+ -`, `* / %`, then unary `- ! ~`.
 - `int / int` is an integer division (truncated). Dividing an integer by zero stops the program.
@@ -115,6 +123,8 @@ Currently each `arena { }` block maps and unmaps its own memory (two system call
 | Buffers | `buf_new`, `buf_append`, `buf_str`, `buf_len`, `buf_clear` |
 | Math | `abs`, `min`, `max`, `pow` |
 | System | `println`, `exit`, `time_ns`, `random_int`, `file_get_contents`, `file_put_contents`, `unlink` |
+| Arrays | `count`, `has`, `keys`, `array_pop`; syntax `[1, 2]`, `["k" => v]`, `$a[$i]`, `$a[] = v` |
+| Types | `is_int`, `is_float`, `is_bool`, `is_string`, `is_array`, `is_null`, `byte_at` |
 
 ## Adding a built-in function
 
@@ -145,7 +155,8 @@ Global slot 0 holds the current arena; do not reuse it.
 
 ## Not there yet
 
-- Arrays, maps, `struct` / `class`, `match`, `spawn`, closures, string interpolation, global variables, default parameter values.
+- `struct` / `class`, `match`, `spawn`, closures, `foreach`, string interpolation, global variables, default parameter values.
+- The self-hosted compiler reads its input on stdin (the runner passes no command line yet), so `axp.py` still uses the Python compiler.
 - The static method JIT and `function_asm`.
 - `function_raw` is not inlined.
 - Dynamic operators are function calls, so typed code is much faster.

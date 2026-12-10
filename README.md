@@ -11,7 +11,7 @@ A general-purpose programming language built as three layers. **Layer 1** is the
 | M3 | Arena opcodes, raw memory, fibers | `fiber.axbc`, `native-fiber` |
 | M4 | Async I/O, FFI, W^X code cache | `jit.axbc`, `test_vm.py` |
 
-**Layer 2** (the language) has started: a bootstrap compiler in Python and a first standard library, see [layer2/README.md](layer2/README.md). Layer 3 has not been started.
+**Layer 2** (the language) has started: a self-hosting compiler and a first standard library, see [layer2/README.md](layer2/README.md). Layer 3 has not been started.
 
 ## Platforms
 
