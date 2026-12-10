@@ -20,10 +20,11 @@ Tầng 1 viết 100% Assembly trên mọi nền tảng.
 | Linux x86-64 | FASM | syscall thô, không libc | io_uring |
 | Linux ARM64 | GNU `as` | syscall thô, không libc | io_uring |
 | Windows x64 | FASM (xuất thẳng PE) | kernel32, ws2_32 | IOCP |
+| Windows ARM64 | clang + lld | kernel32, ws2_32 | IOCP |
 | macOS ARM64 | clang | libSystem | kqueue |
 | macOS x86-64 | FASM + `tools/elf2macho.py` | libSystem | kqueue |
 
-Chưa có: Windows ARM64. `CLONE3`, `WAITID`, `URING_*` (logical syscall) chỉ có trên Linux; nơi khác trả `-ENOSYS`.
+Không hỗ trợ x86 32-bit (spec yêu cầu 64-bit). `CLONE3`, `WAITID`, `URING_*` (logical syscall) chỉ có trên Linux; nơi khác trả `-ENOSYS`.
 
 Chưa có: Tầng 2 (compiler, stdlib), Tầng 3.
 
@@ -39,7 +40,7 @@ Bài fiber chạy 2.000.000 lần switch, giới hạn đổi được bằng `A
 
 Trên ARM64 không có fasm: build bytecode ở máy x86-64 (`make bytecode`), chép `build/bytecode/` sang rồi `make test`. Cross-build và chạy bằng QEMU: xem đầu `Makefile`.
 
-Windows: `make windows` (chạy trên Linux), rồi `python tests/layer1/run_tests.py build/windows-x86_64 build/bytecode jit_win64.axbc`. macOS: `sh tools/build_macos.sh arm64`.
+Windows: `make windows` (chạy trên Linux), rồi `python tests/layer1/run_tests.py build/windows-x86_64 build/bytecode jit_win64.axbc`. macOS: `sh tools/build_macos.sh arm64`. Windows ARM64: `sh tools/build_windows_arm64.sh`.
 
 ## API của `libaxp.so`
 
