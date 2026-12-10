@@ -162,6 +162,63 @@ function_raw __map_case(string $text, int $low, int $high, int $shift): string {
 function_raw strtoupper(string $text): string { return __map_case($text, 97, 122, -32); }
 function_raw strtolower(string $text): string { return __map_case($text, 65, 90, 32); }
 
+function_raw floatval($value): float {
+    int $tag = __axp_tag($value);
+    if ($tag == AXP_T_FLOAT) { return __axp_as_float($value); }
+    if ($tag == AXP_T_INT) { return __axp_i2f($value); }
+    if ($tag == AXP_T_BOOL) {
+        if ($value) { return 1.0; }
+        return 0.0;
+    }
+    if ($tag == AXP_T_NULL) { return 0.0; }
+    if ($tag == AXP_T_ARRAY) {
+        if (count($value) > 0) { return 1.0; }
+        return 0.0;
+    }
+
+    string $text = trim($value);
+    int $length = strlen($text);
+    int $i = 0;
+    int $sign = 1;
+    if ($i < $length && byte_at($text, $i) == 45) { $sign = -1; $i++; }
+    elseif ($i < $length && byte_at($text, $i) == 43) { $i++; }
+    float $number = 0.0;
+    float $place = 0.1;
+    bool $fraction = false;
+    while ($i < $length) {
+        int $byte = byte_at($text, $i);
+        if ($byte >= 48 && $byte <= 57) {
+            int $digit = $byte - 48;
+            if ($fraction) { $number += $digit * $place; $place /= 10.0; }
+            else { $number = $number * 10.0 + $digit; }
+            $i++;
+        } elseif ($byte == 46 && !$fraction) {
+            $fraction = true;
+            $i++;
+        } else {
+            break;
+        }
+    }
+
+    if ($i < $length && (byte_at($text, $i) == 101 || byte_at($text, $i) == 69)) {
+        $i++;
+        int $exponent_sign = 1;
+        if ($i < $length && byte_at($text, $i) == 45) { $exponent_sign = -1; $i++; }
+        elseif ($i < $length && byte_at($text, $i) == 43) { $i++; }
+        int $exponent = 0;
+        while ($i < $length && byte_at($text, $i) >= 48 && byte_at($text, $i) <= 57) {
+            if ($exponent < 308) { $exponent = $exponent * 10 + byte_at($text, $i) - 48; }
+            if ($exponent > 308) { $exponent = 308; }
+            $i++;
+        }
+        float $factor = 1.0;
+        while ($exponent > 0) { $factor *= 10.0; $exponent--; }
+        if ($exponent_sign < 0) { $number /= $factor; }
+        else { $number *= $factor; }
+    }
+    return $number * $sign;
+}
+
 // leading integer of a string ("42abc" -> 42); numbers are converted
 function_raw intval($value): int {
     int $tag = __axp_tag($value);

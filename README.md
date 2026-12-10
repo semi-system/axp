@@ -65,6 +65,37 @@ The test suite is itself an AXP program (`tests/layer1/test_vm.axp`), run by `te
 
 The fiber benchmark performs 2,000,000 switches. Its limit can be changed with `AXP_FIBER_MAX_MS` (default 40). On GitHub's Intel macOS runner it takes about 50-65 ms, so CI uses 100 there.
 
+## HTTP server examples
+
+Run the standalone server from the repository root:
+
+```bash
+stdlib/axp run stdlib/examples/http_server.axp
+curl 'http://127.0.0.1:8080/?name=AXP'
+curl http://127.0.0.1:8080/api/health
+```
+
+The demo serves `/` and `/api/health`, and reads the `name` query parameter. Stop it with Ctrl+C. The clustered example starts four workers sharing port 8081 through `SO_REUSEPORT`:
+
+```bash
+stdlib/axp run stdlib/examples/cluster_server.axp
+curl http://127.0.0.1:8081/api/health
+```
+
+To terminate the cluster, stop the supervisor and its worker processes. These examples are small HTTP/1.1 demonstrations, not production servers; put TLS and production request limits in a reverse proxy such as Nginx. Example Nginx location:
+
+```nginx
+location / {
+    proxy_pass http://127.0.0.1:8080;
+    proxy_http_version 1.1;
+    proxy_set_header Host $host;
+    proxy_set_header X-Real-IP $remote_addr;
+    proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+}
+```
+
+Pushes to `main` automatically build the portable bundles and publish a GitHub Release. The workflow creates a UTC timestamp tag with the run number appended for uniqueness; no manual tag is required. You can also start the `Release AXP` workflow with `workflow_dispatch`.
+
 ## `libaxp` API
 
 | Function | Purpose |

@@ -1,0 +1,9 @@
+string $raw = "GET /api/health?probe=1 HTTP/1.1\r\nHost: localhost\r\nX-Trace: abc\r\n\r\n";
+$request = http_parse_request($raw);
+string $response = http_response(200, "text/plain", "ok");
+echo ipv4_parse("127.0.0.1"), "|", ipv4_format(ipv4_parse("127.0.0.1")), "\n";
+echo $request["method"], "|", $request["path"], "|", $request["query"], "|",
+     $request["headers"]["x-trace"], "|", $request["valid"], "\n";
+echo str_starts_with($response, "HTTP/1.1 200 OK\r\n"), "|",
+     str_contains($response, "Content-Length: 2\r\n"), "|",
+     str_ends_with($response, "\r\n\r\nok"), "\n";

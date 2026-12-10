@@ -30,27 +30,27 @@ function_raw sockaddr_in_pack(string $ip, int $port): int {
     int $ptr = __alloc(16);
     int $i = 0;
     while ($i < 16) {
-        __poke8($ptr + $i, 0);
+        __axp_mem_store($ptr + $i, AXP_W8, 0);
         $i++;
     }
     // sin_family = AF_INET (2) (u16 LE)
-    __poke8($ptr + 0, 2);
-    __poke8($ptr + 1, 0);
+    __axp_mem_store($ptr + 0, AXP_W8, 2);
+    __axp_mem_store($ptr + 1, AXP_W8, 0);
     // sin_port = htons(port) (u16 BE)
-    __poke8($ptr + 2, ($port >> 8) & 255);
-    __poke8($ptr + 3, $port & 255);
+    __axp_mem_store($ptr + 2, AXP_W8, ($port >> 8) & 255);
+    __axp_mem_store($ptr + 3, AXP_W8, $port & 255);
     // sin_addr = s_addr (u32 network order)
     int $addr = ipv4_parse($ip);
-    __poke8($ptr + 4, $addr & 255);
-    __poke8($ptr + 5, ($addr >> 8) & 255);
-    __poke8($ptr + 6, ($addr >> 16) & 255);
-    __poke8($ptr + 7, ($addr >> 24) & 255);
+    __axp_mem_store($ptr + 4, AXP_W8, $addr & 255);
+    __axp_mem_store($ptr + 5, AXP_W8, ($addr >> 8) & 255);
+    __axp_mem_store($ptr + 6, AXP_W8, ($addr >> 16) & 255);
+    __axp_mem_store($ptr + 7, AXP_W8, ($addr >> 24) & 255);
     return $ptr;
 }
 
 function_raw setsockopt_int(int $fd, int $level, int $optname, int $val): int {
     int $optptr = __alloc(4);
-    __poke32($optptr, $val);
+    __axp_mem_store($optptr, AXP_W32, $val);
     return __axp_sys(AXP_SYS_SETSOCKOPT, $fd, $level, $optname, $optptr, 4);
 }
 
@@ -81,7 +81,7 @@ function_raw tcp_listen(string $host, int $port, int $backlog = 1024): int {
 function_raw tcp_accept(int $server_fd, int $nonblock = 0): int {
     int $addr = __alloc(16);
     int $lenptr = __alloc(4);
-    __poke32($lenptr, 16);
+    __axp_mem_store($lenptr, AXP_W32, 16);
     int $flags = 524288;
     if ($nonblock != 0) { $flags = $flags | 2048; }
     int $cfd = __axp_sys(AXP_SYS_ACCEPT, $server_fd, $addr, $lenptr, $flags);
@@ -114,7 +114,7 @@ function_raw tcp_read(int $fd, int $max_bytes = 65536): string {
 
 function_raw tcp_write(int $fd, string $data): int {
     int $total = strlen($data);
-    int $ptr = __str_ptr($data);
+    int $ptr = __axp_as_int($data);
     int $sent = 0;
     while ($sent < $total) {
         int $n = __axp_sys(AXP_SYS_WRITE, $fd, $ptr + $sent, $total - $sent);
@@ -128,6 +128,6 @@ function_raw tcp_write(int $fd, string $data): int {
 }
 
 function_raw tcp_close(int $fd): void {
-    __axp_sys(AXP_SYS_SHUTDOWN, $fd, SHUT_RDWR, 0);
+    __axp_sys(AXP_SYS_SHUTDOWN, $fd, 2, 0);
     __axp_sys(AXP_SYS_CLOSE, $fd, 0, 0);
 }

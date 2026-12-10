@@ -1,0 +1,55 @@
+// manual: listens on TCP port 8080
+function query_param(string $query, string $name): string {
+    array $pairs = explode("&", $query);
+    for (int $i = 0; $i < count($pairs); $i++) {
+        string $pair = $pairs[$i];
+        int $equals = strpos($pair, "=");
+        string $key = $pair;
+        string $value = "";
+        if ($equals >= 0) {
+            $key = substr($pair, 0, $equals);
+            $value = substr($pair, $equals + 1, strlen($pair) - $equals - 1);
+        }
+        if (urldecode($key) == $name) { return urldecode($value); }
+    }
+    return "";
+}
+
+function html_escape(string $text): string {
+    $text = str_replace("&", "&amp;", $text);
+    $text = str_replace("<", "&lt;", $text);
+    $text = str_replace(">", "&gt;", $text);
+    $text = str_replace("\"", "&quot;", $text);
+    return str_replace("'", "&#39;", $text);
+}
+
+function handle_request(string $raw): string {
+    $request = http_parse_request($raw);
+    if (!$request["valid"]) { return http_response(400, "text/plain", "Bad Request\n"); }
+    if ($request["method"] != "GET") {
+        return http_response(405, "text/plain", "Method Not Allowed\n");
+    }
+    if ($request["path"] == "/") {
+        string $name = query_param($request["query"], "name");
+        if ($name == "") { $name = "world"; }
+        return http_html(200, "<h1>Hello, " . html_escape($name) . "!</h1>\n");
+    }
+    if ($request["path"] == "/api/health") {
+        return http_json(200, ["ok" => true, "service" => "axp"]);
+    }
+    return http_json(404, ["error" => "not_found"]);
+}
+
+int $server = tcp_listen("0.0.0.0", 8080);
+if ($server < 0) {
+    echo "Could not listen on port 8080: ", $server, "\n";
+    exit(1);
+}
+echo "AXP HTTP server listening on http://0.0.0.0:8080\n";
+while (true) {
+    int $client = tcp_accept($server);
+    if ($client < 0) { continue; }
+    string $request = tcp_read($client, 65536);
+    tcp_write($client, handle_request($request));
+    tcp_close($client);
+}

@@ -1,0 +1,10 @@
+$value = [
+    "user" => ["name" => "Mỹ", "active" => true],
+    "scores" => [1, 2.5],
+    "quote" => "line\n\"quoted\""
+];
+$encoded = json_encode($value);
+echo $encoded, "\n";
+$decoded = json_decode($encoded);
+echo $decoded["user"]["name"], "|", $decoded["user"]["active"], "|",
+     $decoded["scores"][1], "|", str_contains($decoded["quote"], "\n"), "\n";

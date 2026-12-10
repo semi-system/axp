@@ -2,18 +2,18 @@
 // Bộ hàm File System & Time PHP thuần ánh xạ trực tiếp AXP_SYS_* Tầng 1
 
 function_raw file_exists(string $filename): bool {
-    int $fd = __axp_sys(AXP_SYS_OPEN, __str_ptr($filename), 0, 0);
+    int $fd = __axp_sys(AXP_SYS_OPEN, __axp_as_int($filename), 0, 0);
     if ($fd < 0) { return false; }
     __axp_sys(AXP_SYS_CLOSE, $fd, 0, 0);
     return true;
 }
 
 function_raw mkdir(string $directory, int $permissions = 493): bool {
-    return __axp_sys(AXP_SYS_MKDIR, __str_ptr($directory), $permissions, 0) == 0;
+    return __axp_sys(AXP_SYS_MKDIR, __axp_as_int($directory), $permissions, 0) == 0;
 }
 
 function_raw rmdir(string $directory): bool {
-    return __axp_sys(AXP_SYS_RMDIR, __str_ptr($directory), 0, 0) == 0;
+    return __axp_sys(AXP_SYS_RMDIR, __axp_as_int($directory), 0, 0) == 0;
 }
 
 function_raw time(): int {

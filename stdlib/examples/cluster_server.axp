@@ -1,0 +1,34 @@
+// manual: starts four workers sharing TCP port 8081
+function serve_worker() {
+    int $server = tcp_listen("0.0.0.0", 8081);
+    if ($server < 0) {
+        echo "Worker could not listen on port 8081: ", $server, "\n";
+        exit(1);
+    }
+    echo "Worker serving HTTP on port 8081\n";
+    while (true) {
+        int $client = tcp_accept($server);
+        if ($client < 0) { continue; }
+        string $request = tcp_read($client, 65536);
+        array $parsed = http_parse_request($request);
+        string $response = http_response(400, "text/plain", "Bad Request\n");
+        if ($parsed["valid"] && $parsed["method"] == "GET") {
+            if ($parsed["path"] == "/api/health") {
+                $response = http_json(200, ["ok" => true, "worker" => "axp"]);
+            } elseif ($parsed["path"] == "/") {
+                $response = http_html(200, "<h1>AXP cluster server</h1>\n");
+            } else {
+                $response = http_json(404, ["error" => "not_found"]);
+            }
+        }
+        tcp_write($client, $response);
+        tcp_close($client);
+    }
+}
+
+array $cli = args();
+if (count($cli) > 2) {
+    serve_worker();
+} else {
+    worker_run_cluster($cli[0], $cli[1], 4);
+}

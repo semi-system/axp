@@ -5,11 +5,11 @@ function_raw worker_spawn_self(string $bin_path, string $script_path, int $worke
     // Build null-terminated argv array in current arena: [bin_path, script_path, worker_id, NULL]
     string $wid_str = "" . $worker_id;
     int $argv = __alloc(32);
-    __poke64($argv + 0, __str_ptr($bin_path));
-    __poke64($argv + 8, __str_ptr($script_path));
-    __poke64($argv + 16, __str_ptr($wid_str));
-    __poke64($argv + 24, 0);
-    return __axp_sys(AXP_SYS_SPAWN, __str_ptr($bin_path), $argv, 0);
+    __axp_mem_store($argv + 0, AXP_W64, __axp_as_int($bin_path));
+    __axp_mem_store($argv + 8, AXP_W64, __axp_as_int($script_path));
+    __axp_mem_store($argv + 16, AXP_W64, __axp_as_int($wid_str));
+    __axp_mem_store($argv + 24, AXP_W64, 0);
+    return __axp_sys(AXP_SYS_SPAWN, __axp_as_int($bin_path), $argv, 0);
 }
 
 function_raw worker_wait_any(): int {

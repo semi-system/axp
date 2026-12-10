@@ -5,6 +5,7 @@
 #   expected stdout:  name.out next to name.axp
 #   first lines:      // exit: N        exit code
 #                     // error: TEXT    compile or run-time error containing TEXT
+#                     // manual: TEXT   compile only; do not launch a long-running example
 set -u
 cd "$(dirname "$0")/../.." || exit 1
 root=$(pwd)
@@ -47,6 +48,16 @@ for source in stdlib/tests/cases/*.axp stdlib/examples/*.axp; do
     expected=${source%.axp}.out
     want_error=$(head -n 2 "$source" | sed -n 's|^// error: ||p')
     want_exit=$(head -n 2 "$source" | sed -n 's|^// exit: ||p')
+    manual=$(head -n 2 "$source" | sed -n 's|^// manual: ||p')
+    if [ -n "$manual" ]; then
+        (cd "$root" && "$runner" "$work/stage1.axbc" --root "$root/stdlib" build "$source" \
+            -o "$work/example.axbc" >"$work/stdout" 2>"$work/stderr")
+        status=$?
+        detail=""
+        [ "$status" -eq 0 ] || detail="compile failed: $(head -c 300 "$work/stderr")"
+        report "$status" "$source (manual example: $manual)" "$detail"
+        continue
+    fi
     if [ -z "$want_exit" ]; then
         if [ -n "$want_error" ]; then want_exit=1; else want_exit=0; fi
     fi

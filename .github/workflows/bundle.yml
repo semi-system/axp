@@ -2,21 +2,43 @@ name: Release AXP
 
 on:
   push:
-    tags:
-      - 'v*'
+    branches:
+      - main
   workflow_dispatch:
-    inputs:
-      tag:
-        description: 'Release tag (e.g. v0.3.0)'
-        required: true
-        default: 'v0.3.0'
 
 permissions:
-  contents: write
+  contents: read
 
 jobs:
+  prepare-release-inputs:
+    name: Prepare shared bytecode and macOS objects
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install build tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y fasm build-essential
+
+      - name: Build shared inputs
+        run: |
+          make all
+          make macos-obj
+
+      - name: Upload shared inputs
+        uses: actions/upload-artifact@v4
+        with:
+          name: release-build-inputs
+          path: |
+            build/bytecode/*.axbc
+            build/macos-x86_64/obj/*.s
+          if-no-files-found: error
+
   build-bundles:
     name: Build (${{ matrix.target }})
+    needs: prepare-release-inputs
     runs-on: ${{ matrix.os }}
     strategy:
       fail-fast: false
@@ -24,32 +46,60 @@ jobs:
         include:
           - target: linux-x86_64
             os: ubuntu-latest
-            rt_bin: axp-rt
+            runner_path: build/x86_64/axp-runner
+            runner_name: axp-runner
+            runtime_lib: build/x86_64/libaxp.so
+            runtime_lib_name: libaxp.so
             ext: tar.gz
           - target: linux-arm64
             os: ubuntu-24.04-arm
-            rt_bin: axp-rt
+            runner_path: build/arm64/axp-runner
+            runner_name: axp-runner
+            runtime_lib: build/arm64/libaxp.so
+            runtime_lib_name: libaxp.so
             ext: tar.gz
           - target: macos-x86_64
-            os: macos-13
-            rt_bin: axp-rt
+            os: macos-15-intel
+            arch: x86_64
+            jit: jit.axbc
+            runner_path: build/macos-x86_64/axp-runner
+            runner_name: axp-runner
+            runtime_lib: build/macos-x86_64/libaxp.dylib
+            runtime_lib_name: libaxp.dylib
             ext: tar.gz
           - target: macos-arm64
             os: macos-14
-            rt_bin: axp-rt
+            arch: arm64
+            jit: jit_arm64.axbc
+            runner_path: build/macos-arm64/axp-runner
+            runner_name: axp-runner
+            runtime_lib: build/macos-arm64/libaxp.dylib
+            runtime_lib_name: libaxp.dylib
             ext: tar.gz
           - target: windows-x86_64
             os: windows-latest
-            rt_bin: axp-rt.exe
+            runner_path: build/windows-x86_64/axp-runner.exe
+            runner_name: axp-runner.exe
+            runtime_lib: build/windows-x86_64/libaxp.dll
+            runtime_lib_name: libaxp.dll
             ext: zip
           - target: windows-arm64
             os: windows-11-arm
-            rt_bin: axp-rt.exe
+            runner_path: build/windows-arm64/axp-runner.exe
+            runner_name: axp-runner.exe
+            runtime_lib: build/windows-arm64/libaxp.dll
+            runtime_lib_name: libaxp.dll
             ext: zip
 
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
+
+      - name: Download shared inputs
+        uses: actions/download-artifact@v4
+        with:
+          name: release-build-inputs
+          path: build
 
       - name: Install build tools (Linux)
         if: runner.os == 'Linux'
@@ -59,47 +109,82 @@ jobs:
 
       - name: Install build tools (macOS)
         if: runner.os == 'macOS'
-        run: |
-          brew install fasm
+        run: brew install fasm
 
-      - name: Install build tools (Windows)
-        if: runner.os == 'Windows'
+      - name: Install FASM (Windows x64)
+        if: matrix.target == 'windows-x86_64'
         shell: pwsh
-        run: |
-          choco install fasm -y
+        run: choco install fasm -y
 
-      - name: Build Layer 1 Runtime & Run Tests
+      - name: Build Linux runtime
+        if: runner.os == 'Linux'
+        run: make all
+
+      - name: Build macOS runtime
+        if: runner.os == 'macOS'
+        run: sh tools/build_macos.sh ${{ matrix.arch }}
+
+      - name: Build Windows x64 runtime
+        if: matrix.target == 'windows-x86_64'
+        shell: bash
+        run: make windows
+
+      - name: Build Windows ARM64 runtime
+        if: matrix.target == 'windows-arm64'
+        shell: bash
+        run: sh tools/build_windows_arm64.sh
+
+      - name: Test Linux build
+        if: runner.os == 'Linux'
+        run: make test
+
+      - name: Test macOS build
+        if: runner.os == 'macOS'
+        env:
+          AXP_FIBER_MAX_MS: 100
+        run: |
+          sh tests/layer1/run.sh build/macos-${{ matrix.arch }} build/bytecode ${{ matrix.jit }}
+          sh stdlib/tests/run.sh
+
+      - name: Test Windows x64 build
+        if: matrix.target == 'windows-x86_64'
         shell: bash
         run: |
-          make all
-          bash tests/layer1/run.sh
-          bash stdlib/tests/run.sh
+          sh tests/layer1/run.sh build/windows-x86_64 build/bytecode jit_win64.axbc
+          sh stdlib/tests/run.sh
 
-      - name: Package Portable Bundle
+      - name: Test Windows ARM64 build
+        if: matrix.target == 'windows-arm64'
         shell: bash
         run: |
-          TAG="${GITHUB_REF_NAME:-${{ github.event.inputs.tag }}}"
-          BUNDLE="axp-${TAG}-${{ matrix.target }}"
+          sh tests/layer1/run.sh build/windows-arm64 build/bytecode jit_arm64.axbc
+          sh stdlib/tests/run.sh
+
+      - name: Package portable bundle
+        shell: bash
+        run: |
+          BUNDLE="axp-${GITHUB_RUN_NUMBER}-${{ matrix.target }}"
           mkdir -p "dist/${BUNDLE}/bin" "dist/${BUNDLE}/lib"
 
-          # Copy Layer 1 Runtime binary
-          cp "build/${{ matrix.rt_bin }}" "dist/${BUNDLE}/bin/${{ matrix.rt_bin }}"
-
-          # Copy Self-Hosted Compiler bytecode & Stdlib
+          cp "${{ matrix.runner_path }}" "dist/${BUNDLE}/bin/${{ matrix.runner_name }}"
+          cp "${{ matrix.runtime_lib }}" "dist/${BUNDLE}/bin/${{ matrix.runtime_lib_name }}"
           cp stdlib/seed/axpc.axbc "dist/${BUNDLE}/lib/axpc.axbc"
-          cp -r stdlib/lib "dist/${BUNDLE}/lib/stdlib"
+          mkdir -p "dist/${BUNDLE}/lib/stdlib"
+          cp -r stdlib/lib "dist/${BUNDLE}/lib/stdlib/lib"
+          cp -r spec "dist/${BUNDLE}/lib/spec"
           cp -r stdlib/examples "dist/${BUNDLE}/examples"
-          cp README.md "dist/${BUNDLE}/README.md"
+          cp README.md stdlib/README.md "dist/${BUNDLE}/"
 
-          # Copy CLI Wrapper
           if [ "${{ runner.os }}" = "Windows" ]; then
             cp stdlib/axp.cmd "dist/${BUNDLE}/axp.cmd"
           else
             cp stdlib/axp "dist/${BUNDLE}/axp"
-            chmod +x "dist/${BUNDLE}/axp" "dist/${BUNDLE}/bin/${{ matrix.rt_bin }}"
+            chmod +x "dist/${BUNDLE}/axp"
+            chmod +x "dist/${BUNDLE}/bin/${{ matrix.runner_name }}"
+            output=$("dist/${BUNDLE}/axp" run "dist/${BUNDLE}/examples/hello.axp")
+            [ "$output" = "Hello from AXP!" ]
           fi
 
-          # Archive
           cd dist
           if [ "${{ matrix.ext }}" = "zip" ]; then
             7z a -tzip "${BUNDLE}.zip" "${BUNDLE}"
@@ -107,7 +192,7 @@ jobs:
             tar -czf "${BUNDLE}.tar.gz" "${BUNDLE}"
           fi
 
-      - name: Upload artifact
+      - name: Upload bundle
         uses: actions/upload-artifact@v4
         with:
           name: bundle-${{ matrix.target }}
@@ -116,26 +201,40 @@ jobs:
             dist/*.zip
 
   publish-release:
-    name: Publish GitHub Release
+    name: Publish timestamped GitHub Release
     needs: build-bundles
     runs-on: ubuntu-latest
+    permissions:
+      contents: write
     steps:
-      - name: Download all artifacts
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Download all bundles
         uses: actions/download-artifact@v4
         with:
           path: release-assets
           merge-multiple: true
 
-      - name: Generate SHA256SUMS
+      - name: Generate checksums
         working-directory: release-assets
+        run: sha256sum *.tar.gz *.zip > SHA256SUMS
+
+      - name: Create timestamp tag
+        id: release_tag
         run: |
-          sha256sum *.tar.gz *.zip > SHA256SUMS
+          TAG="$(date -u +'%Y%m%dT%H%M%SZ')-run${GITHUB_RUN_NUMBER}"
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git tag -a "$TAG" "$GITHUB_SHA" -m "Release AXP $TAG"
+          git push origin "$TAG"
+          echo "tag=$TAG" >> "$GITHUB_OUTPUT"
 
       - name: Create GitHub Release
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: ${{ github.ref_name || github.event.inputs.tag }}
-          name: AXP ${{ github.ref_name || github.event.inputs.tag }}
+          tag_name: ${{ steps.release_tag.outputs.tag }}
+          name: AXP ${{ steps.release_tag.outputs.tag }}
           generate_release_notes: true
           draft: false
           prerelease: false

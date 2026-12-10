@@ -9,7 +9,7 @@ stdlib/axp build program.axp -o program.axbc
 sh stdlib/tests/run.sh                     # all tests
 ```
 
-On Windows use `layer2\axp.cmd`. The `axp` script is short for:
+On Windows use `stdlib\axp.cmd`. A release bundle includes a wrapper at its root, so run `axp.cmd run examples\http_server.axp` there. In the repository, the `axp` script is short for:
 
 ```bash
 build/x86_64/axp-runner stdlib/seed/axpc.axbc --root stdlib run program.axp [arguments]
@@ -42,7 +42,8 @@ for (int $i = 0; $i < 3; $i++) {
 }
 ```
 
-- Types: `int`, `float`, `bool`, `string`, `buf`, `array`. Variables without a type are dynamic.
+- Types: `int`, `float`, `bool`, `string`, `buf`, `array`. Variables without a type are dynamic. Functions may annotate a `void` return.
+- Trailing function parameters can have default values, for example `function greet(string $name, string $suffix = "!")`. Required parameters must come before optional ones.
 - Arrays are ordered maps with `int` or `string` keys, passed by reference (unlike PHP, they are not copied on assignment).
 - Statements: assignment (`= += -= *= /= %= .= <<= >>= ++ --`), `echo`, `if` / `elseif` / `else`, `while`, `for` (both optionally with `carry`), `break`, `continue`, `return`, `arena { }`.
 - Operators, lowest first: `||`, `&&`, `|`, `^`, `&`, `== !=`, `< <= > >=`, `.`, `<< >>`, `+ -`, `* / %`, then unary `- ! ~`.
@@ -107,13 +108,45 @@ Each `arena { }` block maps and unmaps its own memory (two system calls), so avo
 | Area | Functions |
 |---|---|
 | Strings | `strlen`, `substr`, `strpos`, `str_repeat`, `strtoupper`, `strtolower`, `ord`, `chr`, `strval`, `intval`, `byte_at` |
-| Buffers | `buf_new`, `buf_append`, `buf_str`, `buf_len`, `buf_clear` |
+| Buffers | `buf_new`, `buf_append`, `buf_str`, `buf_len`, `buf_clear`; PHP-style aliases `buf_alloc`, `buf_append_byte`, `buf_append_str`, `buf_to_string` |
 | Arrays | `count`, `has`, `keys`, `array_pop`; syntax `[1, 2]`, `["k" => v]`, `$a[$i]`, `$a[] = v` |
 | Types | `is_int`, `is_float`, `is_bool`, `is_string`, `is_array`, `is_null` |
 | Math | `abs`, `min`, `max`, `pow` |
 | System | `args`, `println`, `exit`, `time_ns`, `random_int`, `file_get_contents`, `file_put_contents`, `unlink` |
+| PHP-compatible utilities | string/array helpers, JSON, base64/SHA-256/CRC32, BCMath, UTF-8 helpers, and simple XML parsing |
+| Network / HTTP | `tcp_listen`, `tcp_accept`, `tcp_read`, `tcp_write`, `http_parse_request`, `http_response`, `http_json` |
 
 `args()` returns `[runner, image, argument...]`.
+
+## HTTP server quick start
+
+From the repository root:
+
+```bash
+stdlib/axp run stdlib/examples/http_server.axp
+curl 'http://127.0.0.1:8080/?name=AXP'
+curl http://127.0.0.1:8080/api/health
+```
+
+From a release bundle, run the same example with `./axp run examples/http_server.axp` (or `axp.cmd run examples\http_server.axp` on Windows).
+
+The clustered example listens on port 8081 and starts four workers:
+
+```bash
+stdlib/axp run stdlib/examples/cluster_server.axp
+```
+
+Both server examples are compiled by the test suite but not launched there because they keep listening for requests. They demonstrate basic HTTP/1.1 only; use a reverse proxy for TLS and production hardening. Example Nginx configuration:
+
+```nginx
+location / {
+    proxy_pass http://127.0.0.1:8080;
+    proxy_http_version 1.1;
+    proxy_set_header Host $host;
+    proxy_set_header X-Real-IP $remote_addr;
+    proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+}
+```
 
 ## Changing the standard library or the compiler
 
@@ -144,7 +177,7 @@ Global slot 0 holds the current arena, slots 1 and 2 the command line, slot 3 th
 
 ## Not there yet
 
-- `struct` / `class`, `match`, `spawn`, closures, `foreach`, string interpolation, global variables, default parameter values.
+- `struct` / `class`, `match`, `spawn`, closures, `foreach`, string interpolation, global variables.
 - The static method JIT and `function_asm`.
 - `function_raw` is not inlined.
 - Dynamic operators are function calls, so typed code is much faster.

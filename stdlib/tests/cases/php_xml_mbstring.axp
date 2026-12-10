@@ -1,0 +1,4 @@
+string $text = "Tiếng Việt";
+$xml = simplexml_load_string("<root><name>" . $text . "</name><count>2</count></root>");
+echo $xml["_tag"], "|", $xml["_children"][0]["_text"], "\n";
+echo mb_strlen($text), "|", mb_substr($text, 0, 5), "|", mb_substr($text, -4), "\n";
