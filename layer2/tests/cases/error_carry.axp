@@ -1,0 +1,4 @@
+// error: the variable must exist before the loop
+while (false) carry ($x) {
+    $x = "a";
+}

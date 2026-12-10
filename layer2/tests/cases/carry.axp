@@ -1,0 +1,39 @@
+// 100,000 iterations would need far more than one arena without rotation
+$state = "";
+int $seen = 0;
+for (int $i = 0; $i < 100000; $i++) carry ($state) {
+    $state = substr($state . "x" . $i, -12, 12);
+    $seen++;
+}
+echo $state, " ", $seen, "\n";
+
+// two carried values, while, continue and break
+function walk(int $limit): string {
+    $odd = "";
+    $count = "";
+    int $i = 0;
+    while (true) carry ($odd, $count) {
+        $i++;
+        if ($i > $limit) { break; }
+        if ($i % 2 == 0) { continue; }
+        $odd = substr($odd . $i . ",", -10, 10);
+        arena {
+            $count = promote("n=" . $i);
+        }
+    }
+    return $odd . " " . $count;
+}
+echo walk(9999), "\n";
+
+// return from inside the loop
+function find(int $target) {
+    $trail = "";
+    int $i = 0;
+    while ($i < 100000) carry ($trail) {
+        $i++;
+        $trail = substr($trail . "." . $i, -8, 8);
+        if ($i == $target) { return promote("found " . $trail); }
+    }
+    return "none";
+}
+echo find(60000), "\n";

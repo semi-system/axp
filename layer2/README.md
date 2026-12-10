@@ -36,7 +36,7 @@ for (int $i = 0; $i < 3; $i++) {
 ```
 
 - Types: `int`, `float`, `bool`, `string`, `buf`. Variables without a type are dynamic.
-- Statements: assignment (`= += -= *= /= %= .= <<= >>= ++ --`), `echo`, `if` / `elseif` / `else`, `while`, `for`, `break`, `continue`, `return`, `arena { }`.
+- Statements: assignment (`= += -= *= /= %= .= <<= >>= ++ --`), `echo`, `if` / `elseif` / `else`, `while`, `for` (both optionally with `carry`), `break`, `continue`, `return`, `arena { }`.
 - Operators, lowest first: `||`, `&&`, `|`, `^`, `&`, `== !=`, `< <= > >=`, `.`, `<< >>`, `+ -`, `* / %`, then unary `- ! ~`.
 - `int / int` is an integer division (truncated). Dividing an integer by zero stops the program.
 - Comments: `//`, `#`, `/* */`.
@@ -77,6 +77,24 @@ while (true) {
 ```
 
 Promoting straight into the default heap inside such a loop ends in "out of memory".
+
+### carry: state that changes every iteration
+
+Promoting a new version of the same variable on every iteration also piles up, because the old versions stay in the parent arena. `carry` solves this with two arenas that take turns:
+
+```php
+$state = "";
+while ($running) carry ($state) {
+    $state = substr($state . read_chunk(), -64, 64);   // no promote() needed
+}
+```
+
+Each iteration allocates in one arena. At its end the carried variables are copied to the other, empty arena, the first one is reset, and the two swap. Memory stays flat however long the loop runs. When the loop ends (condition or `break`), the carried values are copied to the surrounding scope.
+
+- Works on `while` and `for`; list several variables as `carry ($a, $b)`. They must exist before the loop.
+- Variables used only inside the loop (or inside an `arena` block) start as `null` on every entry.
+- Assigning any other outer variable, or `return`ing a string, still needs `promote()`.
+- A `buf` cannot be carried: create it outside the loop.
 
 ### Four memory patterns
 

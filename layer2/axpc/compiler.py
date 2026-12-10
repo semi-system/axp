@@ -153,6 +153,9 @@ class FunctionCompiler:
                         self.line = node[1]
                         self.fail(f"${node[2]} is declared with two types")
                     self.types[node[2]] = node[4]
+            elif node[0] == "carry":
+                for part in ("saved", "current", "other"):
+                    self.slots[f"#{part}{id(node)}"] = len(self.slots)
             elif node[0] == "arena":
                 self.slots[f"#saved{id(node)}"] = len(self.slots)
                 self.slots[f"#arena{id(node)}"] = len(self.slots)
@@ -285,6 +288,8 @@ class FunctionCompiler:
             self.emit(spec.OP_JMP, imm=break_label if kind == "break" else continue_label)
         elif kind == "return":
             self.return_statement(node)
+        elif kind == "carry":
+            self.carry_loop(node)
         elif kind == "arena":
             self.arena(node)
         else:
@@ -292,7 +297,9 @@ class FunctionCompiler:
 
     def leaving_block(self, name):
         """Index of the outermost arena block that `$name` outlives, or None."""
-        for level, (_, _, node) in enumerate(self.arenas):
+        for level, (_, _, node, carried) in enumerate(self.arenas):
+            if name in carried:           # copied by the loop itself
+                continue
             if self.references.get(name, 0) > count_names(node).get(name, 0):
                 return level
         return None
@@ -385,18 +392,89 @@ class FunctionCompiler:
         self.emit(spec.OP_GLOBAL, 0, arena, 1, HEAP_SLOT)
         if node[2]:
             self.emit(spec.OP_MOV, self.slots[node[2]], arena)
-        self.arenas.append((saved, arena, node))
+        self.reset_locals(node[3])
+        self.arenas.append((saved, [arena], node, ()))
         self.block(node[3])
         self.leave_arenas(len(self.arenas) - 1)
         self.arenas.pop()
 
     def leave_arenas(self, depth):
-        for saved, arena, _ in reversed(self.arenas[depth:]):
+        for saved, registers, _, _ in reversed(self.arenas[depth:]):
             self.emit(spec.OP_GLOBAL, 0, saved, 1, HEAP_SLOT)
-            temporary = self.allocate()
-            self.emit(spec.OP_MOV, temporary, arena)
-            self.emit(spec.OP_ARENA_RESET, temporary, 1)
-            self.top = temporary
+            for register in registers:
+                self.reset_arena(register, destroy=True)
+
+    def reset_arena(self, register, destroy=False):
+        temporary = self.allocate()
+        self.emit(spec.OP_MOV, temporary, register)
+        self.emit(spec.OP_ARENA_RESET, temporary, int(destroy))
+        self.top = temporary
+
+    def new_arena(self, register):
+        size = self.allocate()
+        self.load(size, BLOCK_BYTES)
+        self.emit(spec.OP_ARENA_NEW, register, size)
+        self.top = size
+
+    def reset_locals(self, body):
+        """Variables used only inside an arena body start each entry as null, so
+        that none of them can still point into memory that was freed."""
+        for name, uses in count_names(body).items():
+            if uses == self.references.get(name) and self.types.get(name) is None:
+                self.load(self.slots[name], None)
+
+    def copy_carried(self, names, target):
+        for name in names:
+            if self.types.get(name) not in ("int", "float", "bool"):
+                register = self.slots[name]
+                self.call_helper("__promote", register, [register, target])
+
+    def carry_loop(self, node):
+        """A loop with two arenas: each iteration allocates in one, then the
+        carried variables move to the other and the first one is emptied."""
+        _, _, carried_nodes, initial, condition, step, body = node
+        names = [name for _, _, name in carried_nodes]
+        for name in names:
+            inside = count_names(node).get(name, 0)
+            if name not in self.slots or self.references.get(name, 0) <= inside:
+                self.fail(f"carry (${name}): the variable must exist before the loop")
+            if names.count(name) > 1:
+                self.fail(f"${name} is carried twice")
+        saved, current, other = (self.slots[f"#{part}{id(node)}"]
+                                 for part in ("saved", "current", "other"))
+        if initial:
+            self.block([initial])
+        self.emit(spec.OP_GLOBAL, saved, 0, 0, HEAP_SLOT)
+        self.new_arena(current)
+        self.new_arena(other)
+        self.emit(spec.OP_GLOBAL, 0, current, 1, HEAP_SLOT)
+        start, rotate, end = self.label(), self.label(), self.label()
+        self.place(start)
+        self.reset_locals(body)
+        if condition:
+            self.jump_unless(condition, end)
+        self.arenas.append((saved, [current, other], node, tuple(names)))
+        self.loops.append((len(self.arenas), rotate, end))
+        self.block(body)
+        self.place(rotate)
+        if step:
+            self.block([step])
+        self.loops.pop()
+        self.arenas.pop()
+        self.copy_carried(names, other)
+        self.reset_arena(current)
+        temporary = self.allocate()
+        self.emit(spec.OP_MOV, temporary, current)
+        self.emit(spec.OP_MOV, current, other)
+        self.emit(spec.OP_MOV, other, temporary)
+        self.top = temporary
+        self.emit(spec.OP_GLOBAL, 0, current, 1, HEAP_SLOT)
+        self.emit(spec.OP_JMP, imm=start)
+        self.place(end)                 # also the target of `break`
+        self.copy_carried(names, saved)
+        self.emit(spec.OP_GLOBAL, 0, saved, 1, HEAP_SLOT)
+        self.reset_arena(current, destroy=True)
+        self.reset_arena(other, destroy=True)
 
     # --- expressions ---------------------------------------------------------
     def expression(self, node, destination):

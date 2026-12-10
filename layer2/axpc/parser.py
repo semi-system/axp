@@ -105,6 +105,20 @@ class Parser:
         self.expect(")")
         return node
 
+    def carry_clause(self):
+        """`carry ($a, $b)` after a loop header, or None."""
+        if not self.accept("carry"):
+            return None
+        self.expect("(")
+        names = []
+        while True:
+            token = self.expect_kind("var")
+            names.append(("var", token[2], token[1]))
+            if not self.accept(","):
+                break
+        self.expect(")")
+        return names
+
     def statement(self):
         kind, value, line = self.peek()
         if kind == "name":
@@ -113,6 +127,9 @@ class Parser:
             if value == "while":
                 self.next()
                 condition = self.condition()
+                carried = self.carry_clause()
+                if carried:
+                    return ("carry", line, carried, None, condition, None, self.block())
                 return ("while", line, condition, self.block())
             if value == "for":
                 return self.for_statement()
@@ -182,6 +199,9 @@ class Parser:
         self.expect(";")
         step = None if self.at(")") else self.simple_statement()
         self.expect(")")
+        carried = self.carry_clause()
+        if carried:
+            return ("carry", line, carried, initial, condition, step, self.block())
         return ("for", line, initial, condition, step, self.block())
 
     # --- expressions ---------------------------------------------------------
