@@ -1,0 +1,12 @@
+// untyped values are dispatched at run time
+function add($a, $b) { return $a + $b; }
+function same($a, $b) { if ($a == $b) { return "yes"; } return "no"; }
+
+echo add(2, 3), " ", add(2, 0.5), " ", add(1.5, 1.5), "\n";
+echo same(1, 1.0), same("ab", "a" . "b"), same("1", 1), same(null, null), same(null, false), "\n";
+$s = "abc";
+if ($s < "abd" && 2 > 1.5 && !("x" != "x")) { echo "ordered\n"; }
+$v = 5;
+$v = "now a string";
+echo $v, "\n";
+echo true, "|", false, "|", null, "|\n";

@@ -1,0 +1,9 @@
+$s = "Hello, World";
+echo strlen($s), " ", substr($s, 0, 5), " ", substr($s, -5, 5), "\n";
+echo strpos($s, "World"), " ", strpos($s, "x"), "\n";
+echo strtoupper($s), " ", strtolower($s), "\n";
+echo str_repeat("ab", 3), " ", ord("A"), " ", chr(66), "\n";
+echo intval("42abc") + 1, " ", intval("-17"), " ", intval(3.9), "\n";
+$t = "";
+for ($i = 1; $i <= 3; $i++) { $t .= $i . ","; }
+echo $t, "\n";

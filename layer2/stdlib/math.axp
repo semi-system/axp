@@ -1,0 +1,27 @@
+// Math functions. These need no raw operations: plain `function` is enough.
+
+function abs($number) {
+    if ($number < 0) { return -$number; }
+    return $number;
+}
+
+function min($a, $b) {
+    if ($b < $a) { return $b; }
+    return $a;
+}
+
+function max($a, $b) {
+    if ($b > $a) { return $b; }
+    return $a;
+}
+
+// integer power; the exponent must not be negative
+function pow(int $base, int $exponent): int {
+    int $result = 1;
+    while ($exponent > 0) {
+        if ($exponent & 1) { $result *= $base; }
+        $base *= $base;
+        $exponent >>= 1;
+    }
+    return $result;
+}

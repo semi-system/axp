@@ -48,7 +48,7 @@ axp_vm_run_ex.entry:
     ; root arena: ctx + constant pool
     mov     edi, dword [r12 + AXBC_H_CONST_COUNT]
     shl     rdi, ZVAL_SHIFT
-    add     rdi, VM_ROOT_ARENA
+    add     rdi, VM_ROOT_ARENA + AXP_GLOBAL_COUNT * ZVAL_SIZE
     call    axp_arena_create
     test    rax, rax
     jz      vm_err_nomem
@@ -60,6 +60,11 @@ axp_vm_run_ex.entry:
     mov     VM_CTX, rax
     mov     [VM_CTX + CTX_IO], rbp
     mov     [VM_CTX + CTX_IO_COUNT], r14
+
+    mov     rdi, VM_ARENA                   ; fresh pages: all null
+    mov     esi, AXP_GLOBAL_COUNT * ZVAL_SIZE
+    call    axp_arena_alloc
+    mov     [VM_CTX + CTX_GLOBALS], rax
 
     mov     ebp, dword [r12 + AXBC_H_CONST_COUNT]
     mov     rdi, VM_ARENA

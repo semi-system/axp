@@ -11,7 +11,7 @@ A general-purpose programming language built as three layers. **Layer 1** is the
 | M3 | Arena opcodes, raw memory, fibers | `fiber.axbc`, `native-fiber` |
 | M4 | Async I/O, FFI, W^X code cache | `jit.axbc`, `test_vm.py` |
 
-Layer 2 (compiler, standard library) and Layer 3 have not been started.
+**Layer 2** (the language) has started: a bootstrap compiler in Python and a first standard library, see [layer2/README.md](layer2/README.md). Layer 3 has not been started.
 
 ## Platforms
 
@@ -82,7 +82,7 @@ The verifier only rejects structurally invalid bytecode. It is **not a sandbox**
 
 ## Layout
 
-- `spec/`: ABI layout, the 40 opcodes (with semantics), logical syscall IDs
+- `spec/`: ABI layout, the 42 opcodes (with semantics), logical syscall IDs
 - `runtime/arch/x86_64/` (FASM), `runtime/arch/arm64/` (GNU/clang assembler): CPU and OS specific code (`sys_*`, `io_*`, `fiber_*`, `ffi_*`)
 - The two architecture directories are separate implementations of the same behavior (`verify.inc`, `io_iocp.inc`, `io_kqueue.inc`, `uring.inc`, ...). Change both together and add a case to the shared `tests/layer1/test_vm.py`.
 - `tests/layer1/`: runners, hand-written bytecode, ctypes test suite

@@ -1,0 +1,187 @@
+// String functions. A string value is a pointer plus a length; the bytes are
+// also NUL-terminated so they can be passed to system calls.
+
+function_raw __copy(int $to, int $from, int $count) {
+    int $i = 0;
+    while ($i < $count) {
+        __axp_mem_store($to + $i, AXP_W8, __axp_mem_load($from + $i, AXP_W8));
+        $i++;
+    }
+}
+
+// Wrap `length` bytes at `pointer` into a string value
+function_raw __make_string(int $pointer, int $length): string {
+    __axp_mem_store($pointer + $length, AXP_W8, 0);
+    int $zval = __alloc(16);
+    __axp_mem_store($zval, AXP_W64, $pointer);
+    __axp_mem_store($zval + 8, AXP_W32, AXP_T_STR);
+    __axp_mem_store($zval + 12, AXP_W32, $length);
+    return __axp_mem_load_zval($zval);
+}
+
+function_raw __int_to_string(int $number): string {
+    int $buffer = __alloc(24);
+    int $end = $buffer + 22;
+    int $at = $end;
+    int $rest = $number;
+    // digits are taken from the negative side so that INT64_MIN works
+    if ($rest > 0) { $rest = -$rest; }
+    while (true) {
+        $at--;
+        __axp_mem_store($at, AXP_W8, 48 - $rest % 10);
+        $rest /= 10;
+        if ($rest == 0) { break; }
+    }
+    if ($number < 0) {
+        $at--;
+        __axp_mem_store($at, AXP_W8, 45);
+    }
+    return __make_string($at, $end - $at);
+}
+
+// up to 6 decimals, trailing zeros removed
+function_raw __float_to_string(float $number): string {
+    if ($number != $number) { return "NAN"; }
+    if ($number < 0.0) { return __concat("-", __float_to_string(-$number)); }
+    if ($number > 9.0e18) { return "INF"; }
+    int $whole = __axp_f2i($number);
+    float $rest = $number - __axp_i2f($whole);
+    int $decimals = __axp_f2i($rest * 1000000.0 + 0.5);
+    if ($decimals >= 1000000) {
+        $whole++;
+        $decimals = 0;
+    }
+    $text = __int_to_string($whole);
+    if ($decimals == 0) { return $text; }
+    int $digits = 6;
+    while ($decimals % 10 == 0) {
+        $decimals /= 10;
+        $digits--;
+    }
+    $fraction = __int_to_string($decimals);
+    while (strlen($fraction) < $digits) {
+        $fraction = __concat("0", $fraction);
+    }
+    return __concat(__concat($text, "."), $fraction);
+}
+
+// The string form of any value (what echo and '.' use)
+function_raw strval($value): string {
+    int $tag = __axp_tag($value);
+    if ($tag == AXP_T_STR) { return $value; }
+    if ($tag == AXP_T_INT) { return __int_to_string($value); }
+    if ($tag == AXP_T_FLOAT) { return __float_to_string($value); }
+    if ($tag == AXP_T_BOOL) {
+        if ($value) { return "1"; }
+        return "";
+    }
+    if ($tag == AXP_T_NULL) { return ""; }
+    __panic("cannot convert to string");
+}
+
+function_raw __concat($a, $b): string {
+    string $left = strval($a);
+    string $right = strval($b);
+    int $first = __axp_len($left);
+    int $second = __axp_len($right);
+    int $buffer = __alloc($first + $second + 1);
+    __copy($buffer, __axp_as_int($left), $first);
+    __copy($buffer + $first, __axp_as_int($right), $second);
+    return __make_string($buffer, $first + $second);
+}
+
+// length in bytes
+function_raw strlen(string $text): int {
+    int $tag = __axp_tag($text);
+    if ($tag != AXP_T_STR) { __panic("strlen() needs a string"); }
+    return __axp_len($text);
+}
+
+// substr("hello", 1, 3) == "ell"; a negative start counts from the end
+function_raw substr(string $text, int $start, int $count): string {
+    int $length = strlen($text);
+    if ($start < 0) { $start += $length; }
+    if ($start < 0) { $start = 0; }
+    if ($start > $length) { $start = $length; }
+    if ($count > $length - $start) { $count = $length - $start; }
+    if ($count < 0) { $count = 0; }
+    int $buffer = __alloc($count + 1);
+    __copy($buffer, __axp_as_int($text) + $start, $count);
+    return __make_string($buffer, $count);
+}
+
+// position of the first occurrence, or -1
+function_raw strpos(string $text, string $needle): int {
+    int $length = strlen($text);
+    int $size = strlen($needle);
+    int $i = 0;
+    while ($i + $size <= $length) {
+        if (__compare(substr($text, $i, $size), $needle) == 0) { return $i; }
+        $i++;
+    }
+    return -1;
+}
+
+function_raw str_repeat(string $text, int $times): string {
+    $result = "";
+    int $i = 0;
+    while ($i < $times) {
+        $result = __concat($result, $text);
+        $i++;
+    }
+    return $result;
+}
+
+// byte value of the first character
+function_raw ord(string $text): int {
+    if (strlen($text) == 0) { return 0; }
+    return __axp_mem_load(__axp_as_int($text), AXP_W8);
+}
+
+function_raw chr(int $code): string {
+    int $buffer = __alloc(2);
+    __axp_mem_store($buffer, AXP_W8, $code);
+    return __make_string($buffer, 1);
+}
+
+function_raw __map_case(string $text, int $low, int $high, int $shift): string {
+    int $length = strlen($text);
+    int $buffer = __alloc($length + 1);
+    int $from = __axp_as_int($text);
+    int $i = 0;
+    while ($i < $length) {
+        int $c = __axp_mem_load($from + $i, AXP_W8);
+        if ($c >= $low && $c <= $high) { $c += $shift; }
+        __axp_mem_store($buffer + $i, AXP_W8, $c);
+        $i++;
+    }
+    return __make_string($buffer, $length);
+}
+
+// ASCII only
+function_raw strtoupper(string $text): string { return __map_case($text, 97, 122, -32); }
+function_raw strtolower(string $text): string { return __map_case($text, 65, 90, 32); }
+
+// leading integer of a string ("42abc" -> 42); numbers are converted
+function_raw intval($value): int {
+    int $tag = __axp_tag($value);
+    if ($tag == AXP_T_INT) { return __axp_as_int($value); }
+    if ($tag == AXP_T_FLOAT) { return __axp_f2i($value); }
+    if ($tag != AXP_T_STR) { return __axp_as_int($value); }
+    int $length = __axp_len($value);
+    int $from = __axp_as_int($value);
+    int $i = 0;
+    int $sign = 1;
+    int $result = 0;
+    if ($length > 0 && __axp_mem_load($from, AXP_W8) == 45) {
+        $sign = -1;
+        $i = 1;
+    }
+    while ($i < $length) {
+        int $digit = __axp_mem_load($from + $i, AXP_W8) - 48;
+        if ($digit < 0 || $digit > 9) { break; }
+        $result = $result * 10 + $digit;
+        $i++;
+    }
+    return $result * $sign;
+}

@@ -1,0 +1,95 @@
+# Layer 2: the AXP language
+
+`axpc` compiles `.axp` source to `.axbc` bytecode, which the Layer 1 runtime executes. This first compiler is a **bootstrap written in Python** (3.9+, no packages). It will later be rewritten in AXP.
+
+```bash
+make                                           # build Layer 1 once (see the root README)
+python3 layer2/axp.py run layer2/examples/fib.axp
+python3 layer2/axp.py build layer2/examples/fib.axp -o fib.axbc
+python3 layer2/tests/run.py                    # all tests
+```
+
+## Layout
+
+| Path | Content |
+|---|---|
+| `axpc/lexer.py`, `axpc/parser.py` | source to syntax tree |
+| `axpc/compiler.py` | syntax tree to bytecode |
+| `axpc/spec.py` | reads `../spec/*.inc`, so opcodes are defined in one place |
+| `stdlib/*.axp` | built-in functions, written in AXP |
+| `tests/cases/` | `name.axp` with the expected `name.out` |
+| `examples/` | sample programs (also run as tests) |
+
+## Language
+
+```php
+// typed code compiles to unboxed opcodes; untyped values are checked at run time
+function fib(int $n): int {
+    if ($n < 2) { return $n; }
+    return fib($n - 1) + fib($n - 2);
+}
+
+$name = "AXP";
+for (int $i = 0; $i < 3; $i++) {
+    echo $name . " " . fib($i), "\n";
+}
+```
+
+- Types: `int`, `float`, `bool`, `string`, `buf`. Variables without a type are dynamic.
+- Statements: assignment (`= += -= *= /= %= .= <<= >>= ++ --`), `echo`, `if` / `elseif` / `else`, `while`, `for`, `break`, `continue`, `return`, `arena { }`.
+- Operators, lowest first: `||`, `&&`, `|`, `^`, `&`, `== !=`, `< <= > >=`, `.`, `<< >>`, `+ -`, `* / %`, then unary `- ! ~`.
+- `int / int` is an integer division (truncated). Dividing an integer by zero stops the program.
+- Comments: `//`, `#`, `/* */`.
+
+### Two kinds of functions
+
+| | `function` | `function_raw` |
+|---|---|---|
+| Raw operations (`__axp_*`, `AXP_*` constants) | no | yes |
+| Typed parameters | checked at the call | checked at the call |
+| Used for | application code | the bridge to Layer 1 |
+
+`function_asm` is not implemented yet.
+
+## Built-in functions
+
+| Area | Functions |
+|---|---|
+| Strings | `strlen`, `substr`, `strpos`, `str_repeat`, `strtoupper`, `strtolower`, `ord`, `chr`, `strval`, `intval` |
+| Math | `abs`, `min`, `max`, `pow` |
+| System | `println`, `exit`, `time_ns`, `random_int`, `file_get_contents`, `file_put_contents`, `unlink` |
+
+## Adding a built-in function
+
+1. Write it in the matching file of `stdlib/` (or add a new `.axp` file there). Every file is loaded automatically; only functions a program uses end up in the bytecode.
+2. Use `function` if plain AXP is enough, `function_raw` if it needs memory or a syscall.
+3. Add a case in `tests/cases/`: `my_feature.axp` and `my_feature.out`.
+4. Run `python3 layer2/tests/run.py`.
+
+A test can expect a failure with a first-line comment: `// error: text of the message` or `// exit: 3`.
+
+**In `stdlib/core.axp`, always give locals a type.** An operator on an untyped value is compiled into a call to those very helpers.
+
+### Raw operations
+
+| Intrinsic | Meaning |
+|---|---|
+| `__axp_sys(AXP_SYS_X, ...)` | logical syscall (see `spec/sys_ids.inc`) |
+| `__axp_mem_load(address, width)` | load; width is `AXP_W8`, `AXP_W16`, `AXP_W32`, `AXP_W64` |
+| `__axp_mem_store(address, width, value)` | store |
+| `__axp_mem_load_zval(address)` | load a whole value |
+| `__axp_tag($v)`, `__axp_len($v)` | type (`AXP_T_*`) and string length |
+| `__axp_as_int($v)`, `__axp_as_float($v)` | reinterpret, no conversion |
+| `__axp_i2f`, `__axp_f2i` | convert |
+| `__axp_iadd` ... `__axp_fdiv`, `__axp_eq`, `__axp_lt`, `__axp_le` | single opcodes |
+| `__axp_arena_alloc($arena, bytes)`, `__axp_global_get(slot)`, `__axp_global_set(slot, $v)` | memory and globals |
+
+Global slot 0 holds the current arena; do not reuse it.
+
+## Not there yet
+
+- Arrays, maps, `struct` / `class`, `match`, `spawn`, closures, string interpolation, global variables, default parameter values.
+- The static method JIT and `function_asm`.
+- `function_raw` is not inlined.
+- Dynamic operators are function calls, so typed code is much faster.
+- Strings created inside `arena { }` die with the block. Using one afterwards is a bug the compiler does not detect.

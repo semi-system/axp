@@ -1,0 +1,12 @@
+// each arena block frees its strings: without it 3000 rounds would exhaust the heap
+function work(int $i): int {
+    arena {
+        $s = str_repeat("x", 200) . $i;
+        return strlen($s);
+    }
+}
+int $total = 0;
+for (int $i = 0; $i < 3000; $i++) {
+    $total += work($i);
+}
+echo $total, "\n";

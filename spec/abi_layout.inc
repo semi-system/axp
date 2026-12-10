@@ -58,7 +58,8 @@ CTX_CUR             = 16        ; running fiber
 CTX_MAIN            = 24        ; root fiber
 CTX_IO              = 32        ; zval* from the host (may be 0)
 CTX_IO_COUNT        = 40
-CTX_SIZE            = 48
+CTX_GLOBALS         = 48        ; zval[AXP_GLOBAL_COUNT]
+CTX_SIZE            = 56
 
 ; --- VM fiber ----------------------------------------------------------------
 FIB_IP              = 0

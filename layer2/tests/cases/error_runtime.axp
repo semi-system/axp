@@ -1,0 +1,4 @@
+// error: argument 1 of f() must be int
+function f(int $n) { return $n; }
+function g($v) { return f($v); }
+echo g("a");

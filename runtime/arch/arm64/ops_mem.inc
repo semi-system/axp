@@ -165,3 +165,30 @@ op_atomic_cas:
 3:  str     x4, [x0]                        // old value
     SETTYPE x0, AXP_T_INT
     NEXT
+
+.balign 16
+op_tag:
+    RADDR   0, 1
+    RADDR   1, 2
+    ldrb    w2, [VIP, #3]                   // 0 = type, 1 = aux
+    add     x1, x1, #ZVAL_TYPE
+    ldr     w2, [x1, x2, lsl #2]
+    str     x2, [x0]
+    SETTYPE x0, AXP_T_INT
+    NEXT
+
+.balign 16
+op_global:
+    ldr     w1, [VIP, #4]
+    ldr     x2, [VCTX, #CTX_GLOBALS]
+    add     x1, x2, x1, lsl #ZVAL_SHIFT
+    ldrb    w2, [VIP, #3]
+    cbnz    w2, 1f
+    RADDR   0, 1
+    ldp     x2, x3, [x1]
+    stp     x2, x3, [x0]
+    NEXT
+1:  RADDR   0, 2
+    ldp     x2, x3, [x0]
+    stp     x2, x3, [x1]
+    NEXT

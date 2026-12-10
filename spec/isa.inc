@@ -1,5 +1,5 @@
 ; =============================================================================
-; AXP ISA: 40 opcodes, each instruction a fixed 64 bits
+; AXP ISA: 42 opcodes, each instruction a fixed 64 bits
 ;
 ;   byte 0   byte 1   byte 2   byte 3   byte 4..7
 ;   [ op ]   [ A  ]   [ B  ]   [ C  ]   [ imm32 (signed) ]
@@ -52,7 +52,11 @@ OP_ATOMIC_LOAD      = 37    ; R[A] = mem64[R[B] + imm]        (sequentially cons
 OP_ATOMIC_STORE     = 38    ; mem64[R[A] + imm] = R[B]         address 8-byte aligned,
 OP_ATOMIC_CAS       = 39    ; expect R[A], address R[B] + imm, new R[C]; R[A] = old
 
-AXP_OP_COUNT        = 40
+OP_TAG              = 40    ; R[A] = int: C=0 type of R[B], C=1 its aux (string length)
+OP_GLOBAL           = 41    ; C=0: R[A] = G[imm]; C=1: G[imm] = R[B]
+
+AXP_OP_COUNT        = 42
+AXP_GLOBAL_COUNT    = 256   ; VM-wide zval slots, shared by all fibers
 AXP_INS_SIZE        = 8
 
 ; Widths of MEM_LOAD / MEM_STORE

@@ -1,0 +1,67 @@
+// Output, files, time and randomness on top of the logical syscalls.
+
+function_raw __echo($value) {
+    string $text = strval($value);
+    __axp_sys(AXP_SYS_WRITE, 1, $text, __axp_len($text));
+}
+
+// print a value followed by a newline
+function println($value) {
+    echo $value, "\n";
+}
+
+function_raw exit(int $code) {
+    __axp_sys(AXP_SYS_EXIT, $code);
+}
+
+// monotonic clock in nanoseconds
+function_raw time_ns(): int {
+    return __axp_sys(AXP_SYS_CLOCK_MONOTONIC);
+}
+
+// random integer in [low, high]
+function_raw random_int(int $low, int $high): int {
+    int $buffer = __alloc(8);
+    __axp_sys(AXP_SYS_GETRANDOM, $buffer, 8, 0);
+    int $value = __axp_mem_load($buffer, AXP_W64) & 0x7FFFFFFFFFFFFFFF;
+    return $low + $value % ($high - $low + 1);
+}
+
+// whole file as a string, or null if it cannot be read
+function_raw file_get_contents(string $path) {
+    int $fd = __axp_sys(AXP_SYS_OPENAT, -100, $path, 0);
+    if ($fd < 0) { return null; }
+    int $size = __axp_sys(AXP_SYS_LSEEK, $fd, 0, 2);
+    __axp_sys(AXP_SYS_LSEEK, $fd, 0, 0);
+    int $buffer = __alloc($size + 1);
+    int $done = 0;
+    while ($done < $size) {
+        int $got = __axp_sys(AXP_SYS_READ, $fd, $buffer + $done, $size - $done);
+        if ($got <= 0) { break; }
+        $done += $got;
+    }
+    __axp_sys(AXP_SYS_CLOSE, $fd);
+    return __make_string($buffer, $done);
+}
+
+// number of bytes written, or -1
+function_raw file_put_contents(string $path, string $data): int {
+    // O_WRONLY | O_CREAT | O_TRUNC, mode 0644
+    int $fd = __axp_sys(AXP_SYS_OPENAT, -100, $path, 0x241, 0x1A4);
+    if ($fd < 0) { return -1; }
+    int $length = strlen($data);
+    int $from = __axp_as_int($data);
+    int $done = 0;
+    while ($done < $length) {
+        int $written = __axp_sys(AXP_SYS_WRITE, $fd, $from + $done, $length - $done);
+        if ($written <= 0) { break; }
+        $done += $written;
+    }
+    __axp_sys(AXP_SYS_CLOSE, $fd);
+    if ($done < $length) { return -1; }
+    return $done;
+}
+
+function_raw unlink(string $path): bool {
+    return __axp_sys(AXP_SYS_UNLINK, $path, 0) == 0;
+}

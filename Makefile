@@ -160,6 +160,7 @@ test: all
 	@! $(READELF) -d $(OUT)/libaxp.so | grep -q NEEDED && echo "PASS no libc"
 ifeq ($(PYTHON_TEST),1)
 	@python3 -I -u -X faulthandler $(T)/test_vm.py $(OUT) $(BC)
+	@python3 -I layer2/tests/run.py $(OUT)/axp-runner
 endif
 
 clean:

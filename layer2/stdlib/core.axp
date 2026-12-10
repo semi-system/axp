@@ -1,0 +1,113 @@
+// Runtime helpers the compiler calls for dynamic values.
+//
+// Rule for this file: always use TYPED locals for arithmetic and comparisons.
+// An untyped operand compiles to a call into these helpers, which would recurse.
+
+function_raw __panic($message) {
+    __axp_sys(AXP_SYS_WRITE, 2, "error: ", 7);
+    int $length = __axp_len($message);
+    __axp_sys(AXP_SYS_WRITE, 2, $message, $length);
+    __axp_sys(AXP_SYS_WRITE, 2, "\n", 1);
+    __axp_sys(AXP_SYS_EXIT, 1);
+}
+
+// Allocate on the current arena (the default heap, or an `arena { }` block)
+function_raw __alloc(int $bytes): int {
+    $heap = __axp_global_get(0);
+    $memory = __axp_arena_alloc($heap, $bytes);
+    if (!$memory) {
+        __panic("out of memory");
+    }
+    return __axp_as_int($memory);
+}
+
+function_raw __to_float($value): float {
+    int $tag = __axp_tag($value);
+    if ($tag == AXP_T_FLOAT) { return __axp_as_float($value); }
+    if ($tag == AXP_T_INT) { return __axp_i2f($value); }
+    __panic("expected a number");
+}
+
+function_raw __both_int($a, $b): bool {
+    int $first = __axp_tag($a);
+    int $second = __axp_tag($b);
+    return $first == AXP_T_INT && $second == AXP_T_INT;
+}
+
+function_raw __add($a, $b) {
+    if (__both_int($a, $b)) { return __axp_iadd($a, $b); }
+    return __axp_fadd(__to_float($a), __to_float($b));
+}
+
+function_raw __sub($a, $b) {
+    if (__both_int($a, $b)) { return __axp_isub($a, $b); }
+    return __axp_fsub(__to_float($a), __to_float($b));
+}
+
+function_raw __mul($a, $b) {
+    if (__both_int($a, $b)) { return __axp_imul($a, $b); }
+    return __axp_fmul(__to_float($a), __to_float($b));
+}
+
+function_raw __div($a, $b) {
+    if (__both_int($a, $b)) { return __axp_idiv($a, $b); }
+    return __axp_fdiv(__to_float($a), __to_float($b));
+}
+
+function_raw __mod($a, $b) {
+    if (__both_int($a, $b)) { return __axp_imod($a, $b); }
+    __panic("'%' needs integers");
+}
+
+function_raw __neg($a) {
+    int $tag = __axp_tag($a);
+    int $zero = 0;
+    if ($tag == AXP_T_INT) { return __axp_isub($zero, $a); }
+    return __axp_fmul(__to_float($a), -1.0);
+}
+
+function_raw __is_number(int $tag): bool {
+    return $tag == AXP_T_INT || $tag == AXP_T_FLOAT;
+}
+
+function_raw __eq($a, $b): bool {
+    int $first = __axp_tag($a);
+    int $second = __axp_tag($b);
+    if (__is_number($first) && __is_number($second)) { return __axp_eq($a, $b); }
+    if ($first != $second) { return false; }
+    if ($first == AXP_T_STR) { return __compare($a, $b) == 0; }
+    if ($first == AXP_T_NULL) { return true; }
+    return __axp_eq($a, $b);
+}
+
+// negative, zero or positive, like strcmp
+function_raw __compare($a, $b): int {
+    int $first = __axp_len($a);
+    int $second = __axp_len($b);
+    int $left = __axp_as_int($a);
+    int $right = __axp_as_int($b);
+    int $i = 0;
+    while ($i < $first && $i < $second) {
+        int $x = __axp_mem_load($left + $i, AXP_W8);
+        int $y = __axp_mem_load($right + $i, AXP_W8);
+        if ($x != $y) { return $x - $y; }
+        $i++;
+    }
+    return $first - $second;
+}
+
+function_raw __lt($a, $b): bool {
+    int $first = __axp_tag($a);
+    int $second = __axp_tag($b);
+    if ($first == AXP_T_STR && $second == AXP_T_STR) { return __compare($a, $b) < 0; }
+    if (__is_number($first) && __is_number($second)) { return __axp_lt($a, $b); }
+    __panic("cannot order these values");
+}
+
+function_raw __le($a, $b): bool {
+    int $first = __axp_tag($a);
+    int $second = __axp_tag($b);
+    if ($first == AXP_T_STR && $second == AXP_T_STR) { return __compare($a, $b) <= 0; }
+    if (__is_number($first) && __is_number($second)) { return __axp_le($a, $b); }
+    __panic("cannot order these values");
+}

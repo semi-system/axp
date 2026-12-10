@@ -1,0 +1,8 @@
+$path = "axp_test_file.txt";
+echo file_put_contents($path, "line one\n"), "\n";
+echo file_get_contents($path);
+unlink($path);
+if (file_get_contents($path) == null) { echo "gone\n"; }
+int $start = time_ns();
+$r = random_int(5, 7);
+if ($r >= 5 && $r <= 7 && time_ns() >= $start) { echo "ok\n"; }

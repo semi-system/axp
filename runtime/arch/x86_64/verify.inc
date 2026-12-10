@@ -77,6 +77,10 @@ axbc_verify:
     movzx   ecx, byte [rsi + 3]             ; C
     cmp     eax, AXP_OP_COUNT
     jae     .bad
+    cmp     eax, OP_TAG
+    je      .tag
+    cmp     eax, OP_GLOBAL
+    je      .global
     cmp     eax, OP_LOADK
     je      .loadk
     cmp     eax, OP_JMP
@@ -99,6 +103,16 @@ axbc_verify:
     je      .ffi
     jmp     .next
 
+.tag:
+    cmp     ecx, 1
+    ja      .bad
+    jmp     .next
+.global:
+    cmp     ecx, 1
+    ja      .bad
+    cmp     dword [rsi + 4], AXP_GLOBAL_COUNT
+    jae     .bad
+    jmp     .next
 .loadk:
     cmp     dword [rsi + 4], r8d
     jae     .bad

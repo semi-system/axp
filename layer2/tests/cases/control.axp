@@ -1,0 +1,21 @@
+// exit: 3
+$i = 0;
+while (true) {
+    $i++;
+    if ($i == 2) { continue; } elseif ($i > 5) { break; }
+    echo $i;
+}
+echo "\n";
+println(max(3, 9));
+println(min(2.5, 2));
+println(abs(-4));
+println(pow(3, 4));
+
+function first_square_over(int $limit): int {
+    for (int $k = 1; true; $k++) {
+        if ($k * $k > $limit) { return $k; }
+    }
+    return 0;
+}
+println(first_square_over(50));
+exit(3);

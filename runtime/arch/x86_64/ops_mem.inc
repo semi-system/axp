@@ -163,3 +163,31 @@ op_atomic_cas:
     mov     [VM_REGS + r8], rax             ; old value
     mov     qword [VM_REGS + r8 + ZVAL_TYPE], AXP_T_INT
     NEXT
+
+align 16
+op_tag:
+    OPERAND eax, 1
+    OPERAND edx, 2
+    movzx   ecx, byte [VM_IP + 3]           ; 0 = type, 1 = aux
+    add     rdx, VM_REGS
+    mov     edx, dword [rdx + rcx*4 + ZVAL_TYPE]
+    mov     [VM_REGS + rax], rdx
+    mov     qword [VM_REGS + rax + ZVAL_TYPE], AXP_T_INT
+    NEXT
+
+align 16
+op_global:
+    mov     edx, dword [VM_IP + 4]
+    shl     rdx, ZVAL_SHIFT
+    add     rdx, [VM_CTX + CTX_GLOBALS]
+    cmp     byte [VM_IP + 3], 0
+    jne     .set
+    OPERAND eax, 1
+    movups  xmm0, [rdx]
+    movups  [VM_REGS + rax], xmm0
+    NEXT
+.set:
+    OPERAND eax, 2
+    movups  xmm0, [VM_REGS + rax]
+    movups  [rdx], xmm0
+    NEXT

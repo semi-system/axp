@@ -76,6 +76,10 @@ axbc_verify:
     ldr     w5, [x2, #4]                    // imm
     cmp     w3, #AXP_OP_COUNT
     b.hs    .Lv_bad
+    cmp     w3, #OP_TAG
+    b.eq    .Lv_tag
+    cmp     w3, #OP_GLOBAL
+    b.eq    .Lv_global
     cmp     w3, #OP_LOADK
     b.eq    .Lv_loadk
     cmp     w3, #OP_JMP
@@ -98,6 +102,16 @@ axbc_verify:
     b.eq    .Lv_ffi
     b       .Lv_next
 
+.Lv_tag:
+    cmp     w4, #1
+    b.hi    .Lv_bad
+    b       .Lv_next
+.Lv_global:
+    cmp     w4, #1
+    b.hi    .Lv_bad
+    cmp     w5, #AXP_GLOBAL_COUNT
+    b.hs    .Lv_bad
+    b       .Lv_next
 .Lv_loadk:
     cmp     w5, w8
     b.hs    .Lv_bad

@@ -33,7 +33,7 @@ NATIVE_ADD = (struct.pack("<II", 0x8B010000, 0xD65F03C0) if ARM64
 (HALT, NOP, LOADI, LOADK, MOV, ADD, SUB, MUL, DIV, FADD, FSUB, FMUL, FDIV,
  EQ, LT, LE, JMP, JF, CALL, RET, ANEW, AALLOC, ARESET, LOAD, STORE, FIBER,
  SYSCALL, FFI, MOD, AND, OR, XOR, SHL, SHR, SAR, I2F, F2I,
- ALOAD, ASTORE, CAS) = range(40)
+ ALOAD, ASTORE, CAS, TAG, GLOBAL) = range(42)
 SPAWN, SWAP, SELF, FREE = range(4)
 T_NULL, T_BOOL, T_INT, T_FLOAT, T_STR = range(5)
 T_PTR = 9
@@ -187,6 +187,14 @@ def test_atomics():
               run(code[:4] + [instruction, END])[0], ERR_ALIGN)
 
 
+def test_tag_and_globals():
+    rc, r = run([ins(LOADK, 1, imm=0), ins(TAG, 2, 1, 0), ins(TAG, 3, 1, 1),
+                 ins(GLOBAL, 0, 1, 1, 255), ins(CALL, 5, imm=2), END,
+                 ins(GLOBAL, 4, 0, 0, 255), ins(TAG, 0, 4, 1), ins(RET, 0)], [b"hello"])
+    check("TAG type and length", (r[2].i, r[3].i), (T_STR, 5))
+    check("GLOBAL is visible in a callee", (rc, r[5].i), (0, 5))
+
+
 def test_compare():
     values = [-2, 0, 3, -1.5, 0.0, 3.0, math.nan]
     wrong = []
@@ -292,7 +300,10 @@ def test_no_leak():
 
 def test_verifier():
     cases = {
-        "unknown opcode": [ins(40), END],
+        "unknown opcode": [ins(42), END],
+        "tag selector": [ins(TAG, 0, 0, 2), END],
+        "global slot out of range": [ins(GLOBAL, 0, 0, 0, 256), END],
+        "global mode": [ins(GLOBAL, 0, 0, 2), END],
         "LOADK out of pool": [ins(LOADK), END],
         "jump past the end": [ins(JMP, imm=2), END],
         "jump before the start": [ins(JMP, imm=-1), END],

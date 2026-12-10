@@ -57,6 +57,7 @@ FUNC axp_vm_run_ex
     ldr     w0, [x25, #AXBC_H_CONST_COUNT]
     lsl     x0, x0, #ZVAL_SHIFT
     add     x0, x0, #VM_ROOT_ARENA
+    add     x0, x0, #(AXP_GLOBAL_COUNT * ZVAL_SIZE)
     bl      axp_arena_create
     cbz     x0, vm_err_nomem
     mov     VARENA, x0
@@ -66,6 +67,11 @@ FUNC axp_vm_run_ex
     mov     VCTX, x0
     str     x27, [VCTX, #CTX_IO]
     str     x28, [VCTX, #CTX_IO_COUNT]
+
+    mov     x0, VARENA                      // fresh pages: all null
+    mov     x1, #(AXP_GLOBAL_COUNT * ZVAL_SIZE)
+    bl      axp_arena_alloc
+    str     x0, [VCTX, #CTX_GLOBALS]
 
     mov     x0, VARENA
     ldr     w1, [x25, #AXBC_H_CONST_COUNT]

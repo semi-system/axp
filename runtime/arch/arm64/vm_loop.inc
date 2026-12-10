@@ -96,6 +96,7 @@ vm_jump_table:
     .quad op_mod_i64, op_and_i64, op_or_i64, op_xor_i64
     .quad op_shl_i64, op_shr_i64, op_sar_i64, op_i2f, op_f2i
     .quad op_atomic_load, op_atomic_store, op_atomic_cas
+    .quad op_tag, op_global
 #ifdef __ELF__
 .if (. - vm_jump_table) / 8 != AXP_OP_COUNT
     .error "jump table does not match spec/isa.inc"
