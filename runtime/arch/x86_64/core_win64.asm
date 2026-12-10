@@ -1,0 +1,71 @@
+; =============================================================================
+; libaxp.dll: AXP Runtime Kernel, Windows x64. Assembly thuần, không C runtime.
+; Bên trong dùng quy ước System V như bản Linux; ranh giới được chuyển đổi ở:
+;   - boundary_win64.inc : host (Microsoft x64) -> lõi
+;   - sys_win64.inc, io_iocp.inc : lõi -> kernel32 / ws2_32
+; =============================================================================
+format PE64 console DLL
+
+include 'targets.inc'
+AXP_OS = AXP_OS_WINDOWS
+
+; Jump table nằm trong .text; trình nạp tự áp fixup
+macro TEXT_SECTION { align 16 }
+macro DATA_SECTION { align 8 }
+
+include '../../../spec/abi_layout.inc'
+include '../../../spec/isa.inc'
+include '../../../spec/sys_ids.inc'
+include 'hal_regs.inc'
+include 'pe.inc'
+
+section '.text' code readable executable
+
+include 'core_body.inc'
+include 'boundary_win64.inc'
+
+section '.data' data readable writeable
+
+wsa_started     dd 0
+wsa_data        rb 512
+
+section '.idata' import data readable writeable
+
+    PE_IMPORT_ENTRY kernel32_name, kernel32_table
+    PE_IMPORT_ENTRY ws2_name, ws2_table
+    dd 0, 0, 0, 0, 0
+
+    PE_IMPORT_TABLE kernel32_table, \
+        VirtualAlloc, VirtualFree, VirtualProtect, FlushInstructionCache, \
+        CreateFileW, CreateFileMappingW, MapViewOfFile, UnmapViewOfFile, \
+        ReadFile, WriteFile, CloseHandle, GetStdHandle, GetLastError, \
+        MultiByteToWideChar, ExitProcess, OpenProcess, TerminateProcess, \
+        CreateIoCompletionPort, GetQueuedCompletionStatus, CancelIoEx
+
+    PE_IMPORT_TABLE ws2_table, WSAStartup, socket, closesocket, ioctlsocket
+
+kernel32_name   db 'KERNEL32.dll', 0
+ws2_name        db 'WS2_32.dll', 0
+
+section '.edata' export data readable
+
+    PE_EXPORTS 'libaxp.dll', \
+        '__axp_ffi', w_ffi, \
+        'axp_arena_alloc', w_arena_alloc, \
+        'axp_arena_create', w_arena_create, \
+        'axp_arena_destroy', w_arena_destroy, \
+        'axp_arena_reset', w_arena_reset, \
+        'axp_code_alloc', w_code_alloc, \
+        'axp_code_free', w_code_free, \
+        'axp_code_seal', w_code_seal, \
+        'axp_fiber_make', w_fiber_make, \
+        'axp_fiber_switch', w_fiber_switch, \
+        'axp_sys', w_sys, \
+        'axp_uring_close', w_uring_close, \
+        'axp_uring_init', w_uring_init, \
+        'axp_uring_submit', w_uring_submit, \
+        'axp_uring_wait', w_uring_wait, \
+        'axp_vm_run', w_vm_run, \
+        'axp_vm_run_ex', w_vm_run_ex
+
+section '.reloc' fixups data readable discardable

@@ -1,5 +1,6 @@
 # make [test]                  build/test cho kiến trúc máy đang chạy
 # make bytecode                file .axbc (cần fasm, tức máy x86-64)
+# make windows                 build/windows-x86_64 (fasm xuất thẳng PE, không linker)
 # Cross ARM64 trên x86-64:
 #   make test ARCH=arm64 CROSS=aarch64-linux-gnu- \
 #        RUN="qemu-aarch64 -L /usr/aarch64-linux-gnu" PYTHON_TEST=0
@@ -8,6 +9,7 @@ HOST := $(shell uname -m)
 ARCH ?= $(if $(filter aarch64,$(HOST)),arm64,x86_64)
 FASM ?= fasm
 CROSS ?=
+CPP ?= cpp
 RUN ?=
 PYTHON_TEST ?= 1
 
@@ -17,7 +19,9 @@ BC    := $(BUILD)/bytecode
 RT    := runtime/arch/$(ARCH)
 T     := tests/layer1
 SPEC  := $(wildcard spec/*.inc)
-BYTECODE := $(addprefix $(BC)/,hello.axbc fib.axbc fiber.axbc jit.axbc jit_arm64.axbc)
+BYTECODE := $(addprefix $(BC)/,hello.axbc fib.axbc fiber.axbc jit.axbc jit_arm64.axbc jit_win64.axbc)
+WIN   := $(BUILD)/windows-x86_64
+WINBIN := $(addprefix $(WIN)/,libaxp.dll axp-runner.exe ffitest.dll native-fiber.exe)
 
 ifeq ($(ARCH),arm64)
 AS     := $(CROSS)as
@@ -33,7 +37,7 @@ JIT    := jit.axbc
 endif
 EXE_LDFLAGS = -z noexecstack -dynamic-linker $(INTERP) -rpath '$$ORIGIN'
 
-.PHONY: all bytecode test clean
+.PHONY: all bytecode windows test clean
 
 all: $(OUT)/libaxp.so $(OUT)/axp-runner $(OUT)/libffitest.so $(OUT)/native-fiber \
      $(BYTECODE)
@@ -53,7 +57,10 @@ $(OUT)/spec/%.inc: spec/%.inc | $(OUT)/spec
 
 ASFLAGS := -I $(OUT)/spec -I $(RT)
 
-$(OUT)/core.o: $(RT)/core.s $(wildcard $(RT)/*.inc) $(GSPEC) | $(OUT)
+$(OUT)/core.pp.s: $(RT)/core.S $(wildcard $(RT)/*.inc) $(GSPEC) | $(OUT)
+	$(CPP) -P -x assembler-with-cpp -o $@ $<
+
+$(OUT)/core.o: $(OUT)/core.pp.s
 	$(AS) $(ASFLAGS) -o $@ $<
 
 $(OUT)/%.o: $(T)/arm64/%.s $(GSPEC) | $(OUT)
@@ -87,6 +94,27 @@ $(BC)/%.axbc: $(T)/test_%.asm $(SPEC) | $(BC)
 
 $(BC)/jit_arm64.axbc: $(T)/test_jit.asm $(SPEC) | $(BC)
 	$(FASM) -d ARM64=1 $< $@
+
+$(BC)/jit_win64.axbc: $(T)/test_jit.asm $(SPEC) | $(BC)
+	$(FASM) -d WIN64=1 $< $@
+
+# --- Windows x64 --------------------------------------------------------------
+windows: $(WINBIN) $(BYTECODE)
+
+$(WIN):
+	mkdir -p $@
+
+$(WIN)/libaxp.dll: runtime/arch/x86_64/core_win64.asm $(wildcard runtime/arch/x86_64/*.inc) $(SPEC) | $(WIN)
+	$(FASM) $< $@
+
+$(WIN)/axp-runner.exe: $(T)/win64/runner.asm | $(WIN)
+	$(FASM) $< $@
+
+$(WIN)/ffitest.dll: $(T)/win64/ffitest.asm | $(WIN)
+	$(FASM) $< $@
+
+$(WIN)/native-fiber.exe: $(T)/win64/native_fiber.asm | $(WIN)
+	$(FASM) $< $@
 
 # --- Test ---------------------------------------------------------------------
 # $(call expect,<file.axbc>,<stdout mong đợi>)

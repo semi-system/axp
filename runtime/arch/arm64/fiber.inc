@@ -111,7 +111,11 @@ vm_resume:
 
 // --- Fiber native ------------------------------------------------------------
 
+#ifdef _WIN32
+.equ NATIVE_FRAME, 192              // + StackBase, StackLimit, Dealloc
+#else
 .equ NATIVE_FRAME, 160              // x19-x30, d8-d15
+#endif
 
 // void axp_fiber_switch(void** save_sp, void* load_sp)
 FUNC axp_fiber_switch
@@ -126,6 +130,12 @@ FUNC axp_fiber_switch
     stp     d10, d11, [sp, #112]
     stp     d12, d13, [sp, #128]
     stp     d14, d15, [sp, #144]
+#ifdef _WIN32
+    ldp     x9, x10, [x18, #8]
+    ldr     x11, [x18, #0x1478]
+    stp     x9, x10, [sp, #160]
+    str     x11, [sp, #176]
+#endif
     mov     x9, sp
     str     x9, [x0]
     mov     sp, x1
@@ -139,6 +149,12 @@ FUNC axp_fiber_switch
     ldp     d10, d11, [sp, #112]
     ldp     d12, d13, [sp, #128]
     ldp     d14, d15, [sp, #144]
+#ifdef _WIN32
+    ldp     x9, x10, [sp, #160]
+    ldr     x11, [sp, #176]
+    stp     x9, x10, [x18, #8]
+    str     x11, [x18, #0x1478]
+#endif
     add     sp, sp, #NATIVE_FRAME
     ret
 
@@ -146,6 +162,7 @@ FUNC axp_fiber_switch
 //   Trả sp để đưa vào axp_fiber_switch. entry không được return.
 FUNC axp_fiber_make
     and     x0, x0, #-16
+    mov     x10, x0                         // đỉnh stack
     sub     x0, x0, #NATIVE_FRAME
     mov     x9, #0
 1:  str     xzr, [x0, x9]
@@ -156,6 +173,9 @@ FUNC axp_fiber_make
     str     x2, [x0, #8]                    // x20 = arg
     ADDR    x9, axp_fiber_trampoline
     str     x9, [x0, #88]                   // x30
+#ifdef _WIN32
+    str     x10, [x0, #160]                 // StackBase; limit, dealloc = 0
+#endif
     ret
 
 axp_fiber_trampoline:

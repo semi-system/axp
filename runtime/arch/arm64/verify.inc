@@ -9,7 +9,8 @@ axbc_verify:
     tst     x0, #7
     b.ne    .Lv_format
     ldr     w2, [x0, #AXBC_H_MAGIC]
-    ldr     w3, =AXBC_MAGIC
+    movz    w3, #(AXBC_MAGIC & 0xFFFF)
+    movk    w3, #(AXBC_MAGIC >> 16), lsl #16
     cmp     w2, w3
     b.ne    .Lv_format
     ldrh    w2, [x0, #AXBC_H_VERSION]
@@ -170,4 +171,3 @@ axbc_verify:
 .Lv_bad:
     mov     x0, #AXP_ERR_VERIFY
     ret
-.ltorg

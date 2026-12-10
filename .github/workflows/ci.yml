@@ -19,6 +19,12 @@ jobs:
         run: make all
       - name: Test
         run: make test
+      - name: Cross-build Windows x64
+        run: make windows
+      - uses: actions/upload-artifact@v7
+        with:
+          name: axp-windows-x86_64
+          path: build/windows-x86_64/
       # Bytecode build một lần, mọi kiến trúc dùng lại (arm64 không có fasm)
       - uses: actions/upload-artifact@v7
         with:
@@ -52,3 +58,19 @@ jobs:
           path: |
             build/arm64/libaxp.so
             build/arm64/axp-runner
+
+  layer1-windows-x86_64:
+    needs: layer1-x86_64
+    runs-on: windows-2025
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/download-artifact@v8
+        with:
+          name: axp-bytecode
+          path: build/bytecode
+      - uses: actions/download-artifact@v8
+        with:
+          name: axp-windows-x86_64
+          path: build/windows-x86_64
+      - name: Test
+        run: python tests/layer1/run_tests.py build/windows-x86_64 build/bytecode jit_win64.axbc

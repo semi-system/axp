@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Kiểm thử libaxp.so qua ctypes: từng opcode, lỗi, rò rỉ, FFI, io_uring, tốc độ.
+"""Kiểm thử libaxp.so qua ctypes: từng opcode, lỗi, rò rỉ, FFI, I/O bất đồng bộ, tốc độ.
 
 Dùng: test_vm.py <thư mục build> <thư mục bytecode>
 """
@@ -9,16 +9,24 @@ import os
 import pathlib
 import platform
 import struct
+import subprocess
 import sys
 import threading
 import time
 
+sys.stdout.reconfigure(encoding="utf-8")  # console Windows mặc định cp1252
+
 BUILD = pathlib.Path(sys.argv[1]).resolve()
 BYTECODE = pathlib.Path(sys.argv[2]).resolve()
-ARM64 = platform.machine() == "aarch64"
+ARM64 = platform.machine().lower() in ("aarch64", "arm64")
+WINDOWS = sys.platform == "win32"
+MACOS = sys.platform == "darwin"
+LIB, FFILIB, LIBM = (("libaxp.dll", "ffitest.dll", "ucrtbase") if WINDOWS else
+                     ("libaxp.dylib", "libffitest.dylib", "libm.dylib") if MACOS else
+                     ("libaxp.so", "libffitest.so", "libm.so.6"))
 # mã máy của add(a, b) cho test code cache
 NATIVE_ADD = (struct.pack("<II", 0x8B010000, 0xD65F03C0) if ARM64
-              else bytes.fromhex("488d0437c3"))
+              else bytes.fromhex("488d0411c3" if WINDOWS else "488d0437c3"))
 
 (HALT, NOP, LOADI, LOADK, MOV, ADD, SUB, MUL, DIV, FADD, FSUB, FMUL, FDIV,
  EQ, LT, LE, JMP, JF, CALL, RET, ANEW, AALLOC, ARESET, LOAD, STORE, FIBER,
@@ -41,7 +49,7 @@ class Zval(C.Structure):
         return struct.unpack("<d", struct.pack("<Q", self.v))[0]
 
 
-lib = C.CDLL(str(BUILD / "libaxp.so"))
+lib = C.CDLL(str(BUILD / LIB))
 
 
 def api(name, res, *args):
@@ -188,9 +196,25 @@ def test_fibers():
     check("hủy fiber đang chạy", run(code)[0], ERR_FIBER)
 
 
-def mappings():
+def memory_use():
+    """Số byte bộ nhớ ảo / commit của process."""
+    if WINDOWS:
+        class Counters(C.Structure):
+            _fields_ = [("cb", C.c_uint32), ("faults", C.c_uint32)] + [
+                (f"f{i}", C.c_size_t) for i in range(8)]
+        info = Counters(cb=C.sizeof(Counters))
+        query = C.WinDLL("kernel32").K32GetProcessMemoryInfo
+        query.argtypes = [C.c_void_p, C.c_void_p, C.c_uint32]
+        assert query(C.c_void_p(-1), C.byref(info), info.cb)
+        return info.f6  # PagefileUsage
+    if MACOS:
+        return int(subprocess.check_output(["ps", "-o", "vsz=", "-p", str(os.getpid())])) * 1024
     with open("/proc/self/statm") as f:
-        return int(f.read().split()[0])
+        return int(f.read().split()[0]) * os.sysconf("SC_PAGE_SIZE")
+
+
+# mỗi lần chạy rò rỉ sẽ mất hơn 1 MiB, nên 500 lần vượt xa các ngưỡng này
+LEAK_LIMIT = (64 if MACOS else 16 if WINDOWS else 1) << 20
 
 
 def test_no_leak():
@@ -198,10 +222,10 @@ def test_no_leak():
     code = [li(1, 1 << 20), ins(ANEW, 2, 1), ins(FIBER, 3, 1, SPAWN, 2), END, ins(RET, 0)]
     for _ in range(20):
         run(code)
-    before = mappings()
+    before = memory_use()
     for _ in range(500):
         run(code)
-    check("không rò rỉ sau 500 lần chạy", mappings() - before < 256, True)
+    check("không rò rỉ sau 500 lần chạy", memory_use() - before < LEAK_LIMIT, True)
 
 
 def test_verifier():
@@ -223,8 +247,8 @@ def test_verifier():
 
 
 def test_ffi():
-    ext = C.CDLL(str(BUILD / "libffitest.so"))
-    libm = C.CDLL("libm.so.6")
+    ext = C.CDLL(str(BUILD / FFILIB))
+    libm = C.CDLL(LIBM)
 
     def ptr(lib_, name):
         return Zval(C.cast(getattr(lib_, name), C.c_void_p).value, T_PTR, 0)
@@ -252,9 +276,21 @@ def test_code_cache_api():
     check("code_seal", code_seal(page, 4096), 0)
     add = C.CFUNCTYPE(I, I, I)(page)
     check("gọi mã trong code cache", add(40, 2), 42)
-    perms = next((line.split()[1] for line in open("/proc/self/maps")
-                  if int(line.split("-")[0], 16) <= page < int(line.split()[0].split("-")[1], 16)), "")
-    check("W^X: trang đã seal không ghi được", perms[:3], "r-x")
+    if WINDOWS:
+        class Region(C.Structure):
+            _fields_ = [("base", C.c_void_p), ("alloc", C.c_void_p), ("aprot", C.c_uint32),
+                        ("partition", C.c_uint16), ("size", C.c_size_t),
+                        ("state", C.c_uint32), ("protect", C.c_uint32), ("type", C.c_uint32)]
+        region = Region()
+        query = C.WinDLL("kernel32").VirtualQuery
+        query.argtypes = [C.c_void_p, C.c_void_p, C.c_size_t]
+        query(page, C.byref(region), C.sizeof(region))
+        check("W^X: trang đã seal chỉ đọc + chạy", region.protect, 0x20)
+    elif not MACOS:
+        perms = next((line.split()[1] for line in open("/proc/self/maps")
+                      if int(line.split("-")[0], 16) <= page
+                      < int(line.split()[0].split("-")[1], 16)), "")
+        check("W^X: trang đã seal không ghi được", perms[:3], "r-x")
     code_free(page, 4096)
 
 
@@ -274,6 +310,34 @@ def sqe(opcode, fd, addr, length, user_data):
     return C.create_string_buffer(s.ljust(64, b"\0"), 64)
 
 
+class Pipe:
+    """Ống dẫn: `ring` là đầu giao cho axp_uring, còn lại là đầu của test."""
+
+    count = 0
+
+    def __init__(self, ring_writes):
+        if WINDOWS:
+            import _winapi
+            Pipe.count += 1
+            name = rf"\\.\pipe\axp-{os.getpid()}-{Pipe.count}"
+            self.ring = _winapi.CreateNamedPipe(name, 3 | 0x40000000, 0, 1,
+                                                65536, 65536, 0, 0)
+            self.peer = _winapi.CreateFile(name, 0xC0000000, 0, 0, 3, 0, 0)
+            self.send = lambda data: _winapi.WriteFile(self.peer, data)
+            self.recv = lambda n: _winapi.ReadFile(self.peer, n)[0]
+            self.ends, self.shut = (self.ring, self.peer), _winapi.CloseHandle
+        else:
+            rd, wr = os.pipe()
+            self.ring, self.peer = (wr, rd) if ring_writes else (rd, wr)
+            self.send = lambda data: os.write(self.peer, data)
+            self.recv = lambda n: os.read(self.peer, n)
+            self.ends, self.shut = (rd, wr), os.close
+
+    def close(self):
+        for end in self.ends:
+            self.shut(end)
+
+
 def test_uring():
     IORING_OP_READ, IORING_OP_WRITE = 22, 23
     ring = C.create_string_buffer(144)
@@ -282,18 +346,18 @@ def test_uring():
     if rc:
         return
     cqe = C.create_string_buffer(16)
-    rd, wr = os.pipe()
+    out, inp = Pipe(ring_writes=True), Pipe(ring_writes=False)
 
     msg = C.create_string_buffer(b"ring!", 5)
-    check("uring submit", uring_submit(ring, sqe(IORING_OP_WRITE, wr, C.addressof(msg), 5, 7)), 1)
+    check("uring submit", uring_submit(ring, sqe(IORING_OP_WRITE, out.ring, C.addressof(msg), 5, 7)), 1)
     check("uring wait (poll)", uring_wait(ring, cqe, 1_000_000), 0)
     check("uring cqe", struct.unpack("<QiI", cqe.raw)[:2], (7, 5))
-    check("uring dữ liệu", os.read(rd, 16), b"ring!")
+    check("uring dữ liệu", out.recv(16), b"ring!")
 
     # nhàn rỗi: hết spin thì phải ngủ trong kernel, không đốt CPU
     got = C.create_string_buffer(4)
-    uring_submit(ring, sqe(IORING_OP_READ, rd, C.addressof(got), 4, 8))
-    timer = threading.Timer(0.3, os.write, (wr, b"late"))
+    uring_submit(ring, sqe(IORING_OP_READ, inp.ring, C.addressof(got), 4, 8))
+    timer = threading.Timer(0.3, inp.send, (b"late",))
     cpu, wall = time.process_time(), time.monotonic()
     timer.start()
     check("uring wait (ngủ)", uring_wait(ring, cqe, 100), 0)
@@ -304,14 +368,14 @@ def test_uring():
     # nhiều vòng hơn số slot để chỉ số ring quay vòng
     bad = 0
     for n in range(40):
-        uring_submit(ring, sqe(IORING_OP_WRITE, wr, C.addressof(msg), 1, n))
+        uring_submit(ring, sqe(IORING_OP_WRITE, out.ring, C.addressof(msg), 1, n))
         uring_wait(ring, cqe, 1000)
         bad += struct.unpack("<QiI", cqe.raw)[:2] != (n, 1)
-        os.read(rd, 1)
+        out.recv(1)
     check("uring quay vòng 40 lần", bad, 0)
     uring_close(ring)
-    os.close(rd)
-    os.close(wr)
+    out.close()
+    inp.close()
 
 
 def test_fiber_speed():

@@ -79,7 +79,7 @@ vm_err_fiber:
     b       vm_leave
 
 // Jump Table: thứ tự PHẢI khớp spec/isa.inc
-.section .data
+.data
 .balign 8
 vm_jump_table:
     .quad op_halt, op_nop, op_loadi, op_loadk, op_mov
@@ -90,7 +90,9 @@ vm_jump_table:
     .quad op_arena_new, op_arena_alloc, op_arena_reset
     .quad op_mem_load, op_mem_store
     .quad op_fiber_switch, op_syscall, op_ffi_call
+#ifdef __ELF__
 .if (. - vm_jump_table) / 8 != AXP_OP_COUNT
     .error "jump table lệch spec/isa.inc"
 .endif
+#endif
 .text

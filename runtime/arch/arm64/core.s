@@ -6,15 +6,19 @@
 .include "abi_layout.inc"
 .include "isa.inc"
 .include "sys_ids.inc"
-.include "hal_regs.inc"
+#include "hal_regs.inc"
 
 .equ VM_ROOT_ARENA, 1 << 16
 .equ VM_SAVE_FRAME, 96              // x29, x30, x19-x28
 
 .text
 
-.include "sys_linux.inc"
-.include "mem_arena.inc"
+#ifdef AXP_PAL
+#include "sys_pal.inc"
+#else
+#include "sys_linux.inc"
+#endif
+#include "mem_arena.inc"
 
 // -----------------------------------------------------------------------------
 // int64 axp_vm_run(const void* image, u64 len)
@@ -140,14 +144,18 @@ vm_leave:
     ldp     x29, x30, [sp], #VM_SAVE_FRAME
     ret
 
-.include "verify.inc"
-.include "ops_math.inc"
-.include "ops_ctrl.inc"
-.include "ops_mem.inc"
-.include "fiber.inc"
-.include "ffi.inc"
-.include "codecache.inc"
-.include "uring.inc"
-.include "vm_loop.inc"
+#include "verify.inc"
+#include "ops_math.inc"
+#include "ops_ctrl.inc"
+#include "ops_mem.inc"
+#include "fiber.inc"
+#include "ffi.inc"
+#include "codecache.inc"
+#ifndef AXP_PAL
+#include "uring.inc"             // OS khác: runtime/pal/io_*.c
+#endif
+#include "vm_loop.inc"
 
+#ifdef __ELF__
 .section .note.GNU-stack, "", %progbits
+#endif

@@ -40,6 +40,11 @@ if defined ARM64                                            ; fasm -d ARM64=1
     axp_ins  OP_MEM_STORE,    1, 4, AXP_W32, 0
     axp_ins  OP_LOADI,        4, 0, 0, 0xD65F03C0           ; ret
     axp_ins  OP_MEM_STORE,    1, 4, AXP_W32, 4
+else if defined WIN64                                       ; Microsoft x64: rcx, rdx
+    axp_ins  OP_LOADI,        4, 0, 0, 0x11048D48           ; lea rax, [rcx+rdx]
+    axp_ins  OP_MEM_STORE,    1, 4, AXP_W32, 0
+    axp_ins  OP_LOADI,        4, 0, 0, 0xC3
+    axp_ins  OP_MEM_STORE,    1, 4, AXP_W8, 4
 else
     axp_ins  OP_LOADI,        4, 0, 0, 0x37048D48
     axp_ins  OP_MEM_STORE,    1, 4, AXP_W32, 0

@@ -91,7 +91,7 @@ vm_err_fiber:
     jmp     vm_leave
 
 ; Jump Table: thứ tự PHẢI khớp spec/isa.inc
-section '.data' writeable align 8
+DATA_SECTION
 vm_jump_table:
     dq op_halt, op_nop, op_loadi, op_loadk, op_mov
     dq op_add_i64, op_sub_i64, op_mul_i64, op_div_i64
@@ -103,4 +103,4 @@ vm_jump_table:
     dq op_fiber_switch, op_syscall, op_ffi_call
 assert ($ - vm_jump_table) / 8 = AXP_OP_COUNT
 
-section '.text' executable align 16
+TEXT_SECTION
