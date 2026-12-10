@@ -2,10 +2,10 @@
 # axp run FILE [ARGUMENT...] | axp build FILE... [-o OUTPUT]
 # axp build --single [--os linux] [--arch ARCH] FILE... -o OUTPUT
 here=$(cd "$(dirname "$0")" && pwd)
-if [ -x "$here/bin/axp-runner" ] && [ -f "$here/lib/axpc.axbc" ] && [ -d "$here/lib/stdlib" ]; then
+if [ -x "$here/bin/axp-runner" ] && [ -f "$here/axpc.axbc" ] && [ -d "$here/stdlib" ]; then
     runner=$here/bin/axp-runner
-    compiler=$here/lib/axpc.axbc
-    root=$here/lib/stdlib
+    compiler=$here/axpc.axbc
+    root=$here/stdlib
 else
     case "$(uname -s)-$(uname -m)" in
         Linux-x86_64) runner=$here/../build/x86_64/axp-runner ;;

@@ -5,7 +5,7 @@ if /I "%~1"=="build" if /I "%~2"=="--single" (
   exit /b 2
 )
 if exist "%~dp0bin\axp-runner.exe" (
-  "%~dp0bin\axp-runner.exe" "%~dp0lib\axpc.axbc" --root "%~dp0lib\stdlib" %*
+  "%~dp0bin\axp-runner.exe" "%~dp0axpc.axbc" --root "%~dp0stdlib" %*
 ) else (
 set ARCH=x86_64
 if /I "%PROCESSOR_ARCHITECTURE%"=="ARM64" set ARCH=arm64
