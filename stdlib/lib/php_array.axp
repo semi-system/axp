@@ -1,0 +1,133 @@
+// stdlib/lib/php_array.axp
+// Bộ hàm thao tác mảng & map PHP thuần
+
+function array_push(array $arr, $val): int {
+    $arr[] = $val;
+    return count($arr);
+}
+
+function array_pop(array $arr) {
+    int $n = count($arr);
+    if ($n == 0) { return null; }
+    $last = $arr[$n - 1];
+    unset($arr[$n - 1]);
+    return $last;
+}
+
+function in_array($needle, array $haystack, bool $strict = false): bool {
+    int $n = count($haystack);
+    int $i = 0;
+    while ($i < $n) {
+        if ($strict) {
+            if ($haystack[$i] === $needle) { return true; }
+        } else {
+            if ($haystack[$i] == $needle) { return true; }
+        }
+        $i++;
+    }
+    return false;
+}
+
+function array_search($needle, array $haystack, bool $strict = false) {
+    foreach ($haystack as $k => $v) {
+        if ($strict) {
+            if ($v === $needle) { return $k; }
+        } else {
+            if ($v == $needle) { return $k; }
+        }
+    }
+    return false;
+}
+
+function array_key_exists($key, array $arr): bool {
+    return isset($arr[$key]);
+}
+
+function array_keys(array $arr): array {
+    $out = [];
+    foreach ($arr as $k => $v) {
+        $out[] = $k;
+    }
+    return $out;
+}
+
+function array_values(array $arr): array {
+    $out = [];
+    foreach ($arr as $k => $v) {
+        $out[] = $v;
+    }
+    return $out;
+}
+
+function array_merge(array $a, array $b): array {
+    $out = [];
+    foreach ($a as $k => $v) {
+        if (is_int($k)) { $out[] = $v; }
+        else { $out[$k] = $v; }
+    }
+    foreach ($b as $k => $v) {
+        if (is_int($k)) { $out[] = $v; }
+        else { $out[$k] = $v; }
+    }
+    return $out;
+}
+
+function array_slice(array $arr, int $offset, int $length = -1): array {
+    $vals = array_values($arr);
+    int $total = count($vals);
+    if ($offset < 0) { $offset = $total + $offset; }
+    if ($offset < 0) { $offset = 0; }
+    int $end = $total;
+    if ($length >= 0 && $offset + $length < $end) {
+        $end = $offset + $length;
+    }
+    $out = [];
+    int $i = $offset;
+    while ($i < $end) {
+        $out[] = $vals[$i];
+        $i++;
+    }
+    return $out;
+}
+
+function array_reverse(array $arr): array {
+    $vals = array_values($arr);
+    int $i = count($vals) - 1;
+    $out = [];
+    while ($i >= 0) {
+        $out[] = $vals[$i];
+        $i--;
+    }
+    return $out;
+}
+
+function array_unique(array $arr): array {
+    $out = [];
+    foreach ($arr as $k => $v) {
+        if (!in_array($v, $out, true)) {
+            $out[$k] = $v;
+        }
+    }
+    return $out;
+}
+
+function array_sum(array $arr) {
+    $sum = 0;
+    foreach ($arr as $v) {
+        $sum += $v;
+    }
+    return $sum;
+}
+
+function range(int $start, int $end, int $step = 1): array {
+    $out = [];
+    if ($step <= 0) { return $out; }
+    if ($start <= $end) {
+        int $i = $start;
+        while ($i <= $end) { $out[] = $i; $i += $step; }
+    } else {
+        int $i = $start;
+        while ($i >= $end) { $out[] = $i; $i -= $step; }
+    }
+    return $out;
+}

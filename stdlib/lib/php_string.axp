@@ -1,0 +1,175 @@
+// stdlib/lib/php_string.axp
+// Bộ hàm xử lý chuỗi PHP thuần (Zero-GC, tương thích Escape Analysis của axpc)
+
+function trim(string $str, string $chars = " \t\n\r\0\x0B"): string {
+    int $len = strlen($str);
+    int $start = 0;
+    while ($start < $len && strpos($chars, substr($str, $start, 1)) >= 0) {
+        $start++;
+    }
+    int $end = $len;
+    while ($end > $start && strpos($chars, substr($str, $end - 1, 1)) >= 0) {
+        $end--;
+    }
+    return substr($str, $start, $end - $start);
+}
+
+function ltrim(string $str, string $chars = " \t\n\r\0\x0B"): string {
+    int $len = strlen($str);
+    int $start = 0;
+    while ($start < $len && strpos($chars, substr($str, $start, 1)) >= 0) {
+        $start++;
+    }
+    return substr($str, $start, $len - $start);
+}
+
+function rtrim(string $str, string $chars = " \t\n\r\0\x0B"): string {
+    int $end = strlen($str);
+    while ($end > 0 && strpos($chars, substr($str, $end - 1, 1)) >= 0) {
+        $end--;
+    }
+    return substr($str, 0, $end);
+}
+
+function str_contains(string $haystack, string $needle): bool {
+    if (strlen($needle) == 0) { return true; }
+    return strpos($haystack, $needle) >= 0;
+}
+
+function str_starts_with(string $haystack, string $needle): bool {
+    int $nlen = strlen($needle);
+    if ($nlen == 0) { return true; }
+    if ($nlen > strlen($haystack)) { return false; }
+    return substr($haystack, 0, $nlen) == $needle;
+}
+
+function str_ends_with(string $haystack, string $needle): bool {
+    int $nlen = strlen($needle);
+    int $hlen = strlen($haystack);
+    if ($nlen == 0) { return true; }
+    if ($nlen > $hlen) { return false; }
+    return substr($haystack, $hlen - $nlen, $nlen) == $needle;
+}
+
+function strtolower(string $str): string {
+    int $len = strlen($str);
+    buf $out = buf_alloc($len);
+    int $i = 0;
+    while ($i < $len) {
+        int $b = byte_at($str, $i);
+        if ($b >= 65 && $b <= 90) { $b += 32; }
+        buf_append_byte($out, $b);
+        $i++;
+    }
+    return buf_to_string($out);
+}
+
+function strtoupper(string $str): string {
+    int $len = strlen($str);
+    buf $out = buf_alloc($len);
+    int $i = 0;
+    while ($i < $len) {
+        int $b = byte_at($str, $i);
+        if ($b >= 97 && $b <= 122) { $b -= 32; }
+        buf_append_byte($out, $b);
+        $i++;
+    }
+    return buf_to_string($out);
+}
+
+function str_replace(string $search, string $replace, string $subject): string {
+    int $slen = strlen($search);
+    if ($slen == 0) { return $subject; }
+    int $len = strlen($subject);
+    buf $out = buf_alloc($len * 2 + 64);
+    int $pos = 0;
+    while ($pos < $len) {
+        string $tail = substr($subject, $pos, $len - $pos);
+        int $found = strpos($tail, $search);
+        if ($found < 0) {
+            buf_append_str($out, $tail);
+            break;
+        }
+        if ($found > 0) {
+            buf_append_str($out, substr($tail, 0, $found));
+        }
+        buf_append_str($out, $replace);
+        $pos += $found + $slen;
+    }
+    return buf_to_string($out);
+}
+
+function explode(string $separator, string $str, int $limit = 0): array {
+    $res = [];
+    int $slen = strlen($separator);
+    int $len = strlen($str);
+    if ($slen == 0) { return $res; }
+    int $pos = 0;
+    int $count = 0;
+    while ($pos <= $len) {
+        if ($limit > 0 && $count + 1 >= $limit) {
+            $res[] = substr($str, $pos, $len - $pos);
+            break;
+        }
+        string $tail = substr($str, $pos, $len - $pos);
+        int $found = strpos($tail, $separator);
+        if ($found < 0) {
+            $res[] = $tail;
+            break;
+        }
+        $res[] = substr($tail, 0, $found);
+        $pos += $found + $slen;
+        $count++;
+    }
+    return $res;
+}
+
+function implode(string $separator, array $pieces): string {
+    int $n = count($pieces);
+    if ($n == 0) { return ""; }
+    buf $out = buf_alloc($n * 32 + 64);
+    int $i = 0;
+    while ($i < $n) {
+        if ($i > 0) { buf_append_str($out, $separator); }
+        buf_append_str($out, $pieces[$i]);
+        $i++;
+    }
+    return buf_to_string($out);
+}
+
+function str_pad(string $str, int $length, string $pad = " ", int $pad_type = 1): string {
+    int $cur = strlen($str);
+    int $need = $length - $cur;
+    if ($need <= 0 || strlen($pad) == 0) { return $str; }
+    buf $out = buf_alloc($length + 16);
+    int $left = 0;
+    int $right = 0;
+    if ($pad_type == 0) { $left = $need; }
+    elseif ($pad_type == 2) { $left = $need / 2; $right = $need - $left; }
+    else { $right = $need; }
+
+    int $i = 0;
+    int $plen = strlen($pad);
+    while ($i < $left) {
+        buf_append_byte($out, byte_at($pad, $i % $plen));
+        $i++;
+    }
+    buf_append_str($out, $str);
+    $i = 0;
+    while ($i < $right) {
+        buf_append_byte($out, byte_at($pad, $i % $plen));
+        $i++;
+    }
+    return buf_to_string($out);
+}
+
+function chr(int $codepoint): string {
+    buf $b = buf_alloc(2);
+    buf_append_byte($b, $codepoint & 255);
+    return buf_to_string($b);
+}
+
+function ord(string $char): int {
+    if (strlen($char) == 0) { return 0; }
+    return byte_at($char, 0);
+}

@@ -1,0 +1,81 @@
+// stdlib/lib/php_math.axp
+// Bộ hàm toán học & kiểm tra kiểu PHP thuần
+
+function abs($n) {
+    if ($n < 0) { return -$n; }
+    return $n;
+}
+
+function min($a, $b) {
+    if ($a < $b) { return $a; }
+    return $b;
+}
+
+function max($a, $b) {
+    if ($a > $b) { return $a; }
+    return $b;
+}
+
+function clamp($val, $min_val, $max_val) {
+    if ($val < $min_val) { return $min_val; }
+    if ($val > $max_val) { return $max_val; }
+    return $val;
+}
+
+function intdiv(int $num1, int $num2): int {
+    return $num1 / $num2;
+}
+
+function pow($base, $exp) {
+    if ($exp == 0) { return 1; }
+    int $e = intval($exp);
+    if ($e < 0) {
+        return 1.0 / pow($base, -$e);
+    }
+    $res = 1;
+    int $i = 0;
+    while ($i < $e) {
+        $res *= $base;
+        $i++;
+    }
+    return $res;
+}
+
+function decbin(int $num): string {
+    if ($num == 0) { return "0"; }
+    buf $b = buf_alloc(64);
+    int $n = $num;
+    while ($n > 0) {
+        buf_append_byte($b, 48 + ($n & 1));
+        $n = $n >> 1;
+    }
+    string $rev = buf_to_string($b);
+    int $len = strlen($rev);
+    buf $out = buf_alloc($len);
+    int $i = $len - 1;
+    while ($i >= 0) {
+        buf_append_byte($out, byte_at($rev, $i));
+        $i--;
+    }
+    return buf_to_string($out);
+}
+
+function dechex(int $num): string {
+    if ($num == 0) { return "0"; }
+    string $hex = "0123456789abcdef";
+    buf $b = buf_alloc(20);
+    int $n = $num;
+    while ($n > 0) {
+        buf_append_byte($b, byte_at($hex, $n & 15));
+        $n = $n >> 4;
+    }
+    string $rev = buf_to_string($b);
+    int $len = strlen($rev);
+    buf $out = buf_alloc($len);
+    int $i = $len - 1;
+    while ($i >= 0) {
+        buf_append_byte($out, byte_at($rev, $i));
+        $i--;
+    }
+    return buf_to_string($out);
+}

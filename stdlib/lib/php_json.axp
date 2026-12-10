@@ -1,0 +1,59 @@
+// stdlib/lib/php_json.axp
+// json_encode thuần AXP (không phụ thuộc C library)
+
+function json_encode($value): string {
+    if ($value === null) { return "null"; }
+    if (is_bool($value)) {
+        if ($value) { return "true"; }
+        return "false";
+    }
+    if (is_int($value) || is_float($value)) {
+        return "" . $value;
+    }
+    if (is_string($value)) {
+        string $esc = str_replace("\\", "\\\\", $value);
+        $esc = str_replace("\"", "\\\"", $esc);
+        $esc = str_replace("\n", "\\n", $esc);
+        $esc = str_replace("\r", "\\r", $esc);
+        $esc = str_replace("\t", "\\t", $esc);
+        return "\"" . $esc . "\"";
+    }
+    if (is_array($value)) {
+        int $n = count($value);
+        if ($n == 0) { return "[]"; }
+        // Kiểm tra xem có phải list tuần tự 0..n-1 không
+        bool $is_list = true;
+        int $idx = 0;
+        foreach ($value as $k => $v) {
+            if (!is_int($k) || $k != $idx) {
+                $is_list = false;
+                break;
+            }
+            $idx++;
+        }
+        buf $out = buf_alloc($n * 64 + 32);
+        if ($is_list) {
+            buf_append_str($out, "[");
+            bool $first = true;
+            foreach ($value as $v) {
+                if (!$first) { buf_append_str($out, ","); }
+                buf_append_str($out, json_encode($v));
+                $first = false;
+            }
+            buf_append_str($out, "]");
+        } else {
+            buf_append_str($out, "{");
+            bool $first = true;
+            foreach ($value as $k => $v) {
+                if (!$first) { buf_append_str($out, ","); }
+                buf_append_str($out, json_encode("" . $k));
+                buf_append_str($out, ":");
+                buf_append_str($out, json_encode($v));
+                $first = false;
+            }
+            buf_append_str($out, "}");
+        }
+        return buf_to_string($out);
+    }
+    return "null";
+}

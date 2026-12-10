@@ -6,3 +6,8 @@ core.axp
 math.axp
 string.axp
 system.axp
+php_string.axp
+php_array.axp
+php_math.axp
+php_fs.axp
+php_json.axp
