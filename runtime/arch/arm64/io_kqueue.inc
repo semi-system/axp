@@ -18,6 +18,14 @@
 .equ OP_RING_READ,  22
 .equ OP_RING_WRITE, 23
 .equ EV_ADD_ONESHOT, 0x11
+.equ KQ_NEXT,       48        // last timer identifier
+// canonical opcodes are the io_uring ones
+.equ OP_RING_TIMEOUT, 11
+.equ OP_RING_ACCEPT,  13
+.equ OP_RING_CONNECT, 16
+.equ SQE_IDENT,       40      // timer identifier, in our copy of the SQE
+.equ NOTE_NSECONDS,   4
+.equ MAC_SO_ERROR,    0x1007
 
 .macro KQ_ENTER
     stp     x29, x30, [sp, #-112]!
@@ -82,6 +90,13 @@ FUNC axp_uring_init
 kq_execute:
     stp     x29, x30, [sp, #-16]!
     mov     w9, w0
+    ldrb    w10, [x20]
+    cmp     w10, #OP_RING_ACCEPT
+    b.eq    .Lkq_accept
+    cmp     w10, #OP_RING_CONNECT
+    b.eq    .Lkq_connected
+    cmp     w10, #OP_RING_TIMEOUT
+    b.eq    .Lkq_expired
     ldr     w0, [x20, #SQE_FD]
     ldr     x1, [x20, #SQE_ADDR]
     ldr     w2, [x20, #SQE_LEN]
@@ -99,10 +114,39 @@ kq_execute:
     bl      _pwrite
     b       .Lkq_result
 1:  bl      _write
+    b       .Lkq_result
+.Lkq_accept:
+    mov     x0, #AXP_SYS_ACCEPT
+    ldrsw   x1, [x20, #SQE_FD]
+    ldr     x2, [x20, #SQE_ADDR]
+    ldr     x3, [x20, #SQE_OFF]             // addrlen*
+    ldr     w4, [x20, #28]                  // accept flags
+    bl      axp_sys                         // already returns -errno
+    b       .Lkq_store
+.Lkq_connected:
+    sub     sp, sp, #16
+    str     wzr, [sp]                       // error
+    mov     w9, #4
+    str     w9, [sp, #4]                    // length
+    ldr     w0, [x20, #SQE_FD]
+    mov     w1, #0xFFFF                     // SOL_SOCKET
+    mov     w2, #MAC_SO_ERROR
+    mov     x3, sp
+    add     x4, sp, #4
+    bl      _getsockopt
+    ldr     w0, [sp]
+    add     sp, sp, #16
+    cbz     w0, .Lkq_store
+    bl      mac_errno_of
+    b       .Lkq_store
+.Lkq_expired:
+    mov     x0, #-62                        // -ETIME
+    b       .Lkq_store
 .Lkq_result:
     cmn     x0, #1
     b.ne    1f
     bl      mac_errno
+.Lkq_store:
 1:  ldr     x9, [x19, #KQ_NDONE]
     ldr     x10, [x19, #KQ_DONE]
     add     x10, x10, x9, lsl #4
@@ -129,7 +173,80 @@ FUNC axp_uring_submit
     cmp     w9, #OP_RING_READ
     b.eq    1f
     cmp     w9, #OP_RING_WRITE
-    b.ne    .Lkq_bad
+    b.eq    1f
+    cmp     w9, #OP_RING_ACCEPT
+    b.eq    .Lkq_queue
+    cmp     w9, #OP_RING_CONNECT
+    b.eq    .Lkq_connect
+    cmp     w9, #OP_RING_TIMEOUT
+    b.eq    .Lkq_timer
+    b       .Lkq_bad
+.Lkq_connect:                               // start it without blocking
+    sub     sp, sp, #16
+    ldr     w0, [x20, #SQE_FD]
+    mov     w1, #3                          // F_GETFL
+    bl      _fcntl
+    sxtw    x21, w0
+    tbnz    x21, #63, .Lkq_bad_fd
+    orr     x9, x21, #MAC_O_NONBLOCK
+    str     x9, [sp]                        // variadic argument
+    ldr     w0, [x20, #SQE_FD]
+    mov     w1, #MAC_F_SETFL
+    bl      _fcntl
+    mov     x0, #AXP_SYS_CONNECT
+    ldrsw   x1, [x20, #SQE_FD]
+    ldr     x2, [x20, #SQE_ADDR]
+    ldr     x3, [x20, #SQE_OFF]             // addrlen
+    bl      axp_sys
+    mov     x22, x0
+    str     x21, [sp]                       // restore the blocking mode
+    ldr     w0, [x20, #SQE_FD]
+    mov     w1, #MAC_F_SETFL
+    bl      _fcntl
+    add     sp, sp, #16
+    cmn     x22, #115                       // -EINPROGRESS
+    b.eq    .Lkq_queue
+    ldr     x9, [x19, #KQ_NDONE]            // finished at once
+    ldr     x10, [x19, #KQ_DONE]
+    add     x10, x10, x9, lsl #4
+    ldr     x11, [x20, #SQE_USER_DATA]
+    mov     w12, w22
+    stp     x11, x12, [x10]
+    add     x9, x9, #1
+    str     x9, [x19, #KQ_NDONE]
+    b       .Lkq_accepted
+.Lkq_bad_fd:
+    add     sp, sp, #16
+    mov     x0, #-9
+    b       .Lkq_submit_done
+.Lkq_timer:
+    ldr     x9, [x20, #SQE_ADDR]            // struct { i64 sec, i64 nsec }
+    ldp     x10, x11, [x9]
+    movz    x12, #0xCA00
+    movk    x12, #0x3B9A, lsl #16
+    madd    x10, x10, x12, x11
+    ldr     x9, [x19, #KQ_NEXT]
+    add     x9, x9, #1
+    str     x9, [x19, #KQ_NEXT]
+    str     x9, [sp, #64]                   // struct kevent
+    mov     w11, #-7                        // EVFILT_TIMER
+    strh    w11, [sp, #72]
+    mov     w11, #EV_ADD_ONESHOT
+    strh    w11, [sp, #74]
+    mov     w11, #NOTE_NSECONDS
+    str     w11, [sp, #76]
+    stp     x10, xzr, [sp, #80]
+    ldr     x0, [x19, #KQ_FD]
+    add     x1, sp, #64
+    mov     w2, #1
+    mov     x3, #0
+    mov     w4, #0
+    mov     x5, #0
+    bl      _kevent
+    tbnz    w0, #31, .Lkq_bad
+    ldr     x9, [x19, #KQ_NEXT]
+    str     x9, [x20, #SQE_IDENT]           // copied with the SQE below
+    b       .Lkq_queue
 1:  ldr     w0, [x20, #SQE_FD]
     mov     x1, #0
     mov     w2, #1                          // SEEK_CUR
@@ -163,6 +280,7 @@ FUNC axp_uring_submit
 .macro KQ_FILTER
     ldrb    w9, [x20]
     cmp     w9, #OP_RING_READ
+    ccmp    w9, #OP_RING_ACCEPT, #4, ne     // Z=1 for read and accept
     mov     w9, #-1
     mov     w10, #-2
     csel    w9, w9, w10, eq
@@ -184,6 +302,9 @@ FUNC axp_uring_wait
 .Lkq_arm:
     ldr     x20, [x19, #KQ_PENDING]
     add     x20, x20, x23, lsl #6
+    ldrb    w9, [x20]
+    cmp     w9, #OP_RING_TIMEOUT            // armed once, at submit
+    b.eq    .Lkq_armed
     ldr     w11, [x20, #SQE_FD]             // ident
     KQ_FILTER
     str     x11, [sp, #64]
@@ -200,6 +321,7 @@ FUNC axp_uring_wait
     mov     x5, #0
     bl      _kevent
     tbnz    w0, #31, .Lkq_io_error
+.Lkq_armed:
     add     x23, x23, #1
     ldr     x9, [x19, #KQ_NPENDING]
     cmp     x23, x9
@@ -237,8 +359,20 @@ FUNC axp_uring_wait
     b.hs    .Lkq_check
     ldr     x20, [x19, #KQ_PENDING]
     add     x20, x20, x23, lsl #6
+    ldr     x12, [sp, #64]                  // ident
+    ldrsh   w10, [sp, #72]                  // filter
+    ldrb    w9, [x20]
+    cmn     w10, #7                         // EVFILT_TIMER
+    b.ne    2f
+    cmp     w9, #OP_RING_TIMEOUT
+    b.ne    1f
+    ldr     x11, [x20, #SQE_IDENT]
+    cmp     x11, x12
+    b.eq    .Lkq_matched
+    b       1f
+2:  cmp     w9, #OP_RING_TIMEOUT
+    b.eq    1f
     ldr     w11, [x20, #SQE_FD]
-    ldr     x12, [sp, #64]
     cmp     x11, x12
     b.ne    1f
     KQ_FILTER

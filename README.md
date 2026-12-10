@@ -26,7 +26,19 @@ Layer 2 (compiler, standard library) and Layer 3 have not been started.
 
 **macOS ARM64 is currently not tested in CI.** GitHub-hosted `macos-15` runners are capacity constrained and jobs stayed queued; QEMU cannot replace them (user mode runs Linux binaries only). The port last passed CI at commit `8882e75`; later changes to it only touched comments. Run the macOS ARM64 commands below on a real Mac to verify.
 
-32-bit x86 is not supported (the design is 64-bit). The `CLONE3`, `WAITID` and `URING_*` logical syscalls exist only on Linux; elsewhere they return `-ENOSYS`.
+32-bit x86 is not supported (the design is 64-bit). The `CLONE3`, `WAITID` and `URING_*` logical syscalls exist only on Linux (use `SPAWN`, `WAIT` and `axp_uring_*` for portable code); elsewhere they return `-ENOSYS`.
+
+## Portable system interface
+
+Bytecode sees one ABI on every OS: syscall IDs, flag values, `errno` numbers, `sockaddr` layout and the `FSTAT` result follow `spec/sys_ids.inc` (Linux values).
+
+- **Files:** `OPENAT`, `READ`, `WRITE`, `CLOSE`, `LSEEK`, `FSTAT`, `UNLINK`, `MKDIR`
+- **Network:** `SOCKET`, `BIND`, `LISTEN`, `ACCEPT`, `CONNECT`, `SETSOCKOPT`, `SHUTDOWN`
+- **Processes:** `SPAWN`, `WAIT`, `KILL`, `EXIT`
+- **Other:** `MMAP`, `MUNMAP`, `MPROTECT`, `CLOCK_MONOTONIC`, `GETRANDOM`
+- **Async ring operations** (`axp_uring_*`, io_uring opcode numbers): `READ`, `WRITE`, `ACCEPT`, `CONNECT`, `TIMEOUT`
+
+Platform differences: `SPAWN` with `envp` 0 gives an empty environment on Linux and macOS, and inherits the parent environment on Windows (which rejects a custom one). `IPv6` socket addresses are translated but not tested.
 
 ## Build and test
 

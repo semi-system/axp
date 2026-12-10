@@ -174,7 +174,7 @@ axp_sys:
     mov     rdi, rsi
     mov     rsi, rdx
     call    kill
-    movsxd  rax, eax
+    MAC_INT_RESULT
 
 
 ; Every handler starts with rsp 16-byte aligned and rbp as the frame.

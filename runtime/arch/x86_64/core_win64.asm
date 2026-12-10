@@ -46,10 +46,13 @@ section '.idata' import data readable writeable
         CreateIoCompletionPort, GetQueuedCompletionStatus, CancelIoEx, \
         QueryPerformanceCounter, QueryPerformanceFrequency, SetFilePointerEx, \
         GetFileInformationByHandle, DeleteFileW, RemoveDirectoryW, \
-        CreateDirectoryW, CreateProcessW, WaitForSingleObject, GetExitCodeProcess
+        CreateDirectoryW, CreateProcessW, WaitForSingleObject, GetExitCodeProcess, \
+        CreateEventW, RegisterWaitForSingleObject, UnregisterWaitEx, \
+        PostQueuedCompletionStatus
 
     PE_IMPORT_TABLE ws2_table, WSAStartup, socket, closesocket, ioctlsocket, \
-        bind, listen, accept, connect, setsockopt, shutdown, send, recv, WSAGetLastError
+        bind, listen, accept, connect, setsockopt, shutdown, send, recv, WSAGetLastError, \
+        WSAEventSelect, WSAEnumNetworkEvents
 
     PE_IMPORT_TABLE bcrypt_table, BCryptGenRandom
 

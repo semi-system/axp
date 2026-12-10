@@ -43,6 +43,7 @@ extrn clock_gettime_nsec_np
 extrn getentropy
 extrn posix_spawn
 extrn waitpid
+extrn getsockopt
 extrn fstat64
 extrn unlink
 extrn rmdir

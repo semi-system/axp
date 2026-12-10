@@ -572,8 +572,8 @@ def test_arena_api():
     arena_destroy(a)
 
 
-def sqe(opcode, fd, addr, length, user_data):
-    s = struct.pack("<BBHiQQIIQ", opcode, 0, 0, fd, 0, addr, length, 0, user_data)
+def sqe(opcode, fd, addr, length, user_data, off=0, flags=0):
+    s = struct.pack("<BBHiQQIIQ", opcode, 0, 0, fd, off, addr, length, flags, user_data)
     return C.create_string_buffer(s.ljust(64, b"\0"), 64)
 
 
@@ -643,6 +643,76 @@ def test_uring():
     uring_close(ring)
     out.close()
     inp.close()
+
+
+def test_ring_network():
+    OP_TIMEOUT, OP_ACCEPT, OP_CONNECT, OP_READ, OP_WRITE = 11, 13, 16, 22, 23
+    ring, cqe = C.create_string_buffer(144), C.create_string_buffer(16)
+    check("ring setup for sockets", uring_init(ring, 16, 0), 0)
+
+    def reap(count):
+        results = {}
+        for _ in range(count):
+            if uring_wait(ring, cqe, 100):
+                break
+            user_data, res = struct.unpack("<QiI", cqe.raw)[:2]
+            results[user_data] = res
+        return results
+
+    def timespec(milliseconds):
+        return (C.c_int64 * 2)(milliseconds // 1000, milliseconds % 1000 * 1_000_000)
+
+    port = free_port()
+    address = sockaddr(port)
+    server, client = sys_call(S_SOCKET, 2, 1, 0), sys_call(S_SOCKET, 2, 1, 0)
+    sys_call(S_BIND, server, address, 16)
+    sys_call(S_LISTEN, server, 8)
+
+    peer, length = C.create_string_buffer(16), C.c_uint32(16)
+    uring_submit(ring, sqe(OP_ACCEPT, server, C.addressof(peer), 0, 1, off=C.addressof(length)))
+    check("ring connect submit",
+          uring_submit(ring, sqe(OP_CONNECT, client, C.addressof(address), 0, 2, off=16)), 1)
+    done = reap(2)
+    conn = done.get(1, -1)
+    check("ring accept and connect", (conn > 2, done.get(2)), (True, 0))
+    check("ring accept reports the peer", (struct.unpack_from("<H", peer.raw)[0], peer.raw[4:8]),
+          (2, bytes([127, 0, 0, 1])))
+
+    message, got = text("over the ring"), C.create_string_buffer(32)
+    uring_submit(ring, sqe(OP_READ, conn, C.addressof(got), 32, 3))
+    uring_submit(ring, sqe(OP_WRITE, client, C.addressof(message), 13, 4))
+    done = reap(2)
+    check("ring read/write on accepted socket", (done.get(3), done.get(4), got.value),
+          (13, 13, b"over the ring"))
+
+    delay = timespec(150)
+    start = time.monotonic()
+    uring_submit(ring, sqe(OP_TIMEOUT, -1, C.addressof(delay), 1, 5))
+    done = reap(1)
+    check("ring timeout expires with -ETIME", done.get(5), -62)
+    check("ring timeout waits", time.monotonic() - start >= 0.12, True)
+
+    # a timeout must fire while a read is still pending
+    delay = timespec(50)
+    uring_submit(ring, sqe(OP_READ, conn, C.addressof(got), 32, 6))
+    uring_submit(ring, sqe(OP_TIMEOUT, -1, C.addressof(delay), 1, 7))
+    check("ring timeout beats an idle read", reap(1), {7: -62})
+    sys_call(S_WRITE, client, text("late"), 4)
+    check("ring pending read completes later", reap(1), {6: 4})
+
+    refused = sys_call(S_SOCKET, 2, 1, 0)
+    nobody = sockaddr(free_port())
+    uring_submit(ring, sqe(OP_CONNECT, refused, C.addressof(nobody), 0, 8, off=16))
+    check("ring connect refused", reap(1), {8: -111})
+
+    # closing with an accept and a timeout still pending must not hang or crash
+    delay = timespec(30_000)
+    uring_submit(ring, sqe(OP_ACCEPT, server, 0, 0, 9))
+    uring_submit(ring, sqe(OP_TIMEOUT, -1, C.addressof(delay), 1, 10))
+    uring_close(ring)
+    check("ring close with pending operations", True, True)
+    for fd in (refused, conn, client, server):
+        sys_call(S_CLOSE, fd)
 
 
 def test_fiber_speed():

@@ -10,6 +10,16 @@ KQ_NPENDING     = 16
 KQ_NDONE        = 24
 KQ_PENDING      = 32        ; cap SQE copies (64 bytes each), in submit order
 KQ_DONE         = 40        ; cap CQE
+KQ_NEXT         = 48        ; last timer identifier
+
+; Canonical opcodes are the io_uring ones
+OP_RING_TIMEOUT = 11
+OP_RING_ACCEPT  = 13
+OP_RING_CONNECT = 16
+SQE_IDENT       = 40        ; timer identifier, in our copy of the SQE
+EVFILT_TIMER    = -7
+NOTE_NSECONDS   = 4
+MAC_SO_ERROR    = 0x1007
 
 SQE_FD          = 4
 SQE_OFF         = 8
@@ -94,6 +104,12 @@ axp_uring_init:
 ; Call with a 16-byte aligned stack.
 kq_execute:
     sub     rsp, 8
+    cmp     byte [r12], OP_RING_ACCEPT
+    je      .accept
+    cmp     byte [r12], OP_RING_CONNECT
+    je      .connected
+    cmp     byte [r12], OP_RING_TIMEOUT
+    je      .expired
     mov     edi, dword [r12 + SQE_FD]
     mov     eax, esi
     mov     rsi, [r12 + SQE_ADDR]
@@ -115,6 +131,37 @@ kq_execute:
     jmp     .result
 .write_stream:
     call    write
+    jmp     .result
+.accept:
+    mov     edi, AXP_SYS_ACCEPT
+    movsxd  rsi, dword [r12 + SQE_FD]
+    mov     rdx, [r12 + SQE_ADDR]
+    mov     rcx, [r12 + SQE_OFF]            ; addrlen*
+    mov     r8d, dword [r12 + 28]           ; accept flags
+    push    0
+    push    0
+    call    axp_sys                         ; already returns -errno
+    add     rsp, 16
+    jmp     .store
+.connected:
+    sub     rsp, 16
+    mov     dword [rsp], 0                  ; error
+    mov     dword [rsp + 4], 4              ; length
+    mov     edi, dword [r12 + SQE_FD]
+    mov     esi, 0xFFFF                     ; SOL_SOCKET
+    mov     edx, MAC_SO_ERROR
+    mov     rcx, rsp
+    lea     r8, [rsp + 4]
+    call    getsockopt
+    mov     eax, dword [rsp]
+    add     rsp, 16
+    test    eax, eax
+    jz      .store
+    call    mac_errno_of
+    jmp     .store
+.expired:
+    mov     rax, -62                        ; -ETIME
+    jmp     .store
 .result:
     cmp     rax, -1
     jne     .store
@@ -144,7 +191,89 @@ axp_uring_submit:
     cmp     eax, OP_RING_READ
     je      .valid
     cmp     eax, OP_RING_WRITE
-    jne     .invalid
+    je      .valid
+    cmp     eax, OP_RING_ACCEPT
+    je      .pending
+    cmp     eax, OP_RING_CONNECT
+    je      .connect
+    cmp     eax, OP_RING_TIMEOUT
+    je      .timer
+    jmp     .invalid
+.connect:                                   ; start it without blocking
+    mov     edi, dword [r12 + SQE_FD]
+    mov     esi, 3                          ; F_GETFL
+    xor     eax, eax
+    call    fcntl
+    movsxd  r13, eax
+    test    r13, r13
+    js      .bad_fd
+    mov     edi, dword [r12 + SQE_FD]
+    mov     esi, MAC_F_SETFL
+    mov     edx, r13d
+    or      edx, MAC_O_NONBLOCK
+    xor     eax, eax
+    call    fcntl
+    mov     edi, AXP_SYS_CONNECT
+    movsxd  rsi, dword [r12 + SQE_FD]
+    mov     rdx, [r12 + SQE_ADDR]
+    mov     rcx, [r12 + SQE_OFF]            ; addrlen
+    push    0
+    push    0
+    call    axp_sys
+    add     rsp, 16
+    mov     r14, rax
+    mov     edi, dword [r12 + SQE_FD]
+    mov     esi, MAC_F_SETFL
+    mov     edx, r13d                       ; restore the blocking mode
+    xor     eax, eax
+    call    fcntl
+    cmp     r14, -115                       ; -EINPROGRESS
+    je      .pending
+    mov     rcx, [rbx + KQ_NDONE]           ; finished at once
+    shl     rcx, 4
+    add     rcx, [rbx + KQ_DONE]
+    mov     rdx, [r12 + SQE_USER_DATA]
+    mov     [rcx], rdx
+    mov     eax, r14d
+    mov     [rcx + 8], rax
+    inc     qword [rbx + KQ_NDONE]
+    jmp     .accepted
+.bad_fd:
+    mov     rax, -9
+    jmp     .done
+.timer:
+    mov     rax, [r12 + SQE_ADDR]           ; struct { i64 sec, i64 nsec }
+    imul    r13, [rax], 1000000000
+    add     r13, [rax + 8]
+    inc     qword [rbx + KQ_NEXT]
+    mov     rax, [rbx + KQ_NEXT]
+    sub     rsp, 32                         ; struct kevent
+    mov     [rsp], rax                      ; ident
+    mov     word [rsp + 8], EVFILT_TIMER
+    mov     word [rsp + 10], EV_ADD_ONESHOT
+    mov     dword [rsp + 12], NOTE_NSECONDS
+    mov     [rsp + 16], r13
+    mov     qword [rsp + 24], 0
+    mov     rdi, [rbx + KQ_FD]
+    mov     rsi, rsp
+    mov     edx, 1
+    xor     ecx, ecx
+    xor     r8d, r8d
+    xor     r9d, r9d
+    call    kevent
+    add     rsp, 32
+    test    eax, eax
+    js      .invalid
+    mov     rdi, [rbx + KQ_NPENDING]
+    shl     rdi, 6
+    add     rdi, [rbx + KQ_PENDING]
+    mov     rsi, r12
+    mov     ecx, 8
+    rep     movsq
+    mov     rax, [rbx + KQ_NEXT]
+    mov     [rdi - 64 + SQE_IDENT], rax
+    inc     qword [rbx + KQ_NPENDING]
+    jmp     .accepted
 .valid:
     mov     edi, dword [r12 + SQE_FD]
     xor     esi, esi
@@ -179,6 +308,8 @@ kq_filter:
     mov     eax, EVFILT_READ
     cmp     byte [r12], OP_RING_READ
     je      .done
+    cmp     byte [r12], OP_RING_ACCEPT
+    je      .done
     mov     eax, EVFILT_WRITE
 .done:
     ret
@@ -203,6 +334,8 @@ axp_uring_wait:
     mov     r12, r14
     shl     r12, 6
     add     r12, [rbx + KQ_PENDING]
+    cmp     byte [r12], OP_RING_TIMEOUT
+    je      .armed
     mov     eax, dword [r12 + SQE_FD]
     mov     [rsp + KQ_EVENT], rax           ; ident
     call    kq_filter
@@ -220,6 +353,7 @@ axp_uring_wait:
     call    kevent
     test    eax, eax
     js      .io_error
+.armed:
     inc     r14
     cmp     r14, [rbx + KQ_NPENDING]
     jb      .arm
@@ -258,6 +392,17 @@ axp_uring_wait:
     mov     r12, r14
     shl     r12, 6
     add     r12, [rbx + KQ_PENDING]
+    cmp     word [rsp + KQ_EVENT + 8], EVFILT_TIMER
+    jne     .by_fd
+    cmp     byte [r12], OP_RING_TIMEOUT
+    jne     .next
+    mov     rax, [r12 + SQE_IDENT]
+    cmp     rax, [rsp + KQ_EVENT]
+    je      .matched
+    jmp     .next
+.by_fd:
+    cmp     byte [r12], OP_RING_TIMEOUT
+    je      .next
     mov     eax, dword [r12 + SQE_FD]
     cmp     rax, [rsp + KQ_EVENT]
     jne     .next

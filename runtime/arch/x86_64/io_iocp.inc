@@ -14,11 +14,31 @@ IO_OPS          = 40        ; cap operation slots
 IO_DONE         = 48        ; cap CQE
 IO_ASSOC        = 56        ; cap HANDLEs attached to the port
 
-; An operation pending in the kernel (OVERLAPPED comes first)
+; An operation pending in the kernel (OVERLAPPED comes first). Reads and writes
+; are overlapped I/O; accept, connect and timeout are thread pool waits whose
+; callback posts the operation to the port.
 OPS_HANDLE      = 32
 OPS_DATA        = 40
-OPS_BUSY        = 48
-OPS_SHIFT       = 6         ; 64 byte
+OPS_BUSY        = 48        ; 0 = free, otherwise KIND_*
+OPS_WAIT        = 56        ; registered wait
+OPS_EVENT       = 64
+OPS_ADDR        = 72
+OPS_ADDRLEN     = 80        ; accept: socklen_t*, connect: length
+OPS_FLAGS       = 88
+OPS_PORT        = 96
+OPS_SHIFT       = 7         ; 128 bytes
+
+KIND_IO         = 1
+KIND_ACCEPT     = 2
+KIND_CONNECT    = 3
+KIND_TIMEOUT    = 4
+
+; Canonical opcodes are the io_uring ones
+OP_RING_TIMEOUT = 11
+OP_RING_ACCEPT  = 13
+OP_RING_CONNECT = 16
+FD_ACCEPT       = 8
+FD_CONNECT      = 0x10
 
 SQE_FD          = 4
 SQE_OFF         = 8
@@ -42,8 +62,8 @@ axp_uring_init:
     jae     .invalid
     mov     [rbx + IO_CAP], r12
 
-    xor     ecx, ecx                        ; ops (64) + done (16) + assoc (8)
-    imul    rdx, r12, 64 + 16 + 8
+    xor     ecx, ecx                        ; ops + done (16) + assoc (8)
+    imul    rdx, r12, (1 shl OPS_SHIFT) + 16 + 8
     mov     r8d, MEM_COMMIT_RESERVE
     mov     r9d, 4                          ; PAGE_READWRITE
     call    [VirtualAlloc]
@@ -117,6 +137,12 @@ axp_uring_submit:
     cmp     rax, [rbx + IO_CAP]
     jae     .busy
     movzx   eax, byte [r12]
+    cmp     eax, OP_RING_ACCEPT
+    je      .event_op
+    cmp     eax, OP_RING_CONNECT
+    je      .event_op
+    cmp     eax, OP_RING_TIMEOUT
+    je      .event_op
     cmp     eax, OP_RING_READ
     je      .valid
     cmp     eax, OP_RING_WRITE
@@ -193,6 +219,9 @@ axp_uring_submit:
     dec     qword [rbx + IO_INFLIGHT]
     jmp     .accepted
 
+.event_op:
+    call    io_submit_event
+    jmp     .done
 .sync:
     mov     qword [rsp + IO_TRANSFERRED], 0
     mov     rcx, r13
@@ -247,6 +276,16 @@ io_reap:
     mov     r12, [rsp + IO_OVERLAPPED]
     test    r12, r12
     jz      .nothing
+    cmp     qword [r12 + OPS_BUSY], KIND_IO
+    je      .io
+    cmp     qword [r12 + OPS_BUSY], 0       ; cancelled while closing
+    je      .stale
+    call    io_finish                       ; esi = result
+    jmp     .push
+.stale:
+    mov     eax, 1
+    jmp     .done
+.io:
     mov     esi, dword [rsp + IO_BYTES]
     test    eax, eax
     jnz     .push
@@ -319,6 +358,11 @@ axp_uring_close:
 .cancel:
     cmp     qword [r12 + OPS_BUSY], 0
     je      .next
+    cmp     qword [r12 + OPS_BUSY], KIND_IO
+    je      .cancel_io
+    call    io_finish_cancel
+    jmp     .next
+.cancel_io:
     mov     rcx, [r12 + OPS_HANDLE]
     mov     rdx, r12
     call    [CancelIoEx]
@@ -343,4 +387,197 @@ axp_uring_close:
     call    [VirtualFree]
     mov     qword [rbx + IO_PORT], 0
 .done:
+    WIN_LEAVE
+
+; Thread pool callback (Microsoft convention): rcx = operation.
+io_wait_callback:
+    sub     rsp, 40
+    mov     r9, rcx
+    mov     rcx, [r9 + OPS_PORT]
+    xor     edx, edx
+    xor     r8d, r8d
+    call    [PostQueuedCompletionStatus]
+    add     rsp, 40
+    ret
+
+; Accept, connect or timeout. rbx = ring, r12 = sqe; returns rax like submit.
+EV_LOCALS       = 48        ; 32 bytes of outgoing arguments above the shadow
+io_submit_event:
+    mov     rax, r12
+    WIN_ENTER EV_LOCALS
+    mov     r12, rax
+    mov     r14, [rbx + IO_OPS]             ; a free slot (one is guaranteed)
+.slot:
+    cmp     qword [r14 + OPS_BUSY], 0
+    je      .fill
+    add     r14, 1 shl OPS_SHIFT
+    jmp     .slot
+.fill:
+    movsxd  rax, dword [r12 + SQE_FD]
+    mov     [r14 + OPS_HANDLE], rax
+    mov     rax, [r12 + SQE_USER_DATA]
+    mov     [r14 + OPS_DATA], rax
+    mov     rax, [r12 + SQE_ADDR]
+    mov     [r14 + OPS_ADDR], rax
+    mov     rax, [r12 + SQE_OFF]
+    mov     [r14 + OPS_ADDRLEN], rax
+    mov     eax, dword [r12 + 28]
+    mov     [r14 + OPS_FLAGS], rax
+    mov     rax, [rbx + IO_PORT]
+    mov     [r14 + OPS_PORT], rax
+
+    xor     ecx, ecx                        ; manual reset, not signalled
+    mov     edx, 1
+    xor     r8d, r8d
+    xor     r9d, r9d
+    call    [CreateEventW]
+    test    rax, rax
+    jz      .no_memory
+    mov     [r14 + OPS_EVENT], rax
+
+    mov     r13d, -1                        ; INFINITE
+    cmp     byte [r12], OP_RING_TIMEOUT
+    je      .timer
+    mov     r8d, FD_ACCEPT
+    mov     eax, KIND_ACCEPT
+    mov     ecx, FD_CONNECT
+    mov     edx, KIND_CONNECT
+    cmp     byte [r12], OP_RING_CONNECT
+    cmove   r8d, ecx
+    cmove   eax, edx
+    mov     [r14 + OPS_BUSY], rax
+    mov     rcx, [r14 + OPS_HANDLE]
+    mov     rdx, [r14 + OPS_EVENT]
+    call    [WSAEventSelect]
+    test    eax, eax
+    jnz     .bad_socket
+    cmp     byte [r12], OP_RING_CONNECT
+    jne     .register
+    mov     edi, AXP_SYS_CONNECT
+    mov     rsi, [r14 + OPS_HANDLE]
+    mov     rdx, [r14 + OPS_ADDR]
+    mov     rcx, [r14 + OPS_ADDRLEN]
+    sub     rsp, 16
+    call    axp_sys
+    add     rsp, 16
+    cmp     rax, -115                       ; -EINPROGRESS
+    je      .register
+    mov     r13, rax                        ; finished at once
+    call    io_restore_socket
+    jmp     .complete_now
+.timer:
+    mov     qword [r14 + OPS_BUSY], KIND_TIMEOUT
+    mov     rax, [r14 + OPS_ADDR]           ; struct { i64 sec, i64 nsec }
+    imul    rcx, [rax], 1000
+    mov     rax, [rax + 8]
+    add     rax, 999999
+    xor     edx, edx
+    mov     r8d, 1000000
+    div     r8
+    add     rax, rcx
+    mov     r13d, eax                       ; milliseconds, rounded up
+.register:
+    lea     rcx, [r14 + OPS_WAIT]
+    mov     rdx, [r14 + OPS_EVENT]
+    lea     r8, [io_wait_callback]
+    mov     r9, r14
+    mov     [rsp + 32], r13
+    mov     qword [rsp + 40], 8             ; WT_EXECUTEONLYONCE
+    call    [RegisterWaitForSingleObject]
+    test    eax, eax
+    jz      .bad_socket
+    inc     qword [rbx + IO_INFLIGHT]
+    jmp     .accepted
+.bad_socket:
+    mov     r13, -9
+.complete_now:                              ; r13 = result, no wait registered
+    mov     rcx, [r14 + OPS_EVENT]
+    call    [CloseHandle]
+    mov     qword [r14 + OPS_BUSY], 0
+    mov     rdi, [r14 + OPS_DATA]
+    mov     esi, r13d
+    call    io_push
+.accepted:
+    mov     eax, 1
+    jmp     .done
+.no_memory:
+    mov     rax, -12
+.done:
+    WIN_LEAVE
+
+; Detach the event from the socket in r14 and make it blocking again.
+io_restore_socket:
+    sub     rsp, 56
+    mov     rcx, [r14 + OPS_HANDLE]
+    xor     edx, edx
+    xor     r8d, r8d
+    call    [WSAEventSelect]
+    mov     qword [rsp + 32], 0
+    mov     rcx, [r14 + OPS_HANDLE]
+    mov     edx, FIONBIO
+    lea     r8, [rsp + 32]
+    call    [ioctlsocket]
+    add     rsp, 56
+    ret
+
+; r12 = completed event operation -> esi = result. rbx = ring.
+EV_EVENTS       = WIN_LOCALS               ; WSANETWORKEVENTS (44 bytes)
+io_finish:
+    WIN_ENTER 48
+    mov     r14, r12
+    mov     rcx, [r14 + OPS_WAIT]
+    mov     rdx, -1                         ; wait for the callback to return
+    call    [UnregisterWaitEx]
+    cmp     qword [r14 + OPS_BUSY], KIND_TIMEOUT
+    je      .expired
+    cmp     qword [r14 + OPS_BUSY], KIND_CONNECT
+    je      .connected
+    call    io_restore_socket               ; before accept: it would inherit
+    mov     edi, AXP_SYS_ACCEPT
+    mov     rsi, [r14 + OPS_HANDLE]
+    mov     rdx, [r14 + OPS_ADDR]
+    mov     rcx, [r14 + OPS_ADDRLEN]
+    mov     r8, [r14 + OPS_FLAGS]
+    sub     rsp, 16
+    call    axp_sys
+    add     rsp, 16
+    mov     r13, rax
+    jmp     .close
+.connected:
+    mov     rcx, [r14 + OPS_HANDLE]
+    mov     rdx, [r14 + OPS_EVENT]
+    lea     r8, [rsp + EV_EVENTS]
+    call    [WSAEnumNetworkEvents]
+    call    io_restore_socket
+    xor     r13d, r13d
+    mov     eax, dword [rsp + EV_EVENTS + 20]   ; iErrorCode[FD_CONNECT_BIT]
+    test    eax, eax
+    jz      .close
+    call    win_errno
+    mov     r13, rax
+    jmp     .close
+.expired:
+    mov     r13, -62                        ; -ETIME
+.close:
+    mov     rcx, [r14 + OPS_EVENT]
+    call    [CloseHandle]
+    mov     rsi, r13
+    mov     esi, esi
+    WIN_LEAVE
+
+; r12 = pending event operation of a ring being closed. rbx = ring.
+io_finish_cancel:
+    WIN_ENTER 0
+    mov     r14, r12
+    mov     rcx, [r14 + OPS_WAIT]
+    mov     rdx, -1
+    call    [UnregisterWaitEx]
+    cmp     qword [r14 + OPS_BUSY], KIND_TIMEOUT
+    je      .close
+    call    io_restore_socket
+.close:
+    mov     rcx, [r14 + OPS_EVENT]
+    call    [CloseHandle]
+    mov     qword [r14 + OPS_BUSY], 0
+    dec     qword [rbx + IO_INFLIGHT]
     WIN_LEAVE

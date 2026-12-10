@@ -8,13 +8,29 @@
 .equ IO_INFLIGHT, 16
 .equ IO_NDONE,    24
 .equ IO_NASSOC,   32
-.equ IO_OPS,      40        // cap operation slots (64 bytes each)
+.equ IO_OPS,      40        // cap operation slots (128 bytes each)
 .equ IO_DONE,     48        // cap CQE
 .equ IO_ASSOC,    56        // cap HANDLEs attached to the port
 
 .equ OPS_HANDLE,  32        // after OVERLAPPED
 .equ OPS_DATA,    40
-.equ OPS_BUSY,    48
+.equ OPS_BUSY,    48        // 0 = free, otherwise KIND_*
+.equ OPS_WAIT,    56        // registered wait
+.equ OPS_EVENT,   64
+.equ OPS_ADDR,    72
+.equ OPS_ADDRLEN, 80
+.equ OPS_FLAGS,   88
+.equ OPS_PORT,    96
+.equ KIND_IO,      1
+.equ KIND_ACCEPT,  2
+.equ KIND_CONNECT, 3
+.equ KIND_TIMEOUT, 4
+// canonical opcodes are the io_uring ones
+.equ OP_RING_TIMEOUT, 11
+.equ OP_RING_ACCEPT,  13
+.equ OP_RING_CONNECT, 16
+.equ FD_ACCEPT,  8
+.equ FD_CONNECT, 0x10
 
 .equ SQE_FD,        4
 .equ SQE_OFF,       8
@@ -57,15 +73,15 @@ FUNC axp_uring_init
     b.hs    .Lio_init_invalid
     str     x20, [x19, #IO_CAP]
 
-    mov     x0, #0                          // ops (64) + done (16) + assoc (8)
-    mov     x9, #88
+    mov     x0, #0                          // ops (128) + done (16) + assoc (8)
+    mov     x9, #152
     mul     x1, x20, x9
     mov     w2, #MEM_COMMIT_RESERVE
     mov     w3, #4                          // PAGE_READWRITE
     bl      VirtualAlloc
     cbz     x0, .Lio_init_nomem
     str     x0, [x19, #IO_OPS]
-    add     x0, x0, x20, lsl #6
+    add     x0, x0, x20, lsl #7
     str     x0, [x19, #IO_DONE]
     add     x0, x0, x20, lsl #4
     str     x0, [x19, #IO_ASSOC]
@@ -126,6 +142,12 @@ FUNC axp_uring_submit
     cmp     x9, x10
     b.hs    .Lio_busy
     ldrb    w9, [x20]
+    cmp     w9, #OP_RING_ACCEPT
+    b.eq    .Lio_event_op
+    cmp     w9, #OP_RING_CONNECT
+    b.eq    .Lio_event_op
+    cmp     w9, #OP_RING_TIMEOUT
+    b.eq    .Lio_event_op
     cmp     w9, #OP_RING_READ
     b.eq    1f
     cmp     w9, #OP_RING_WRITE
@@ -163,7 +185,7 @@ FUNC axp_uring_submit
     ldr     x22, [x19, #IO_OPS]             // find a free slot (one is guaranteed)
 3:  ldr     x9, [x22, #OPS_BUSY]
     cbz     x9, 4f
-    add     x22, x22, #64
+    add     x22, x22, #128
     b       3b
 4:  stp     xzr, xzr, [x22]                 // OVERLAPPED
     ldr     x9, [x20, #SQE_OFF]
@@ -202,6 +224,9 @@ FUNC axp_uring_submit
     str     x9, [x19, #IO_INFLIGHT]
     b       .Lio_accepted
 
+.Lio_event_op:
+    bl      io_submit_event
+    b       .Lio_submit_done
 .Lio_sync:
     str     xzr, [sp, #64]
     mov     x0, x21
@@ -246,6 +271,15 @@ io_reap:
     bl      GetQueuedCompletionStatus
     ldr     x23, [sp, #32]
     cbz     x23, 3f
+    ldr     x9, [x23, #OPS_BUSY]
+    cmp     x9, #KIND_IO
+    b.eq    5f
+    cbz     x9, 6f                          // cancelled while closing
+    bl      io_finish                       // w1 = result
+    b       1f
+6:  mov     x0, #1
+    b       4f
+5:
     ldr     w1, [sp, #16]
     cbnz    w0, 1f
     bl      GetLastError
@@ -314,10 +348,14 @@ FUNC axp_uring_close
     ldr     x21, [x19, #IO_CAP]
 1:  ldr     x9, [x20, #OPS_BUSY]
     cbz     x9, 2f
-    ldr     x0, [x20, #OPS_HANDLE]
+    cmp     x9, #KIND_IO
+    b.eq    5f
+    bl      io_finish_cancel                // x20 = operation
+    b       2f
+5:  ldr     x0, [x20, #OPS_HANDLE]
     mov     x1, x20
     bl      CancelIoEx
-2:  add     x20, x20, #64
+2:  add     x20, x20, #128
     subs    x21, x21, #1
     b.ne    1b
 3:  ldr     x9, [x19, #IO_INFLIGHT]         // wait for the kernel to hand back every OVERLAPPED
@@ -334,4 +372,188 @@ FUNC axp_uring_close
     bl      VirtualFree
     str     xzr, [x19, #IO_PORT]
 .Lio_closed:
+    IO_LEAVE
+
+// Thread pool callback: x0 = operation.
+io_wait_callback:
+    mov     x3, x0
+    ldr     x0, [x3, #OPS_PORT]
+    mov     x1, #0
+    mov     x2, #0
+    b       PostQueuedCompletionStatus
+
+// Accept, connect or timeout. x19 = ring, x20 = sqe; returns x0 like submit.
+io_submit_event:
+    IO_ENTER
+    ldr     x22, [x19, #IO_OPS]             // a free slot (one is guaranteed)
+1:  ldr     x9, [x22, #OPS_BUSY]
+    cbz     x9, 2f
+    add     x22, x22, #128
+    b       1b
+2:  ldrsw   x9, [x20, #SQE_FD]
+    str     x9, [x22, #OPS_HANDLE]
+    ldr     x9, [x20, #SQE_USER_DATA]
+    str     x9, [x22, #OPS_DATA]
+    ldr     x9, [x20, #SQE_ADDR]
+    str     x9, [x22, #OPS_ADDR]
+    ldr     x9, [x20, #SQE_OFF]
+    str     x9, [x22, #OPS_ADDRLEN]
+    ldr     w9, [x20, #28]
+    str     x9, [x22, #OPS_FLAGS]
+    ldr     x9, [x19, #IO_PORT]
+    str     x9, [x22, #OPS_PORT]
+
+    mov     x0, #0                          // manual reset, not signalled
+    mov     w1, #1
+    mov     w2, #0
+    mov     x3, #0
+    bl      CreateEventW
+    cbz     x0, .Lev_no_memory
+    str     x0, [x22, #OPS_EVENT]
+
+    mov     x21, #0xFFFFFFFF                // INFINITE
+    ldrb    w9, [x20]
+    cmp     w9, #OP_RING_TIMEOUT
+    b.eq    .Lev_timer
+    cmp     w9, #OP_RING_CONNECT
+    mov     w2, #FD_ACCEPT
+    mov     w10, #FD_CONNECT
+    csel    w2, w10, w2, eq
+    mov     x10, #KIND_ACCEPT
+    mov     x11, #KIND_CONNECT
+    csel    x10, x11, x10, eq
+    str     x10, [x22, #OPS_BUSY]
+    ldr     x0, [x22, #OPS_HANDLE]
+    ldr     x1, [x22, #OPS_EVENT]
+    bl      WSAEventSelect
+    cbnz    w0, .Lev_bad_socket
+    ldrb    w9, [x20]
+    cmp     w9, #OP_RING_CONNECT
+    b.ne    .Lev_register
+    mov     x0, #AXP_SYS_CONNECT
+    ldr     x1, [x22, #OPS_HANDLE]
+    ldr     x2, [x22, #OPS_ADDR]
+    ldr     x3, [x22, #OPS_ADDRLEN]
+    bl      axp_sys
+    cmn     x0, #115                        // -EINPROGRESS
+    b.eq    .Lev_register
+    mov     x21, x0                         // finished at once
+    bl      io_restore_socket
+    b       .Lev_complete_now
+.Lev_timer:
+    mov     x10, #KIND_TIMEOUT
+    str     x10, [x22, #OPS_BUSY]
+    ldr     x9, [x22, #OPS_ADDR]            // struct { i64 sec, i64 nsec }
+    ldp     x10, x11, [x9]
+    mov     x12, #1000
+    mul     x10, x10, x12
+    movz    x12, #0x4240
+    movk    x12, #0xF, lsl #16              // 1000000
+    add     x11, x11, x12
+    sub     x11, x11, #1
+    udiv    x11, x11, x12
+    add     x21, x10, x11                   // milliseconds, rounded up
+.Lev_register:
+    add     x0, x22, #OPS_WAIT
+    ldr     x1, [x22, #OPS_EVENT]
+    ADDR    x2, io_wait_callback
+    mov     x3, x22
+    mov     w4, w21
+    mov     w5, #8                          // WT_EXECUTEONLYONCE
+    bl      RegisterWaitForSingleObject
+    cbz     w0, .Lev_bad_socket
+    ldr     x9, [x19, #IO_INFLIGHT]
+    add     x9, x9, #1
+    str     x9, [x19, #IO_INFLIGHT]
+    b       .Lev_accepted
+.Lev_bad_socket:
+    mov     x21, #-9
+.Lev_complete_now:                          // x21 = result, no wait registered
+    ldr     x0, [x22, #OPS_EVENT]
+    bl      CloseHandle
+    str     xzr, [x22, #OPS_BUSY]
+    ldr     x0, [x22, #OPS_DATA]
+    mov     w1, w21
+    bl      io_push
+.Lev_accepted:
+    mov     x0, #1
+    b       .Lev_done
+.Lev_no_memory:
+    mov     x0, #-12
+.Lev_done:
+    IO_LEAVE
+
+// Detach the event from the socket of operation x22 and make it blocking again.
+io_restore_socket:
+    stp     x29, x30, [sp, #-32]!
+    ldr     x0, [x22, #OPS_HANDLE]
+    mov     x1, #0
+    mov     w2, #0
+    bl      WSAEventSelect
+    str     xzr, [sp, #16]
+    ldr     x0, [x22, #OPS_HANDLE]
+    IMM32   w1, 0x8004667E                  // FIONBIO
+    add     x2, sp, #16
+    bl      ioctlsocket
+    ldp     x29, x30, [sp], #32
+    ret
+
+// x23 = completed event operation -> w1 = result. x19 = ring.
+// [sp .. sp + 44) = WSANETWORKEVENTS
+io_finish:
+    IO_ENTER
+    sub     sp, sp, #48
+    mov     x22, x23
+    ldr     x0, [x22, #OPS_WAIT]
+    mov     x1, #-1                         // wait for the callback to return
+    bl      UnregisterWaitEx
+    ldr     x9, [x22, #OPS_BUSY]
+    cmp     x9, #KIND_TIMEOUT
+    b.eq    3f
+    cmp     x9, #KIND_CONNECT
+    b.eq    1f
+    bl      io_restore_socket               // before accept: it would inherit
+    mov     x0, #AXP_SYS_ACCEPT
+    ldr     x1, [x22, #OPS_HANDLE]
+    ldr     x2, [x22, #OPS_ADDR]
+    ldr     x3, [x22, #OPS_ADDRLEN]
+    ldr     x4, [x22, #OPS_FLAGS]
+    bl      axp_sys
+    mov     x21, x0
+    b       4f
+1:  ldr     x0, [x22, #OPS_HANDLE]
+    ldr     x1, [x22, #OPS_EVENT]
+    mov     x2, sp
+    bl      WSAEnumNetworkEvents
+    bl      io_restore_socket
+    mov     x21, #0
+    ldr     w0, [sp, #20]                   // iErrorCode[FD_CONNECT_BIT]
+    cbz     w0, 4f
+    bl      win_errno
+    mov     x21, x0
+    b       4f
+3:  mov     x21, #-62                       // -ETIME
+4:  ldr     x0, [x22, #OPS_EVENT]
+    bl      CloseHandle
+    mov     w1, w21
+    add     sp, sp, #48
+    IO_LEAVE
+
+// x20 = pending event operation of a ring being closed. x19 = ring.
+io_finish_cancel:
+    IO_ENTER
+    mov     x22, x20
+    ldr     x0, [x22, #OPS_WAIT]
+    mov     x1, #-1
+    bl      UnregisterWaitEx
+    ldr     x9, [x22, #OPS_BUSY]
+    cmp     x9, #KIND_TIMEOUT
+    b.eq    1f
+    bl      io_restore_socket
+1:  ldr     x0, [x22, #OPS_EVENT]
+    bl      CloseHandle
+    str     xzr, [x22, #OPS_BUSY]
+    ldr     x9, [x19, #IO_INFLIGHT]
+    sub     x9, x9, #1
+    str     x9, [x19, #IO_INFLIGHT]
     IO_LEAVE
