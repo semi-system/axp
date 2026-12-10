@@ -46,7 +46,7 @@ C(main):
     cmp     x9, x10
     b.ne    2f
     mov     w0, #0
-2:  bl      C(EXIT)
+2:  bl      EXIT
 
 co_entry:                                   // x0 = &counter
     mov     x19, x0
