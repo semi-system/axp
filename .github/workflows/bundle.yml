@@ -26,6 +26,7 @@ jobs:
         run: |
           make all
           make macos-obj
+          make windows
 
       - name: Upload shared inputs
         uses: actions/upload-artifact@v4
@@ -34,6 +35,7 @@ jobs:
           path: |
             build/bytecode/*.axbc
             build/macos-x86_64/obj/*.s
+            build/windows-x86_64/*
           if-no-files-found: error
 
   build-bundles:
@@ -113,16 +115,6 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y build-essential
 
-      - name: Install FASM (Windows x64)
-        if: matrix.target == 'windows-x86_64'
-        shell: pwsh
-        run: |
-          $archive = Join-Path $env:RUNNER_TEMP 'fasmw17332.zip'
-          $destination = Join-Path $env:RUNNER_TEMP 'fasm'
-          Invoke-WebRequest -Uri 'https://flatassembler.net/fasmw17332.zip' -OutFile $archive
-          Expand-Archive -Path $archive -DestinationPath $destination
-          "$destination" >> $env:GITHUB_PATH
-
       - name: Build Linux runtime
         if: runner.os == 'Linux'
         run: make all
@@ -130,11 +122,6 @@ jobs:
       - name: Build macOS runtime
         if: runner.os == 'macOS'
         run: sh tools/build_macos.sh ${{ matrix.arch }}
-
-      - name: Build Windows x64 runtime
-        if: matrix.target == 'windows-x86_64'
-        shell: bash
-        run: make windows
 
       - name: Build Windows ARM64 runtime
         if: matrix.target == 'windows-arm64'
