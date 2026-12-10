@@ -1,4 +1,8 @@
 # standard library files, in load order
+# WARNING: Blank lines and lines starting with '#' are ignored by the loader.
+# Order matters: axpc compiles files linearly from top to bottom.
+
+### Core lib - No change (Base types, memory/buffer primitives, Layer 1 syscall ABI) ###
 args.axp
 array.axp
 buf.axp
@@ -6,8 +10,25 @@ core.axp
 math.axp
 string.axp
 system.axp
+### End Core lib - No change ###
+
+### Tier 2: PHP-Compatible Pure Utilities (No external/network dependencies) ###
 php_string.axp
 php_array.axp
 php_math.axp
 php_fs.axp
 php_json.axp
+php_mbstring.axp
+php_bcmath.axp
+php_crypto.axp
+php_xml.axp
+### End Tier 2: PHP-Compatible Pure Utilities ###
+
+### Tier 3: Networking, HTTP, Database, Multi-Worker & FFI Bridges ###
+# Note: net.axp must load before http.axp & mysql.axp; php_crypto.axp must load before mysql.axp
+net.axp
+http.axp
+mysql.axp
+worker.axp
+ffi_ext.axp
+### End Tier 3 ###

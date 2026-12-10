@@ -1,0 +1,232 @@
+// stdlib/lib/php_bcmath.axp
+// Complete arbitrary-precision math: bcadd, bcsub, bcmul, bcdiv, bccomp with decimal $scale
+
+function _bc_strip_int(string $a): string {
+    int $len = strlen($a);
+    int $i = 0;
+    while ($i + 1 < $len && byte_at($a, $i) == 48) { $i++; }
+    return substr($a, $i, $len - $i);
+}
+
+function _bc_split(string $num): array {
+    bool $neg = str_starts_with($num, "-");
+    string $s = $num;
+    if ($neg || str_starts_with($s, "+")) {
+        $s = substr($s, 1, strlen($s) - 1);
+    }
+    int $dot = strpos($s, ".");
+    string $ip = $s;
+    string $fp = "";
+    if ($dot >= 0) {
+        $ip = substr($s, 0, $dot);
+        $fp = substr($s, $dot + 1, strlen($s) - ($dot + 1));
+    }
+    if (strlen($ip) == 0) { $ip = "0"; }
+    $ip = _bc_strip_int($ip);
+    return ["neg" => $neg, "int" => $ip, "frac" => $fp];
+}
+
+function _bc_format(bool $neg, string $digits, int $scale): string {
+    int $len = strlen($digits);
+    string $d = $digits;
+    if ($len <= $scale) {
+        $d = str_repeat("0", $scale - $len + 1) . $d;
+        $len = strlen($d);
+    }
+    string $ip = _bc_strip_int(substr($d, 0, $len - $scale));
+    string $res = $ip;
+    if ($scale > 0) {
+        string $fp = substr($d, $len - $scale, $scale);
+        $res = $ip . "." . $fp;
+    }
+    if ($neg && $res != "0" && trim($res, "0.") != "") {
+        return "-" . $res;
+    }
+    return $res;
+}
+
+function _bc_add_abs(string $a, string $b): string {
+    int $i = strlen($a) - 1;
+    int $j = strlen($b) - 1;
+    int $carry = 0;
+    buf $rev = buf_alloc(max($i, $j) + 4);
+    while ($i >= 0 || $j >= 0 || $carry > 0) {
+        int $sum = $carry;
+        if ($i >= 0) { $sum += byte_at($a, $i) - 48; $i--; }
+        if ($j >= 0) { $sum += byte_at($b, $j) - 48; $j--; }
+        buf_append_byte($rev, 48 + ($sum % 10));
+        $carry = $sum / 10;
+    }
+    string $s = buf_to_string($rev);
+    int $n = strlen($s);
+    buf $out = buf_alloc($n);
+    int $k = $n - 1;
+    while ($k >= 0) { buf_append_byte($out, byte_at($s, $k)); $k--; }
+    return _bc_strip_int(buf_to_string($out));
+}
+
+function _bc_cmp_abs(string $a, string $b): int {
+    string $x = _bc_strip_int($a);
+    string $y = _bc_strip_int($b);
+    if (strlen($x) < strlen($y)) { return -1; }
+    if (strlen($x) > strlen($y)) { return 1; }
+    int $i = 0;
+    int $n = strlen($x);
+    while ($i < $n) {
+        int $dx = byte_at($x, $i);
+        int $dy = byte_at($y, $i);
+        if ($dx < $dy) { return -1; }
+        if ($dx > $dy) { return 1; }
+        $i++;
+    }
+    return 0;
+}
+
+function _bc_sub_abs(string $a, string $b): string {
+    int $i = strlen($a) - 1;
+    int $j = strlen($b) - 1;
+    int $borrow = 0;
+    buf $rev = buf_alloc($i + 4);
+    while ($i >= 0) {
+        int $diff = (byte_at($a, $i) - 48) - $borrow;
+        if ($j >= 0) { $diff -= (byte_at($b, $j) - 48); $j--; }
+        if ($diff < 0) { $diff += 10; $borrow = 1; }
+        else { $borrow = 0; }
+        buf_append_byte($rev, 48 + $diff);
+        $i--;
+    }
+    string $s = buf_to_string($rev);
+    int $n = strlen($s);
+    buf $out = buf_alloc($n);
+    int $k = $n - 1;
+    while ($k >= 0) { buf_append_byte($out, byte_at($s, $k)); $k--; }
+    return _bc_strip_int(buf_to_string($out));
+}
+
+function bccomp(string $num1, string $num2, int $scale = 0): int {
+    $p1 = _bc_split($num1);
+    $p2 = _bc_split($num2);
+    string $f1 = str_pad(substr($p1["frac"], 0, $scale), $scale, "0", 1);
+    string $f2 = str_pad(substr($p2["frac"], 0, $scale), $scale, "0", 1);
+    string $a = $p1["int"] . $f1;
+    string $b = $p2["int"] . $f2;
+    bool $z1 = _bc_strip_int($a) == "0";
+    bool $z2 = _bc_strip_int($b) == "0";
+    if ($z1 && $z2) { return 0; }
+    if ($p1["neg"] && !$p2["neg"]) { return -1; }
+    if (!$p1["neg"] && $p2["neg"]) { return 1; }
+    int $c = _bc_cmp_abs($a, $b);
+    if ($p1["neg"]) { return -$c; }
+    return $c;
+}
+
+function bcadd(string $num1, string $num2, int $scale = 0): string {
+    $p1 = _bc_split($num1);
+    $p2 = _bc_split($num2);
+    int $wscale = max(strlen($p1["frac"]), strlen($p2["frac"]));
+    if ($scale > $wscale) { $wscale = $scale; }
+    string $a = $p1["int"] . str_pad($p1["frac"], $wscale, "0", 1);
+    string $b = $p2["int"] . str_pad($p2["frac"], $wscale, "0", 1);
+
+    bool $neg = false;
+    string $raw = "0";
+    if ($p1["neg"] == $p2["neg"]) {
+        $neg = $p1["neg"];
+        $raw = _bc_add_abs($a, $b);
+    } else {
+        int $c = _bc_cmp_abs($a, $b);
+        if ($c >= 0) { $neg = $p1["neg"]; $raw = _bc_sub_abs($a, $b); }
+        else { $neg = $p2["neg"]; $raw = _bc_sub_abs($b, $a); }
+    }
+    if ($wscale > $scale) {
+        int $cut = strlen($raw) - ($wscale - $scale);
+        if ($cut <= 0) { $raw = "0"; }
+        else { $raw = substr($raw, 0, $cut); }
+    }
+    return _bc_format($neg, $raw, $scale);
+}
+
+function bcsub(string $num1, string $num2, int $scale = 0): string {
+    if (str_starts_with($num2, "-")) {
+        return bcadd($num1, substr($num2, 1, strlen($num2) - 1), $scale);
+    }
+    return bcadd($num1, "-" . $num2, $scale);
+}
+
+function bcmul(string $num1, string $num2, int $scale = 0): string {
+    $p1 = _bc_split($num1);
+    $p2 = _bc_split($num2);
+    bool $neg = $p1["neg"] != $p2["neg"];
+    string $a = _bc_strip_int($p1["int"] . $p1["frac"]);
+    string $b = _bc_strip_int($p2["int"] . $p2["frac"]);
+    int $f_total = strlen($p1["frac"]) + strlen($p2["frac"]);
+
+    int $la = strlen($a);
+    int $lb = strlen($b);
+    $prod = [];
+    int $z = 0;
+    while ($z < $la + $lb) { $prod[] = 0; $z++; }
+
+    int $i = $la - 1;
+    while ($i >= 0) {
+        int $da = byte_at($a, $i) - 48;
+        int $j = $lb - 1;
+        while ($j >= 0) {
+            int $db = byte_at($b, $j) - 48;
+            int $sum = $prod[$i + $j + 1] + $da * $db;
+            $prod[$i + $j + 1] = $sum % 10;
+            $prod[$i + $j] += $sum / 10;
+            $j--;
+        }
+        $i--;
+    }
+    buf $out = buf_alloc($la + $lb);
+    int $k = 0;
+    while ($k < $la + $lb) {
+        buf_append_byte($out, 48 + $prod[$k]);
+        $k++;
+    }
+    string $raw = _bc_strip_int(buf_to_string($out));
+    if ($f_total > $scale) {
+        int $cut = strlen($raw) - ($f_total - $scale);
+        if ($cut <= 0) { $raw = "0"; }
+        else { $raw = substr($raw, 0, $cut); }
+    } elseif ($f_total < $scale) {
+        $raw = $raw . str_repeat("0", $scale - $f_total);
+    }
+    return _bc_format($neg, $raw, $scale);
+}
+
+function bcdiv(string $num1, string $num2, int $scale = 0): string {
+    $p1 = _bc_split($num1);
+    $p2 = _bc_split($num2);
+    string $b = _bc_strip_int($p2["int"] . $p2["frac"]);
+    if ($b == "0") { return "0"; }
+    bool $neg = $p1["neg"] != $p2["neg"];
+
+    int $shift = $scale + strlen($p2["frac"]) - strlen($p1["frac"]);
+    string $a = _bc_strip_int($p1["int"] . $p1["frac"]);
+    if ($shift > 0) { $a = $a . str_repeat("0", $shift); }
+    elseif ($shift < 0) {
+        int $cut = strlen($a) + $shift;
+        if ($cut <= 0) { $a = "0"; }
+        else { $a = substr($a, 0, $cut); }
+    }
+
+    buf $quot = buf_alloc(strlen($a) + 4);
+    string $rem = "";
+    int $i = 0;
+    int $la = strlen($a);
+    while ($i < $la) {
+        $rem = _bc_strip_int($rem . substr($a, $i, 1));
+        int $q = 0;
+        while (_bc_cmp_abs($rem, $b) >= 0) {
+            $rem = _bc_sub_abs($rem, $b);
+            $q++;
+        }
+        buf_append_byte($quot, 48 + $q);
+        $i++;
+    }
+    string $raw = _bc_strip_int(buf_to_string($quot));
+    return _bc_format($neg, $raw, $scale);
+}

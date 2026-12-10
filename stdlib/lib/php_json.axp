@@ -1,5 +1,5 @@
 // stdlib/lib/php_json.axp
-// json_encode thuần AXP (không phụ thuộc C library)
+// Full json_encode & recursive-descent json_decode in pure AXP
 
 function json_encode($value): string {
     if ($value === null) { return "null"; }
@@ -21,7 +21,6 @@ function json_encode($value): string {
     if (is_array($value)) {
         int $n = count($value);
         if ($n == 0) { return "[]"; }
-        // Kiểm tra xem có phải list tuần tự 0..n-1 không
         bool $is_list = true;
         int $idx = 0;
         foreach ($value as $k => $v) {
@@ -56,4 +55,162 @@ function json_encode($value): string {
         return buf_to_string($out);
     }
     return "null";
+}
+
+function _json_skip_ws(string $s, int $pos, int $len): int {
+    while ($pos < $len) {
+        int $b = byte_at($s, $pos);
+        if ($b == 32 || $b == 9 || $b == 10 || $b == 13) {
+            $pos++;
+        } else {
+            break;
+        }
+    }
+    return $pos;
+}
+
+// Returns ["val" => parsed, "pos" => next_pos, "ok" => bool]
+function _json_parse_string(string $s, int $pos, int $len): array {
+    // Expect opening '"' (34)
+    if ($pos >= $len || byte_at($s, $pos) != 34) {
+        return ["val" => "", "pos" => $pos, "ok" => false];
+    }
+    $pos++;
+    buf $out = buf_alloc(128);
+    while ($pos < $len) {
+        int $b = byte_at($s, $pos);
+        if ($b == 34) { // '"'
+            return ["val" => buf_to_string($out), "pos" => $pos + 1, "ok" => true];
+        }
+        if ($b == 92) { // '\'
+            $pos++;
+            if ($pos >= $len) { break; }
+            int $esc = byte_at($s, $pos);
+            if ($esc == 34) { buf_append_byte($out, 34); }
+            elseif ($esc == 92) { buf_append_byte($out, 92); }
+            elseif ($esc == 47) { buf_append_byte($out, 47); }
+            elseif ($esc == 98) { buf_append_byte($out, 8); }
+            elseif ($esc == 102) { buf_append_byte($out, 12); }
+            elseif ($esc == 110) { buf_append_byte($out, 10); }
+            elseif ($esc == 114) { buf_append_byte($out, 13); }
+            elseif ($esc == 116) { buf_append_byte($out, 9); }
+            else { buf_append_byte($out, $esc); }
+            $pos++;
+        } else {
+            buf_append_byte($out, $b);
+            $pos++;
+        }
+    }
+    return ["val" => "", "pos" => $pos, "ok" => false];
+}
+
+function _json_parse_number(string $s, int $pos, int $len): array {
+    int $start = $pos;
+    bool $is_float = false;
+    if ($pos < $len && byte_at($s, $pos) == 45) { $pos++; } // '-'
+    while ($pos < $len) {
+        int $b = byte_at($s, $pos);
+        if ($b >= 48 && $b <= 57) {
+            $pos++;
+        } elseif ($b == 46 || $b == 101 || $b == 69 || $b == 43 || $b == 45) {
+            $is_float = true;
+            $pos++;
+        } else {
+            break;
+        }
+    }
+    if ($pos == $start) {
+        return ["val" => 0, "pos" => $pos, "ok" => false];
+    }
+    string $num_str = substr($s, $start, $pos - $start);
+    if ($is_float) {
+        return ["val" => floatval($num_str), "pos" => $pos, "ok" => true];
+    }
+    return ["val" => intval($num_str), "pos" => $pos, "ok" => true];
+}
+
+function _json_parse_value(string $s, int $pos, int $len): array {
+    $pos = _json_skip_ws($s, $pos, $len);
+    if ($pos >= $len) {
+        return ["val" => null, "pos" => $pos, "ok" => false];
+    }
+    int $b = byte_at($s, $pos);
+
+    // String
+    if ($b == 34) {
+        return _json_parse_string($s, $pos, $len);
+    }
+    // Array [...]
+    if ($b == 91) {
+        $pos++;
+        $arr = [];
+        $pos = _json_skip_ws($s, $pos, $len);
+        if ($pos < $len && byte_at($s, $pos) == 93) {
+            return ["val" => $arr, "pos" => $pos + 1, "ok" => true];
+        }
+        while ($pos < $len) {
+            $item = _json_parse_value($s, $pos, $len);
+            if (!$item["ok"]) { return $item; }
+            $arr[] = $item["val"];
+            $pos = _json_skip_ws($s, $item["pos"], $len);
+            if ($pos >= $len) { break; }
+            int $sep = byte_at($s, $pos);
+            if ($sep == 93) { // ']'
+                return ["val" => $arr, "pos" => $pos + 1, "ok" => true];
+            }
+            if ($sep != 44) { break; } // ','
+            $pos++;
+        }
+        return ["val" => null, "pos" => $pos, "ok" => false];
+    }
+    // Object {...}
+    if ($b == 123) {
+        $pos++;
+        $obj = [];
+        $pos = _json_skip_ws($s, $pos, $len);
+        if ($pos < $len && byte_at($s, $pos) == 125) {
+            return ["val" => $obj, "pos" => $pos + 1, "ok" => true];
+        }
+        while ($pos < $len) {
+            $pos = _json_skip_ws($s, $pos, $len);
+            $kres = _json_parse_string($s, $pos, $len);
+            if (!$kres["ok"]) { return $kres; }
+            $pos = _json_skip_ws($s, $kres["pos"], $len);
+            if ($pos >= $len || byte_at($s, $pos) != 58) { break; } // ':'
+            $pos++;
+            $vres = _json_parse_value($s, $pos, $len);
+            if (!$vres["ok"]) { return $vres; }
+            $obj[$kres["val"]] = $vres["val"];
+            $pos = _json_skip_ws($s, $vres["pos"], $len);
+            if ($pos >= $len) { break; }
+            int $sep = byte_at($s, $pos);
+            if ($sep == 125) { // '}'
+                return ["val" => $obj, "pos" => $pos + 1, "ok" => true];
+            }
+            if ($sep != 44) { break; } // ','
+            $pos++;
+        }
+        return ["val" => null, "pos" => $pos, "ok" => false];
+    }
+    // true
+    if ($pos + 4 <= $len && substr($s, $pos, 4) == "true") {
+        return ["val" => true, "pos" => $pos + 4, "ok" => true];
+    }
+    // false
+    if ($pos + 5 <= $len && substr($s, $pos, 5) == "false") {
+        return ["val" => false, "pos" => $pos + 5, "ok" => true];
+    }
+    // null
+    if ($pos + 4 <= $len && substr($s, $pos, 4) == "null") {
+        return ["val" => null, "pos" => $pos + 4, "ok" => true];
+    }
+    // Number
+    return _json_parse_number($s, $pos, $len);
+}
+
+function json_decode(string $json) {
+    int $len = strlen($json);
+    $res = _json_parse_value($json, 0, $len);
+    if (!$res["ok"]) { return null; }
+    return $res["val"];
 }

@@ -1,0 +1,182 @@
+// stdlib/lib/mysql.axp
+// Native MySQL / MariaDB Wire Protocol v10 Client on net.axp + php_crypto.axp
+
+function _my_u24(int $v): string {
+    buf $b = buf_alloc(3);
+    buf_append_byte($b, $v & 255);
+    buf_append_byte($b, ($v >> 8) & 255);
+    buf_append_byte($b, ($v >> 16) & 255);
+    return buf_to_string($b);
+}
+
+function _my_u32(int $v): string {
+    buf $b = buf_alloc(4);
+    buf_append_byte($b, $v & 255);
+    buf_append_byte($b, ($v >> 8) & 255);
+    buf_append_byte($b, ($v >> 16) & 255);
+    buf_append_byte($b, ($v >> 24) & 255);
+    return buf_to_string($b);
+}
+
+function _my_read_packet(int $fd): array {
+    string $hdr = tcp_read($fd, 4);
+    if (strlen($hdr) < 4) { return ["ok" => false, "seq" => 0, "payload" => ""]; }
+    int $plen = byte_at($hdr, 0) | (byte_at($hdr, 1) << 8) | (byte_at($hdr, 2) << 16);
+    int $seq = byte_at($hdr, 3);
+    buf $out = buf_alloc($plen + 4);
+    int $got = 0;
+    while ($got < $plen) {
+        string $chunk = tcp_read($fd, $plen - $got);
+        if (strlen($chunk) == 0) { break; }
+        buf_append_str($out, $chunk);
+        $got += strlen($chunk);
+    }
+    return ["ok" => $got == $plen, "seq" => $seq, "payload" => buf_to_string($out)];
+}
+
+function _my_write_packet(int $fd, int $seq, string $payload): int {
+    string $pkt = _my_u24(strlen($payload)) . chr($seq & 255) . $payload;
+    return tcp_write($fd, $pkt);
+}
+
+function _my_xor(string $a, string $b): string {
+    int $n = min(strlen($a), strlen($b));
+    buf $out = buf_alloc($n);
+    int $i = 0;
+    while ($i < $n) {
+        buf_append_byte($out, byte_at($a, $i) ^ byte_at($b, $i));
+        $i++;
+    }
+    return buf_to_string($out);
+}
+
+// Connect & authenticate with MySQL 8 / MariaDB (caching_sha2_password / mysql_native_password)
+function mysql_connect(string $host, int $port, string $user, string $pass, string $db = ""): int {
+    int $fd = tcp_connect($host, $port);
+    if ($fd < 0) { return $fd; }
+
+    $greet = _my_read_packet($fd);
+    if (!$greet["ok"]) { tcp_close($fd); return -1; }
+    string $p = $greet["payload"];
+    if (byte_at($p, 0) == 255) { tcp_close($fd); return -2; }
+
+    // Skip protocol version (1) + null-terminated server version + conn_id (4)
+    int $pos = 1;
+    while ($pos < strlen($p) && byte_at($p, $pos) != 0) { $pos++; }
+    $pos += 5; // null + 4-byte thread_id
+    string $scramble1 = substr($p, $pos, 8);
+    $pos += 9; // 8 bytes + filler
+    $pos += 2 + 1 + 2 + 2; // cap_low + charset + status + cap_high
+    int $auth_len = byte_at($p, $pos);
+    $pos += 11; // auth_len + 10 reserved
+    int $s2_len = max(12, $auth_len - 9);
+    string $scramble2 = substr($p, $pos, $s2_len);
+    string $nonce = $scramble1 . $scramble2;
+
+    // caching_sha2_password token: XOR(SHA256(pass), SHA256(SHA256(SHA256(pass)) . nonce))
+    string $auth_resp = "";
+    if (strlen($pass) > 0) {
+        string $s1 = sha256($pass, true);
+        string $s2 = sha256($s1, true);
+        string $s3 = sha256($s2 . $nonce, true);
+        $auth_resp = _my_xor($s1, $s3);
+    }
+
+    // Client capabilities: CLIENT_PROTOCOL_41 | CLIENT_SECURE_CONNECTION | CLIENT_PLUGIN_AUTH | (CLIENT_CONNECT_WITH_DB)
+    int $caps = 512 | 32768 | 524288 | 131072;
+    if (strlen($db) > 0) { $caps = $caps | 8; }
+
+    buf $hs = buf_alloc(128);
+    buf_append_str($hs, _my_u32($caps));
+    buf_append_str($hs, _my_u32(16777216)); // max packet 16MB
+    buf_append_byte($hs, 45); // utf8mb4_general_ci
+    buf_append_str($hs, str_repeat("\0", 23));
+    buf_append_str($hs, $user . "\0");
+    buf_append_byte($hs, strlen($auth_resp));
+    buf_append_str($hs, $auth_resp);
+    if (strlen($db) > 0) { buf_append_str($hs, $db . "\0"); }
+    buf_append_str($hs, "caching_sha2_password\0");
+
+    _my_write_packet($fd, 1, buf_to_string($hs));
+    $ack = _my_read_packet($fd);
+    if (!$ack["ok"] || byte_at($ack["payload"], 0) == 255) {
+        tcp_close($fd);
+        return -3;
+    }
+    return $fd;
+}
+
+function _my_lenenc_int(string $s, int $pos): array {
+    int $b = byte_at($s, $pos);
+    if ($b < 251) { return ["val" => $b, "pos" => $pos + 1]; }
+    if ($b == 252) {
+        return ["val" => byte_at($s, $pos + 1) | (byte_at($s, $pos + 2) << 8), "pos" => $pos + 3];
+    }
+    if ($b == 253) {
+        return ["val" => byte_at($s, $pos + 1) | (byte_at($s, $pos + 2) << 8) | (byte_at($s, $pos + 3) << 16), "pos" => $pos + 4];
+    }
+    return ["val" => 0, "pos" => $pos + 9];
+}
+
+// Execute SQL query (COM_QUERY = 0x03) and return rows as array of associative maps
+function mysql_query(int $fd, string $sql): array {
+    _my_write_packet($fd, 0, chr(3) . $sql);
+    $first = _my_read_packet($fd);
+    if (!$first["ok"]) { return ["ok" => false, "error" => "Connection lost"]; }
+    string $p = $first["payload"];
+    int $head = byte_at($p, 0);
+    if ($head == 0) {
+        return ["ok" => true, "rows" => []];
+    }
+    if ($head == 255) {
+        return ["ok" => false, "error" => substr($p, 9, strlen($p) - 9)];
+    }
+
+    int $col_count = $head;
+    $cols = [];
+    int $c = 0;
+    while ($c < $col_count) {
+        $cpkt = _my_read_packet($fd);
+        string $cp = $cpkt["payload"];
+        int $pos = 0;
+        int $skip = 0;
+        while ($skip < 4) {
+            $li = _my_lenenc_int($cp, $pos);
+            $pos = $li["pos"] + $li["val"];
+            $skip++;
+        }
+        $nli = _my_lenenc_int($cp, $pos);
+        $cols[] = substr($cp, $nli["pos"], $nli["val"]);
+        $c++;
+    }
+
+    $rows = [];
+    while (true) {
+        $rpkt = _my_read_packet($fd);
+        if (!$rpkt["ok"]) { break; }
+        string $rp = $rpkt["payload"];
+        int $marker = byte_at($rp, 0);
+        if ($marker == 254 && strlen($rp) < 9) { break; } // EOF
+        $row = [];
+        int $pos = 0;
+        int $i = 0;
+        while ($i < $col_count) {
+            if (byte_at($rp, $pos) == 251) {
+                $row[$cols[$i]] = null;
+                $pos++;
+            } else {
+                $vli = _my_lenenc_int($rp, $pos);
+                $row[$cols[$i]] = substr($rp, $vli["pos"], $vli["val"]);
+                $pos = $vli["pos"] + $vli["val"];
+            }
+            $i++;
+        }
+        $rows[] = $row;
+    }
+    return ["ok" => true, "rows" => $rows];
+}
+
+function mysql_close(int $fd): void {
+    _my_write_packet($fd, 0, chr(1)); // COM_QUIT
+    tcp_close($fd);
+}

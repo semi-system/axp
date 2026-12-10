@@ -1,0 +1,85 @@
+// stdlib/lib/http.axp
+// High-performance HTTP/1.1 Server & Request/Response helpers on net.axp + Arena
+
+function http_status_text(int $code): string {
+    if ($code == 200) { return "OK"; }
+    if ($code == 201) { return "Created"; }
+    if ($code == 204) { return "No Content"; }
+    if ($code == 400) { return "Bad Request"; }
+    if ($code == 401) { return "Unauthorized"; }
+    if ($code == 403) { return "Forbidden"; }
+    if ($code == 404) { return "Not Found"; }
+    if ($code == 405) { return "Method Not Allowed"; }
+    if ($code == 500) { return "Internal Server Error"; }
+    return "OK";
+}
+
+function http_parse_request(string $raw): array {
+    $req = [
+        "method"  => "GET",
+        "path"    => "/",
+        "query"   => "",
+        "headers" => [],
+        "body"    => "",
+        "valid"   => false
+    ];
+    int $hdr_end = strpos($raw, "\r\n\r\n");
+    if ($hdr_end < 0) { return $req; }
+
+    string $head = substr($raw, 0, $hdr_end);
+    $req["body"] = substr($raw, $hdr_end + 4, strlen($raw) - ($hdr_end + 4));
+
+    $lines = explode("\r\n", $head);
+    if (count($lines) == 0) { return $req; }
+
+    // Request line: "GET /path?a=1 HTTP/1.1"
+    $first = explode(" ", $lines[0]);
+    if (count($first) < 2) { return $req; }
+    $req["method"] = strtoupper($first[0]);
+
+    string $target = $first[1];
+    int $qpos = strpos($target, "?");
+    if ($qpos >= 0) {
+        $req["path"] = substr($target, 0, $qpos);
+        $req["query"] = substr($target, $qpos + 1, strlen($target) - ($qpos + 1));
+    } else {
+        $req["path"] = $target;
+    }
+
+    $headers = [];
+    int $i = 1;
+    int $n = count($lines);
+    while ($i < $n) {
+        string $line = $lines[$i];
+        int $colon = strpos($line, ":");
+        if ($colon > 0) {
+            string $k = strtolower(trim(substr($line, 0, $colon)));
+            string $v = trim(substr($line, $colon + 1, strlen($line) - ($colon + 1)));
+            $headers[$k] = $v;
+        }
+        $i++;
+    }
+    $req["headers"] = $headers;
+    $req["valid"] = true;
+    return $req;
+}
+
+function http_response(int $status, string $content_type, string $body): string {
+    int $blen = strlen($body);
+    buf $res = buf_alloc($blen + 256);
+    buf_append_str($res, "HTTP/1.1 " . $status . " " . http_status_text($status) . "\r\n");
+    buf_append_str($res, "Server: AXP/0.1\r\n");
+    buf_append_str($res, "Content-Type: " . $content_type . "\r\n");
+    buf_append_str($res, "Content-Length: " . $blen . "\r\n");
+    buf_append_str($res, "Connection: close\r\n\r\n");
+    buf_append_str($res, $body);
+    return buf_to_string($res);
+}
+
+function http_json(int $status, $data): string {
+    return http_response($status, "application/json; charset=utf-8", json_encode($data));
+}
+
+function http_html(int $status, string $html): string {
+    return http_response($status, "text/html; charset=utf-8", $html);
+}

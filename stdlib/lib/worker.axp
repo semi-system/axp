@@ -1,0 +1,35 @@
+// stdlib/lib/worker.axp
+// Multi-process Master-Worker Supervisor using AXP_SYS_SPAWN + AXP_SYS_WAIT
+
+function_raw worker_spawn_self(string $bin_path, string $script_path, int $worker_id): int {
+    // Build null-terminated argv array in current arena: [bin_path, script_path, worker_id, NULL]
+    string $wid_str = "" . $worker_id;
+    int $argv = __alloc(32);
+    __poke64($argv + 0, __str_ptr($bin_path));
+    __poke64($argv + 8, __str_ptr($script_path));
+    __poke64($argv + 16, __str_ptr($wid_str));
+    __poke64($argv + 24, 0);
+    return __axp_sys(AXP_SYS_SPAWN, __str_ptr($bin_path), $argv, 0);
+}
+
+function_raw worker_wait_any(): int {
+    return __axp_sys(AXP_SYS_WAIT, -1, 0);
+}
+
+function worker_run_cluster(string $bin_path, string $script_path, int $workers): void {
+    echo "AXP Master spawning " . $workers . " workers...\n";
+    int $i = 0;
+    while ($i < $workers) {
+        int $pid = worker_spawn_self($bin_path, $script_path, $i);
+        echo "Started worker #" . $i . " (PID " . $pid . ")\n";
+        $i++;
+    }
+    // Auto-respawn any crashed worker
+    while (true) {
+        int $code = worker_wait_any();
+        if ($code >= 0) {
+            echo "Worker exited (" . $code . "), respawning...\n";
+            worker_spawn_self($bin_path, $script_path, 0);
+        }
+    }
+}

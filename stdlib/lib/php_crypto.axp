@@ -1,0 +1,295 @@
+// stdlib/lib/php_crypto.axp
+// Base64, URL encoding, CRC32, SHA-256, HMAC-SHA256 & CSPRNG in pure AXP
+
+const _B64_CHARS = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+
+function base64_encode(string $data): string {
+    int $len = strlen($data);
+    if ($len == 0) { return ""; }
+    buf $out = buf_alloc((($len + 2) / 3) * 4 + 4);
+    int $i = 0;
+    while ($i < $len) {
+        int $b0 = byte_at($data, $i);
+        int $b1 = 0;
+        int $b2 = 0;
+        int $rem = $len - $i;
+        if ($rem > 1) { $b1 = byte_at($data, $i + 1); }
+        if ($rem > 2) { $b2 = byte_at($data, $i + 2); }
+
+        int $triple = ($b0 << 16) | ($b1 << 8) | $b2;
+        buf_append_byte($out, byte_at(_B64_CHARS, ($triple >> 18) & 63));
+        buf_append_byte($out, byte_at(_B64_CHARS, ($triple >> 12) & 63));
+        if ($rem > 1) {
+            buf_append_byte($out, byte_at(_B64_CHARS, ($triple >> 6) & 63));
+        } else {
+            buf_append_byte($out, 61); // '='
+        }
+        if ($rem > 2) {
+            buf_append_byte($out, byte_at(_B64_CHARS, $triple & 63));
+        } else {
+            buf_append_byte($out, 61); // '='
+        }
+        $i += 3;
+    }
+    return buf_to_string($out);
+}
+
+function _b64_val(int $c): int {
+    if ($c >= 65 && $c <= 90) { return $c - 65; }
+    if ($c >= 97 && $c <= 122) { return $c - 71; }
+    if ($c >= 48 && $c <= 57) { return $c + 4; }
+    if ($c == 43) { return 62; }
+    if ($c == 47) { return 63; }
+    return -1;
+}
+
+function base64_decode(string $str): string {
+    int $len = strlen($str);
+    if ($len == 0) { return ""; }
+    buf $out = buf_alloc(($len / 4) * 3 + 4);
+    int $i = 0;
+    while ($i + 3 < $len) {
+        int $c0 = byte_at($str, $i);
+        int $c1 = byte_at($str, $i + 1);
+        int $c2 = byte_at($str, $i + 2);
+        int $c3 = byte_at($str, $i + 3);
+        int $v0 = _b64_val($c0);
+        int $v1 = _b64_val($c1);
+        if ($v0 < 0 || $v1 < 0) { break; }
+        int $v2 = 0;
+        int $v3 = 0;
+        if ($c2 != 61) { $v2 = _b64_val($c2); }
+        if ($c3 != 61) { $v3 = _b64_val($c3); }
+        int $triple = ($v0 << 18) | ($v1 << 12) | ($v2 << 6) | $v3;
+        buf_append_byte($out, ($triple >> 16) & 255);
+        if ($c2 != 61) { buf_append_byte($out, ($triple >> 8) & 255); }
+        if ($c3 != 61) { buf_append_byte($out, $triple & 255); }
+        $i += 4;
+    }
+    return buf_to_string($out);
+}
+
+function urlencode(string $str): string {
+    string $hex = "0123456789ABCDEF";
+    int $len = strlen($str);
+    buf $out = buf_alloc($len * 3 + 8);
+    int $i = 0;
+    while ($i < $len) {
+        int $b = byte_at($str, $i);
+        bool $safe = ($b >= 65 && $b <= 90) || ($b >= 97 && $b <= 122) || ($b >= 48 && $b <= 57) || $b == 45 || $b == 95 || $b == 46 || $b == 126;
+        if ($safe) {
+            buf_append_byte($out, $b);
+        } elseif ($b == 32) {
+            buf_append_byte($out, 43); // '+'
+        } else {
+            buf_append_byte($out, 37); // '%'
+            buf_append_byte($out, byte_at($hex, ($b >> 4) & 15));
+            buf_append_byte($out, byte_at($hex, $b & 15));
+        }
+        $i++;
+    }
+    return buf_to_string($out);
+}
+
+function _hex_nibble(int $c): int {
+    if ($c >= 48 && $c <= 57) { return $c - 48; }
+    if ($c >= 65 && $c <= 70) { return $c - 55; }
+    if ($c >= 97 && $c <= 102) { return $c - 87; }
+    return -1;
+}
+
+function urldecode(string $str): string {
+    int $len = strlen($str);
+    buf $out = buf_alloc($len + 8);
+    int $i = 0;
+    while ($i < $len) {
+        int $b = byte_at($str, $i);
+        if ($b == 43) {
+            buf_append_byte($out, 32);
+            $i++;
+        } elseif ($b == 37 && $i + 2 < $len) {
+            int $hi = _hex_nibble(byte_at($str, $i + 1));
+            int $lo = _hex_nibble(byte_at($str, $i + 2));
+            if ($hi >= 0 && $lo >= 0) {
+                buf_append_byte($out, ($hi << 4) | $lo);
+                $i += 3;
+            } else {
+                buf_append_byte($out, $b);
+                $i++;
+            }
+        } else {
+            buf_append_byte($out, $b);
+            $i++;
+        }
+    }
+    return buf_to_string($out);
+}
+
+function crc32(string $data): int {
+    int $crc = 4294967295; // 0xFFFFFFFF
+    int $len = strlen($data);
+    int $i = 0;
+    while ($i < $len) {
+        $crc = $crc ^ byte_at($data, $i);
+        int $k = 0;
+        while ($k < 8) {
+            if (($crc & 1) != 0) {
+                $crc = (($crc >> 1) & 2147483647) ^ 3988292384; // 0xEDB88320
+            } else {
+                $crc = ($crc >> 1) & 2147483647;
+            }
+            $k++;
+        }
+        $i++;
+    }
+    return ($crc ^ 4294967295) & 4294967295;
+}
+
+function _rotr32(int $x, int $n): int {
+    int $v = $x & 4294967295;
+    return ((($v >> $n) & ((1 << (32 - $n)) - 1)) | ($v << (32 - $n))) & 4294967295;
+}
+
+function _u32_hex(int $v): string {
+    string $hex = "0123456789abcdef";
+    buf $b = buf_alloc(8);
+    int $s = 28;
+    while ($s >= 0) {
+        buf_append_byte($b, byte_at($hex, ($v >> $s) & 15));
+        $s -= 4;
+    }
+    return buf_to_string($b);
+}
+
+function sha256(string $data, bool $binary = false): string {
+    $k = [
+        1116352408, 1899447441, 3049323471, 3921009573, 961987163, 1508970993, 2453635748, 2870763221,
+        3624381080, 310598401, 607225278, 1426881987, 1925078388, 2162078206, 2614888103, 3248222580,
+        3835390401, 4022224774, 264347078, 604807628, 770255983, 1249150122, 1555081692, 1996064986,
+        2554220882, 2821834349, 2952996808, 3210313671, 3336571891, 3584528711, 113926993, 338241895,
+        666307205, 773529912, 1294757372, 1396182291, 1695183700, 1986661051, 2177026350, 2456956037,
+        2730485921, 2820302411, 3259730800, 3345764771, 3516065817, 3600352804, 4094571909, 275423344,
+        430227734, 506948616, 659060556, 883997877, 958139571, 1322822218, 1537002063, 1747873779,
+        1955562222, 2024104815, 2227730452, 2361852424, 2428436474, 2756734187, 3204031479, 3329325298
+    ];
+    int $h0 = 1779033703; int $h1 = 3144134277; int $h2 = 1013904242; int $h3 = 2773480762;
+    int $h4 = 1359893119; int $h5 = 2600822924; int $h6 = 528734635;  int $h7 = 1541459225;
+
+    int $len = strlen($data);
+    int $bit_len = $len * 8;
+    int $pad_len = (($len + 9 + 63) / 64) * 64;
+    buf $msg = buf_alloc($pad_len);
+    buf_append_str($msg, $data);
+    buf_append_byte($msg, 128); // 0x80
+    int $cur = $len + 1;
+    while ($cur < $pad_len - 8) {
+        buf_append_byte($msg, 0);
+        $cur++;
+    }
+    int $s = 56;
+    while ($s >= 0) {
+        buf_append_byte($msg, ($bit_len >> $s) & 255);
+        $s -= 8;
+    }
+    string $padded = buf_to_string($msg);
+
+    int $chunk = 0;
+    while ($chunk < $pad_len) {
+        $w = [];
+        int $i = 0;
+        while ($i < 16) {
+            int $off = $chunk + $i * 4;
+            int $word = (byte_at($padded, $off) << 24) | (byte_at($padded, $off + 1) << 16) | (byte_at($padded, $off + 2) << 8) | byte_at($padded, $off + 3);
+            $w[] = $word & 4294967295;
+            $i++;
+        }
+        while ($i < 64) {
+            int $w15 = $w[$i - 15];
+            int $w2 = $w[$i - 2];
+            int $s0 = _rotr32($w15, 7) ^ _rotr32($w15, 18) ^ (($w15 >> 3) & 536870911);
+            int $s1 = _rotr32($w2, 17) ^ _rotr32($w2, 19) ^ (($w2 >> 10) & 4194303);
+            $w[] = ($w[$i - 16] + $s0 + $w[$i - 7] + $s1) & 4294967295;
+            $i++;
+        }
+
+        int $a = $h0; int $b = $h1; int $c = $h2; int $d = $h3;
+        int $e = $h4; int $f = $h5; int $g = $h6; int $h = $h7;
+
+        $i = 0;
+        while ($i < 64) {
+            int $S1 = _rotr32($e, 6) ^ _rotr32($e, 11) ^ _rotr32($e, 25);
+            int $ch = ($e & $f) ^ ((~$e) & $g);
+            int $temp1 = ($h + $S1 + $ch + $k[$i] + $w[$i]) & 4294967295;
+            int $S0 = _rotr32($a, 2) ^ _rotr32($a, 13) ^ _rotr32($a, 22);
+            int $maj = ($a & $b) ^ ($a & $c) ^ ($b & $c);
+            int $temp2 = ($S0 + $maj) & 4294967295;
+
+            $h = $g; $g = $f; $f = $e;
+            $e = ($d + $temp1) & 4294967295;
+            $d = $c; $c = $b; $b = $a;
+            $a = ($temp1 + $temp2) & 4294967295;
+            $i++;
+        }
+
+        $h0 = ($h0 + $a) & 4294967295; $h1 = ($h1 + $b) & 4294967295;
+        $h2 = ($h2 + $c) & 4294967295; $h3 = ($h3 + $d) & 4294967295;
+        $h4 = ($h4 + $e) & 4294967295; $h5 = ($h5 + $f) & 4294967295;
+        $h6 = ($h6 + $g) & 4294967295; $h7 = ($h7 + $h) & 4294967295;
+        $chunk += 64;
+    }
+
+    if ($binary) {
+        buf $raw = buf_alloc(32);
+        $hs = [$h0, $h1, $h2, $h3, $h4, $h5, $h6, $h7];
+        int $j = 0;
+        while ($j < 8) {
+            int $v = $hs[$j];
+            buf_append_byte($raw, ($v >> 24) & 255);
+            buf_append_byte($raw, ($v >> 16) & 255);
+            buf_append_byte($raw, ($v >> 8) & 255);
+            buf_append_byte($raw, $v & 255);
+            $j++;
+        }
+        return buf_to_string($raw);
+    }
+    return _u32_hex($h0) . _u32_hex($h1) . _u32_hex($h2) . _u32_hex($h3) . _u32_hex($h4) . _u32_hex($h5) . _u32_hex($h6) . _u32_hex($h7);
+}
+
+function hmac_sha256(string $data, string $key, bool $binary = false): string {
+    string $k = $key;
+    if (strlen($k) > 64) { $k = sha256($k, true); }
+    buf $ipad = buf_alloc(64);
+    buf $opad = buf_alloc(64);
+    int $i = 0;
+    while ($i < 64) {
+        int $kb = 0;
+        if ($i < strlen($k)) { $kb = byte_at($k, $i); }
+        buf_append_byte($ipad, $kb ^ 54); // 0x36
+        buf_append_byte($opad, $kb ^ 92); // 0x5C
+        $i++;
+    }
+    string $inner = sha256(buf_to_string($ipad) . $data, true);
+    return sha256(buf_to_string($opad) . $inner, $binary);
+}
+
+function_raw random_bytes(int $length): string {
+    if ($length <= 0) { return ""; }
+    int $ptr = __alloc($length);
+    int $got = __axp_sys(AXP_SYS_GETRANDOM, $ptr, $length, 0);
+    if ($got <= 0) { return ""; }
+    return __make_string($ptr, $got);
+}
+
+function bin2hex(string $data): string {
+    string $hex = "0123456789abcdef";
+    int $len = strlen($data);
+    buf $out = buf_alloc($len * 2);
+    int $i = 0;
+    while ($i < $len) {
+        int $b = byte_at($data, $i);
+        buf_append_byte($out, byte_at($hex, ($b >> 4) & 15));
+        buf_append_byte($out, byte_at($hex, $b & 15));
+        $i++;
+    }
+    return buf_to_string($out);
+}

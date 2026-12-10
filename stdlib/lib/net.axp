@@ -1,0 +1,145 @@
+// stdlib/lib/net.axp
+// TCP Socket & Networking primitives built directly on Tầng 1 AXP_SYS_* (0..27)
+
+const AF_INET        = 2;
+const SOCK_STREAM    = 1;
+const SOCK_NONBLOCK  = 2048;
+const SOCK_CLOEXEC   = 524288;
+const IPPROTO_TCP    = 6;
+
+const SOL_SOCKET     = 1;
+const SO_REUSEADDR   = 2;
+const SO_REUSEPORT   = 15;
+const TCP_NODELAY    = 1;
+
+const SHUT_RD        = 0;
+const SHUT_WR        = 1;
+const SHUT_RDWR      = 2;
+
+// Parse IPv4 dotted quad "127.0.0.1" -> u32 in network byte order (big-endian)
+function ipv4_parse(string $ip): int {
+    $parts = explode(".", $ip);
+    if (count($parts) != 4) { return 0; }
+    int $b0 = intval($parts[0]) & 255;
+    int $b1 = intval($parts[1]) & 255;
+    int $b2 = intval($parts[2]) & 255;
+    int $b3 = intval($parts[3]) & 255;
+    // Little-endian memory layout of network-order bytes [b0, b1, b2, b3]
+    return $b0 | ($b1 << 8) | ($b2 << 16) | ($b3 << 24);
+}
+
+// Format u32 network-order IPv4 -> "a.b.c.d"
+function ipv4_format(int $ip): string {
+    int $b0 = $ip & 255;
+    int $b1 = ($ip >> 8) & 255;
+    int $b2 = ($ip >> 16) & 255;
+    int $b3 = ($ip >> 24) & 255;
+    return "" . $b0 . "." . $b1 . "." . $b2 . "." . $b3;
+}
+
+// Allocate and pack 16-byte Linux struct sockaddr_in in current arena
+function_raw sockaddr_in_pack(string $ip, int $port): int {
+    int $ptr = __alloc(16);
+    int $i = 0;
+    while ($i < 16) {
+        __poke8($ptr + $i, 0);
+        $i++;
+    }
+    // sin_family = AF_INET (2) (u16 LE)
+    __poke8($ptr + 0, AF_INET);
+    __poke8($ptr + 1, 0);
+    // sin_port = htons(port) (u16 BE)
+    __poke8($ptr + 2, ($port >> 8) & 255);
+    __poke8($ptr + 3, $port & 255);
+    // sin_addr = s_addr (u32 network order)
+    int $addr = ipv4_parse($ip);
+    __poke8($ptr + 4, $addr & 255);
+    __poke8($ptr + 5, ($addr >> 8) & 255);
+    __poke8($ptr + 6, ($addr >> 16) & 255);
+    __poke8($ptr + 7, ($addr >> 24) & 255);
+    return $ptr;
+}
+
+function_raw setsockopt_int(int $fd, int $level, int $optname, int $val): int {
+    int $optptr = __alloc(4);
+    __poke32($optptr, $val);
+    return __axp_sys(AXP_SYS_SETSOCKOPT, $fd, $level, $optname, $optptr, 4);
+}
+
+// Create, configure (SO_REUSEADDR + SO_REUSEPORT), bind and listen on IPv4 TCP port
+function_raw tcp_listen(string $host, int $port, int $backlog = 1024): int {
+    int $fd = __axp_sys(AXP_SYS_SOCKET, AF_INET, SOCK_STREAM | SOCK_CLOEXEC, IPPROTO_TCP);
+    if ($fd < 0) { return $fd; }
+
+    setsockopt_int($fd, SOL_SOCKET, SO_REUSEADDR, 1);
+    setsockopt_int($fd, SOL_SOCKET, SO_REUSEPORT, 1);
+
+    int $addr = sockaddr_in_pack($host, $port);
+    int $rc = __axp_sys(AXP_SYS_BIND, $fd, $addr, 16);
+    if ($rc < 0) {
+        __axp_sys(AXP_SYS_CLOSE, $fd, 0, 0);
+        return $rc;
+    }
+
+    $rc = __axp_sys(AXP_SYS_LISTEN, $fd, $backlog);
+    if ($rc < 0) {
+        __axp_sys(AXP_SYS_CLOSE, $fd, 0, 0);
+        return $rc;
+    }
+    return $fd;
+}
+
+// Accept client connection; returns client fd (< 0 on error / -EAGAIN)
+function_raw tcp_accept(int $server_fd, int $nonblock = 0): int {
+    int $addr = __alloc(16);
+    int $lenptr = __alloc(4);
+    __poke32($lenptr, 16);
+    int $flags = SOCK_CLOEXEC;
+    if ($nonblock != 0) { $flags = $flags | SOCK_NONBLOCK; }
+    int $cfd = __axp_sys(AXP_SYS_ACCEPT, $server_fd, $addr, $lenptr, $flags);
+    if ($cfd >= 0) {
+        setsockopt_int($cfd, IPPROTO_TCP, TCP_NODELAY, 1);
+    }
+    return $cfd;
+}
+
+// Connect outbound TCP client socket (for MySQL, Redis, HTTP client)
+function_raw tcp_connect(string $host, int $port): int {
+    int $fd = __axp_sys(AXP_SYS_SOCKET, AF_INET, SOCK_STREAM | SOCK_CLOEXEC, IPPROTO_TCP);
+    if ($fd < 0) { return $fd; }
+    int $addr = sockaddr_in_pack($host, $port);
+    int $rc = __axp_sys(AXP_SYS_CONNECT, $fd, $addr, 16);
+    if ($rc < 0) {
+        __axp_sys(AXP_SYS_CLOSE, $fd, 0, 0);
+        return $rc;
+    }
+    setsockopt_int($fd, IPPROTO_TCP, TCP_NODELAY, 1);
+    return $fd;
+}
+
+function_raw tcp_read(int $fd, int $max_bytes = 65536): string {
+    int $ptr = __alloc($max_bytes);
+    int $n = __axp_sys(AXP_SYS_READ, $fd, $ptr, $max_bytes);
+    if ($n <= 0) { return ""; }
+    return __make_string($ptr, $n);
+}
+
+function_raw tcp_write(int $fd, string $data): int {
+    int $total = strlen($data);
+    int $ptr = __str_ptr($data);
+    int $sent = 0;
+    while ($sent < $total) {
+        int $n = __axp_sys(AXP_SYS_WRITE, $fd, $ptr + $sent, $total - $sent);
+        if ($n <= 0) {
+            if ($sent > 0) { return $sent; }
+            return $n;
+        }
+        $sent += $n;
+    }
+    return $sent;
+}
+
+function_raw tcp_close(int $fd): void {
+    __axp_sys(AXP_SYS_SHUTDOWN, $fd, SHUT_RDWR, 0);
+    __axp_sys(AXP_SYS_CLOSE, $fd, 0, 0);
+}

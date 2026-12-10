@@ -1,0 +1,60 @@
+// stdlib/lib/php_mbstring.axp
+// UTF-8 Multibyte string support (php-mbstring equivalent)
+
+function _utf8_seq_len(int $b): int {
+    if (($b & 128) == 0) { return 1; }
+    if (($b & 224) == 192) { return 2; }
+    if (($b & 240) == 224) { return 3; }
+    if (($b & 248) == 240) { return 4; }
+    return 1;
+}
+
+function mb_strlen(string $str): int {
+    int $blen = strlen($str);
+    int $i = 0;
+    int $chars = 0;
+    while ($i < $blen) {
+        int $b = byte_at($str, $i);
+        $i += _utf8_seq_len($b);
+        $chars++;
+    }
+    return $chars;
+}
+
+function mb_substr(string $str, int $start, int $length = -1): string {
+    int $blen = strlen($str);
+    int $total_chars = mb_strlen($str);
+    if ($start < 0) { $start = $total_chars + $start; }
+    if ($start < 0) { $start = 0; }
+    if ($start >= $total_chars || $length == 0) { return ""; }
+
+    int $end_char = $total_chars;
+    if ($length > 0 && $start + $length < $end_char) {
+        $end_char = $start + $length;
+    }
+
+    int $i = 0;
+    int $c = 0;
+    int $byte_start = 0;
+    int $byte_end = $blen;
+    while ($i < $blen) {
+        if ($c == $start) { $byte_start = $i; }
+        if ($c == $end_char) { $byte_end = $i; break; }
+        $i += _utf8_seq_len(byte_at($str, $i));
+        $c++;
+    }
+    return substr($str, $byte_start, $byte_end - $byte_start);
+}
+
+function mb_strpos(string $haystack, string $needle, int $offset = 0): int {
+    int $nlen = strlen($needle);
+    if ($nlen == 0) { return $offset; }
+    int $total = mb_strlen($haystack);
+    int $c = $offset;
+    while ($c < $total) {
+        string $sub = mb_substr($haystack, $c, -1);
+        if (str_starts_with($sub, $needle)) { return $c; }
+        $c++;
+    }
+    return -1;
+}

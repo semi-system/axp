@@ -1,0 +1,71 @@
+// stdlib/lib/php_xml.axp
+// Pure AXP XML parser (simplexml_load_string -> associative tree)
+
+function _xml_parse_node(string $xml, int $pos, int $len): array {
+    while ($pos < $len) {
+        int $lt = strpos(substr($xml, $pos, $len - $pos), "<");
+        if ($lt < 0) { break; }
+        $pos += $lt;
+        // Skip <?xml ...?> or <!-- ... -->
+        if ($pos + 1 < $len && byte_at($xml, $pos + 1) == 63) {
+            int $end_pi = strpos(substr($xml, $pos, $len - $pos), "?>");
+            if ($end_pi < 0) { break; }
+            $pos += $end_pi + 2;
+            continue;
+        }
+        if ($pos + 3 < $len && substr($xml, $pos, 4) == "<!--") {
+            int $end_c = strpos(substr($xml, $pos, $len - $pos), "-->");
+            if ($end_c < 0) { break; }
+            $pos += $end_c + 3;
+            continue;
+        }
+        if ($pos + 1 < $len && byte_at($xml, $pos + 1) == 47) {
+            return ["ok" => false, "pos" => $pos];
+        }
+
+        int $gt = strpos(substr($xml, $pos, $len - $pos), ">");
+        if ($gt < 0) { break; }
+        string $tag_inside = trim(substr($xml, $pos + 1, $gt - 1));
+        $pos += $gt + 1;
+
+        bool $self_close = str_ends_with($tag_inside, "/");
+        if ($self_close) {
+            $tag_inside = trim(substr($tag_inside, 0, strlen($tag_inside) - 1));
+        }
+        int $sp = strpos($tag_inside, " ");
+        string $tag = $tag_inside;
+        if ($sp > 0) { $tag = substr($tag_inside, 0, $sp); }
+
+        $node = ["_tag" => $tag, "_text" => "", "_children" => []];
+        if ($self_close) {
+            return ["ok" => true, "node" => $node, "pos" => $pos];
+        }
+
+        string $close_tag = "</" . $tag . ">";
+        while ($pos < $len) {
+            if (str_starts_with(substr($xml, $pos, $len - $pos), $close_tag)) {
+                $pos += strlen($close_tag);
+                return ["ok" => true, "node" => $node, "pos" => $pos];
+            }
+            if (byte_at($xml, $pos) == 60) {
+                $child = _xml_parse_node($xml, $pos, $len);
+                if (!$child["ok"]) { break; }
+                $node["_children"][] = $child["node"];
+                $pos = $child["pos"];
+            } else {
+                int $next_lt = strpos(substr($xml, $pos, $len - $pos), "<");
+                if ($next_lt < 0) { $next_lt = $len - $pos; }
+                $node["_text"] = $node["_text"] . substr($xml, $pos, $next_lt);
+                $pos += $next_lt;
+            }
+        }
+        return ["ok" => true, "node" => $node, "pos" => $pos];
+    }
+    return ["ok" => false, "pos" => $pos];
+}
+
+function simplexml_load_string(string $data) {
+    $res = _xml_parse_node($data, 0, strlen($data));
+    if (!$res["ok"]) { return null; }
+    return $res["node"];
+}

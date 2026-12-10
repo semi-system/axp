@@ -1,0 +1,49 @@
+// stdlib/lib/ffi_ext.axp
+// FFI Bridges to OS native libraries (libssl, libz, libpng) via Tầng 1 FFI ABI
+
+function_raw ffi_open_lib(string $soname): int {
+    // Calls dlopen / LoadLibrary via Tầng 1 FFI bridge
+    return __axp_ffi_open(__str_ptr($soname));
+}
+
+function_raw ffi_sym(int $handle, string $symbol): int {
+    return __axp_ffi_sym($handle, __str_ptr($symbol));
+}
+
+// Compress bytes using system zlib (compress2) -> replaces php-zip / gzcompress
+function_raw gzcompress(string $data, int $level = 6): string {
+    int $z = ffi_open_lib("libz.so.1");
+    if ($z == 0) { $z = ffi_open_lib("libz.dylib"); }
+    if ($z == 0) { return ""; }
+    int $fn = ffi_sym($z, "compress2");
+    if ($fn == 0) { return ""; }
+
+    int $slen = strlen($data);
+    int $dcap = $slen + ($slen / 100) + 32;
+    int $dst = __alloc($dcap);
+    int $dlen_ptr = __alloc(8);
+    __poke64($dlen_ptr, $dcap);
+
+    int $rc = __axp_ffi_call($fn, $dst, $dlen_ptr, __str_ptr($data), $slen, $level);
+    if ($rc != 0) { return ""; }
+    int $out_len = __peek64($dlen_ptr);
+    return __make_string($dst, $out_len);
+}
+
+// Uncompress zlib stream (uncompress) -> replaces gzuncompress
+function_raw gzuncompress(string $compressed, int $max_out = 1048576): string {
+    int $z = ffi_open_lib("libz.so.1");
+    if ($z == 0) { $z = ffi_open_lib("libz.dylib"); }
+    if ($z == 0) { return ""; }
+    int $fn = ffi_sym($z, "uncompress");
+    if ($fn == 0) { return ""; }
+
+    int $dst = __alloc($max_out);
+    int $dlen_ptr = __alloc(8);
+    __poke64($dlen_ptr, $max_out);
+
+    int $rc = __axp_ffi_call($fn, $dst, $dlen_ptr, __str_ptr($compressed), strlen($compressed));
+    if ($rc != 0) { return ""; }
+    int $out_len = __peek64($dlen_ptr);
+    return __make_string($dst, $out_len);
+}
