@@ -78,10 +78,9 @@ _start:
     ldr     x21, [x9, #8]
     cmp     x21, #0
     b.eq    .Lbad_payload
-    sub     x10, x20, #16
-    cmp     x21, x10
+    cmp     x21, x20
     b.hs    .Lbad_payload
-    sub     x20, x10, x21
+    sub     x20, x20, x21
 
     mov     x0, x19
     mov     x1, x20
