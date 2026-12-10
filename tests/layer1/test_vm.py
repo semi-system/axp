@@ -225,7 +225,12 @@ def test_no_leak():
     before = memory_use()
     for _ in range(500):
         run(code)
-    check("không rò rỉ sau 500 lần chạy", memory_use() - before < LEAK_LIMIT, True)
+    first = memory_use() - before
+    for _ in range(1000):
+        run(code)
+    total = memory_use() - before
+    print(f"     bộ nhớ tăng: {first} byte sau 500 lần, {total} byte sau 1500 lần")
+    check("không rò rỉ sau 500 lần chạy", first < LEAK_LIMIT, True)
 
 
 def test_verifier():
