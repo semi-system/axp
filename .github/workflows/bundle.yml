@@ -101,20 +101,27 @@ jobs:
           name: release-build-inputs
           path: build
 
-      - name: Install build tools (Linux)
-        if: runner.os == 'Linux'
+      - name: Install build tools (Linux x86_64)
+        if: matrix.target == 'linux-x86_64'
         run: |
           sudo apt-get update
           sudo apt-get install -y fasm build-essential
 
-      - name: Install build tools (macOS)
-        if: runner.os == 'macOS'
-        run: brew install fasm
+      - name: Install build tools (Linux ARM64)
+        if: matrix.target == 'linux-arm64'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y build-essential
 
       - name: Install FASM (Windows x64)
         if: matrix.target == 'windows-x86_64'
         shell: pwsh
-        run: choco install fasm -y
+        run: |
+          $archive = Join-Path $env:RUNNER_TEMP 'fasmw17332.zip'
+          $destination = Join-Path $env:RUNNER_TEMP 'fasm'
+          Invoke-WebRequest -Uri 'https://flatassembler.net/fasmw17332.zip' -OutFile $archive
+          Expand-Archive -Path $archive -DestinationPath $destination
+          "$destination" >> $env:GITHUB_PATH
 
       - name: Build Linux runtime
         if: runner.os == 'Linux'
@@ -173,7 +180,8 @@ jobs:
           cp -r stdlib/lib "dist/${BUNDLE}/lib/stdlib/lib"
           cp -r spec "dist/${BUNDLE}/lib/spec"
           cp -r stdlib/examples "dist/${BUNDLE}/examples"
-          cp README.md stdlib/README.md "dist/${BUNDLE}/"
+          cp README.md "dist/${BUNDLE}/README.md"
+          cp stdlib/README.md "dist/${BUNDLE}/STDLIB.md"
 
           if [ "${{ runner.os }}" = "Windows" ]; then
             cp stdlib/axp.cmd "dist/${BUNDLE}/axp.cmd"
