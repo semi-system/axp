@@ -386,7 +386,8 @@ def test_fiber_speed():
         t = time.perf_counter()
         rc = run_ex(buf, len(blob), None, 0)
         best = min(best, (time.perf_counter() - t) * 1000)
-    limit = float(os.environ.get("AXP_FIBER_MAX_MS", "20"))
+    # tiêu chí: 1.000.000 lần switch < 20 ms; bài này chạy 2.000.000 lần
+    limit = float(os.environ.get("AXP_FIBER_MAX_MS", "40"))
     print(f"     2.000.000 switch: {best:.2f} ms (giới hạn {limit:g} ms)")
     check("fiber ping-pong đúng", rc, 0)
     check("fiber ping-pong đủ nhanh", best < limit, True)
