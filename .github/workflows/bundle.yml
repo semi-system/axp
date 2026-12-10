@@ -175,6 +175,7 @@ jobs:
           esac
           cp README.md "dist/${BUNDLE}/README.md"
           cp stdlib/README.md "dist/${BUNDLE}/STDLIB.md"
+          cp USAGE.md "dist/${BUNDLE}/USAGE.md"
 
           if [ "${{ runner.os }}" = "Windows" ]; then
             cp stdlib/axp.cmd "dist/${BUNDLE}/axp.cmd"
