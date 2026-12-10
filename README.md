@@ -24,6 +24,8 @@ Layer 2 (compiler, standard library) and Layer 3 have not been started.
 | macOS ARM64 | clang | libSystem | kqueue |
 | macOS x86-64 | FASM + `tools/elf2macho.py` | libSystem | kqueue |
 
+**macOS ARM64 is currently not tested in CI.** GitHub-hosted `macos-15` runners are capacity constrained and jobs stayed queued; QEMU cannot replace them (user mode runs Linux binaries only). The port last passed CI at commit `8882e75`; later changes to it only touched comments. Run the macOS ARM64 commands below on a real Mac to verify.
+
 32-bit x86 is not supported (the design is 64-bit). The `CLONE3`, `WAITID` and `URING_*` logical syscalls exist only on Linux; elsewhere they return `-ENOSYS`.
 
 ## Build and test

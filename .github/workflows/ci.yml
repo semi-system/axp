@@ -92,7 +92,11 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - { arch: arm64, runner: macos-15, jit: jit_arm64.axbc, fiber_ms: 40 }
+          # macOS ARM64 is not run in CI: GitHub-hosted macos-15 runners are capacity
+          # constrained and jobs sat in the queue without being picked up. QEMU cannot
+          # stand in (user mode runs Linux binaries only). The port last passed CI at
+          # commit 8882e75. To re-enable, restore this entry:
+          # - { arch: arm64, runner: macos-15, jit: jit_arm64.axbc, fiber_ms: 40 }
           # GitHub's virtualized Intel Mac is slow: about 55 ms measured
           - { arch: x86_64, runner: macos-15-intel, jit: jit.axbc, fiber_ms: 100 }
     runs-on: ${{ matrix.runner }}
