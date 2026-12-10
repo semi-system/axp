@@ -31,11 +31,10 @@ report() {  # status name detail
     if [ "$1" -eq 0 ]; then echo "PASS $2"; else echo "FAIL $2 $3"; failures=$((failures + 1)); fi
 }
 
-sh tools/embed-stdlib.sh --check
-report $? "embedded stdlib matches source modules" ""
+sh tools/embed-stdlib.sh "$work/embedded_stdlib.axp"
 
 compile_compiler() {  # image output
-    "$runner" "$1" --root stdlib build stdlib/compiler/*.axp -o "$2"
+    "$runner" "$1" --root stdlib build stdlib/compiler/*.axp "$work/embedded_stdlib.axp" -o "$2"
 }
 compile_compiler stdlib/seed/axpc.axbc "$work/stage1.axbc"
 report $? "the seed compiles the compiler" ""

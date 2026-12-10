@@ -177,6 +177,7 @@ clean:
 # that the seed is what the new compiler produces itself)
 .PHONY: seed
 seed: $(OUT)/axp-runner $(OUT)/libaxp.so
-	sh tools/embed-stdlib.sh
-	$(RUN) $(OUT)/axp-runner stdlib/seed/axpc.axbc --root stdlib build stdlib/compiler/*.axp -o $(OUT)/axpc.axbc
-	$(RUN) $(OUT)/axp-runner $(OUT)/axpc.axbc --root stdlib build stdlib/compiler/*.axp -o stdlib/seed/axpc.axbc
+	sh tools/embed-stdlib.sh $(OUT)/embedded_stdlib.axp
+	$(RUN) $(OUT)/axp-runner stdlib/seed/axpc.axbc --root stdlib build stdlib/compiler/*.axp $(OUT)/embedded_stdlib.axp -o $(OUT)/axpc.axbc
+	$(RUN) $(OUT)/axp-runner $(OUT)/axpc.axbc --root stdlib build stdlib/compiler/*.axp $(OUT)/embedded_stdlib.axp -o stdlib/seed/axpc.axbc
+	rm -f $(OUT)/embedded_stdlib.axp

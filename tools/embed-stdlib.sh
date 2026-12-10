@@ -2,13 +2,17 @@
 set -eu
 
 root=$(CDPATH= cd -- "$(dirname "$0")/.." && pwd)
-target=$root/stdlib/compiler/embedded_stdlib.axp
-mode=${1-}
+output=${1-}
 
-if [ "$#" -gt 1 ] || { [ -n "$mode" ] && [ "$mode" != "--check" ]; }; then
-    echo "usage: sh tools/embed-stdlib.sh [--check]" >&2
+if [ "$#" -ne 1 ] || [ -z "$output" ]; then
+    echo "usage: sh tools/embed-stdlib.sh OUTPUT" >&2
     exit 2
 fi
+
+case "$output" in
+    /*|[A-Za-z]:*) ;;
+    *) output=$root/$output ;;
+esac
 
 temporary=$(mktemp)
 cleanup() {
@@ -33,16 +37,7 @@ trap cleanup EXIT HUP INT TERM
     printf '    ];\n}\n'
 } >"$temporary"
 
-if [ "$mode" = "--check" ]; then
-    if cmp -s "$temporary" "$target"; then
-        echo "embedded standard library is up to date"
-        exit 0
-    fi
-    echo "embedded standard library is stale; run: sh tools/embed-stdlib.sh" >&2
-    exit 1
-fi
-
-if ! cmp -s "$temporary" "$target"; then
-    mv "$temporary" "$target"
+if ! cmp -s "$temporary" "$output"; then
+    mv "$temporary" "$output"
     temporary=
 fi
