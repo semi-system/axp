@@ -1,0 +1,145 @@
+name: Release AXP
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: 'Release tag (e.g. v0.3.0)'
+        required: true
+        default: 'v0.3.0'
+
+permissions:
+  contents: write
+
+jobs:
+  build-bundles:
+    name: Build (${{ matrix.target }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - target: linux-x86_64
+            os: ubuntu-latest
+            rt_bin: axp-rt
+            ext: tar.gz
+          - target: linux-arm64
+            os: ubuntu-24.04-arm
+            rt_bin: axp-rt
+            ext: tar.gz
+          - target: macos-x86_64
+            os: macos-13
+            rt_bin: axp-rt
+            ext: tar.gz
+          - target: macos-arm64
+            os: macos-14
+            rt_bin: axp-rt
+            ext: tar.gz
+          - target: windows-x86_64
+            os: windows-latest
+            rt_bin: axp-rt.exe
+            ext: zip
+          - target: windows-arm64
+            os: windows-11-arm
+            rt_bin: axp-rt.exe
+            ext: zip
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install build tools (Linux)
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y fasm build-essential
+
+      - name: Install build tools (macOS)
+        if: runner.os == 'macOS'
+        run: |
+          brew install fasm
+
+      - name: Install build tools (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          choco install fasm -y
+
+      - name: Build Layer 1 Runtime & Run Tests
+        shell: bash
+        run: |
+          make all
+          bash tests/layer1/run.sh
+          bash stdlib/tests/run.sh
+
+      - name: Package Portable Bundle
+        shell: bash
+        run: |
+          TAG="${GITHUB_REF_NAME:-${{ github.event.inputs.tag }}}"
+          BUNDLE="axp-${TAG}-${{ matrix.target }}"
+          mkdir -p "dist/${BUNDLE}/bin" "dist/${BUNDLE}/lib"
+
+          # Copy Layer 1 Runtime binary
+          cp "build/${{ matrix.rt_bin }}" "dist/${BUNDLE}/bin/${{ matrix.rt_bin }}"
+
+          # Copy Self-Hosted Compiler bytecode & Stdlib
+          cp stdlib/seed/axpc.axbc "dist/${BUNDLE}/lib/axpc.axbc"
+          cp -r stdlib/lib "dist/${BUNDLE}/lib/stdlib"
+          cp -r stdlib/examples "dist/${BUNDLE}/examples"
+          cp README.md "dist/${BUNDLE}/README.md"
+
+          # Copy CLI Wrapper
+          if [ "${{ runner.os }}" = "Windows" ]; then
+            cp stdlib/axp.cmd "dist/${BUNDLE}/axp.cmd"
+          else
+            cp stdlib/axp "dist/${BUNDLE}/axp"
+            chmod +x "dist/${BUNDLE}/axp" "dist/${BUNDLE}/bin/${{ matrix.rt_bin }}"
+          fi
+
+          # Archive
+          cd dist
+          if [ "${{ matrix.ext }}" = "zip" ]; then
+            7z a -tzip "${BUNDLE}.zip" "${BUNDLE}"
+          else
+            tar -czf "${BUNDLE}.tar.gz" "${BUNDLE}"
+          fi
+
+      - name: Upload artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: bundle-${{ matrix.target }}
+          path: |
+            dist/*.tar.gz
+            dist/*.zip
+
+  publish-release:
+    name: Publish GitHub Release
+    needs: build-bundles
+    runs-on: ubuntu-latest
+    steps:
+      - name: Download all artifacts
+        uses: actions/download-artifact@v4
+        with:
+          path: release-assets
+          merge-multiple: true
+
+      - name: Generate SHA256SUMS
+        working-directory: release-assets
+        run: |
+          sha256sum *.tar.gz *.zip > SHA256SUMS
+
+      - name: Create GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ github.ref_name || github.event.inputs.tag }}
+          name: AXP ${{ github.ref_name || github.event.inputs.tag }}
+          generate_release_notes: true
+          draft: false
+          prerelease: false
+          files: |
+            release-assets/*.tar.gz
+            release-assets/*.zip
+            release-assets/SHA256SUMS
