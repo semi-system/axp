@@ -24,5 +24,6 @@ for exe in runner:axp-runner native_fiber:native-fiber; do
     $LINK -Xlinker -entry:main -Xlinker -subsystem:console \
         -o "$out/${exe#*:}.exe" "$out/${exe%:*}.obj" "$out/libaxp.lib" -lkernel32
 done
-$LINK -Xlinker -entry:main -Xlinker -subsystem:console -o "$out/testhost.exe" "$out/testhost.obj" \n    "$out/libaxp.lib" "$out/ffitest.lib" -lkernel32
+$LINK -Xlinker -entry:main -Xlinker -subsystem:console -o "$out/testhost.exe" "$out/testhost.obj" \
+    "$out/libaxp.lib" "$out/ffitest.lib" -lkernel32
 ls "$out"
