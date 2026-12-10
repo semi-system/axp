@@ -1,20 +1,8 @@
 // stdlib/lib/net.axp
 // TCP Socket & Networking primitives built directly on Tầng 1 AXP_SYS_* (0..27)
-
-const AF_INET        = 2;
-const SOCK_STREAM    = 1;
-const SOCK_NONBLOCK  = 2048;
-const SOCK_CLOEXEC   = 524288;
-const IPPROTO_TCP    = 6;
-
-const SOL_SOCKET     = 1;
-const SO_REUSEADDR   = 2;
-const SO_REUSEPORT   = 15;
-const TCP_NODELAY    = 1;
-
-const SHUT_RD        = 0;
-const SHUT_WR        = 1;
-const SHUT_RDWR      = 2;
+// Linux constants used below: AF_INET=2, SOCK_STREAM=1, SOCK_CLOEXEC=524288,
+// SOCK_NONBLOCK=2048, IPPROTO_TCP=6, SOL_SOCKET=1, SO_REUSEADDR=2, SO_REUSEPORT=15,
+// TCP_NODELAY=1, SHUT_RDWR=2.
 
 // Parse IPv4 dotted quad "127.0.0.1" -> u32 in network byte order (big-endian)
 function ipv4_parse(string $ip): int {
@@ -46,7 +34,7 @@ function_raw sockaddr_in_pack(string $ip, int $port): int {
         $i++;
     }
     // sin_family = AF_INET (2) (u16 LE)
-    __poke8($ptr + 0, AF_INET);
+    __poke8($ptr + 0, 2);
     __poke8($ptr + 1, 0);
     // sin_port = htons(port) (u16 BE)
     __poke8($ptr + 2, ($port >> 8) & 255);
@@ -68,11 +56,11 @@ function_raw setsockopt_int(int $fd, int $level, int $optname, int $val): int {
 
 // Create, configure (SO_REUSEADDR + SO_REUSEPORT), bind and listen on IPv4 TCP port
 function_raw tcp_listen(string $host, int $port, int $backlog = 1024): int {
-    int $fd = __axp_sys(AXP_SYS_SOCKET, AF_INET, SOCK_STREAM | SOCK_CLOEXEC, IPPROTO_TCP);
+    int $fd = __axp_sys(AXP_SYS_SOCKET, 2, 1 | 524288, 6);
     if ($fd < 0) { return $fd; }
 
-    setsockopt_int($fd, SOL_SOCKET, SO_REUSEADDR, 1);
-    setsockopt_int($fd, SOL_SOCKET, SO_REUSEPORT, 1);
+    setsockopt_int($fd, 1, 2, 1);
+    setsockopt_int($fd, 1, 15, 1);
 
     int $addr = sockaddr_in_pack($host, $port);
     int $rc = __axp_sys(AXP_SYS_BIND, $fd, $addr, 16);
@@ -94,18 +82,18 @@ function_raw tcp_accept(int $server_fd, int $nonblock = 0): int {
     int $addr = __alloc(16);
     int $lenptr = __alloc(4);
     __poke32($lenptr, 16);
-    int $flags = SOCK_CLOEXEC;
-    if ($nonblock != 0) { $flags = $flags | SOCK_NONBLOCK; }
+    int $flags = 524288;
+    if ($nonblock != 0) { $flags = $flags | 2048; }
     int $cfd = __axp_sys(AXP_SYS_ACCEPT, $server_fd, $addr, $lenptr, $flags);
     if ($cfd >= 0) {
-        setsockopt_int($cfd, IPPROTO_TCP, TCP_NODELAY, 1);
+        setsockopt_int($cfd, 6, 1, 1);
     }
     return $cfd;
 }
 
 // Connect outbound TCP client socket (for MySQL, Redis, HTTP client)
 function_raw tcp_connect(string $host, int $port): int {
-    int $fd = __axp_sys(AXP_SYS_SOCKET, AF_INET, SOCK_STREAM | SOCK_CLOEXEC, IPPROTO_TCP);
+    int $fd = __axp_sys(AXP_SYS_SOCKET, 2, 1 | 524288, 6);
     if ($fd < 0) { return $fd; }
     int $addr = sockaddr_in_pack($host, $port);
     int $rc = __axp_sys(AXP_SYS_CONNECT, $fd, $addr, 16);
@@ -113,7 +101,7 @@ function_raw tcp_connect(string $host, int $port): int {
         __axp_sys(AXP_SYS_CLOSE, $fd, 0, 0);
         return $rc;
     }
-    setsockopt_int($fd, IPPROTO_TCP, TCP_NODELAY, 1);
+    setsockopt_int($fd, 6, 1, 1);
     return $fd;
 }
 

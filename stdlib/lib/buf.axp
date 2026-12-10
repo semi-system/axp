@@ -41,3 +41,18 @@ function_raw buf_str(buf $buffer): string {
     __copy($copy, __axp_as_int($buffer) + 16, $length);
     return __make_string($copy, $length);
 }
+
+function_raw buf_alloc(int $capacity): buf { return buf_new($capacity); }
+function_raw buf_append_str(buf $buffer, string $text): int { return buf_append($buffer, $text); }
+function_raw buf_to_string(buf $buffer): string { return buf_str($buffer); }
+
+function_raw buf_append_byte(buf $buffer, int $byte): int {
+    int $at = __axp_as_int($buffer);
+    int $capacity = __axp_mem_load($at, AXP_W64);
+    int $length = __axp_mem_load($at + 8, AXP_W64);
+    if ($length >= $capacity) { __panic("buffer is full"); }
+    __axp_mem_store($at + 16 + $length, AXP_W8, $byte & 255);
+    $length++;
+    __axp_mem_store($at + 8, AXP_W64, $length);
+    return $length;
+}

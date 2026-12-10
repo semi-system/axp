@@ -1,0 +1,6 @@
+$values = ["first" => "one", "second" => "two"];
+echo implode(",", array_keys($values)), "|", implode(",", array_values($values)), "\n";
+echo array_search("two", $values), "\n";
+echo "strict=", in_array(1, [1.0], true), "|loose=", in_array(1, [1.0]), "\n";
+echo json_encode($values), "\n";
+echo json_encode(array_values($values)), "\n";

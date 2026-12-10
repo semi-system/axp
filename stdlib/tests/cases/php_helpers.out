@@ -1,0 +1,5 @@
+first,second|one,two
+second
+strict=|loose=1
+{"first":"one","second":"two"}
+["one","two"]

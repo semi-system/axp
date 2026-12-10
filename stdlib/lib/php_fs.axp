@@ -8,41 +8,6 @@ function_raw file_exists(string $filename): bool {
     return true;
 }
 
-function_raw file_get_contents(string $filename): string {
-    int $fd = __axp_sys(AXP_SYS_OPEN, __str_ptr($filename), 0, 0);
-    if ($fd < 0) { return ""; }
-    int $cap = 4 << 20;
-    int $ptr = __alloc($cap);
-    int $len = 0;
-    while ($len < $cap) {
-        int $got = __axp_sys(AXP_SYS_READ, $fd, $ptr + $len, $cap - $len);
-        if ($got <= 0) { break; }
-        $len += $got;
-    }
-    __axp_sys(AXP_SYS_CLOSE, $fd, 0, 0);
-    return __make_string($ptr, $len);
-}
-
-function_raw file_put_contents(string $filename, string $data): int {
-    // O_WRONLY | O_CREAT | O_TRUNC (577 trên Linux/POSIX, được chuẩn hóa qua sys_ids.inc)
-    int $fd = __axp_sys(AXP_SYS_OPEN, __str_ptr($filename), 577, 420);
-    if ($fd < 0) { return -1; }
-    int $total = strlen($data);
-    int $ptr = __str_ptr($data);
-    int $written = 0;
-    while ($written < $total) {
-        int $n = __axp_sys(AXP_SYS_WRITE, $fd, $ptr + $written, $total - $written);
-        if ($n <= 0) { break; }
-        $written += $n;
-    }
-    __axp_sys(AXP_SYS_CLOSE, $fd, 0, 0);
-    return $written;
-}
-
-function_raw unlink(string $filename): bool {
-    return __axp_sys(AXP_SYS_UNLINK, __str_ptr($filename), 0, 0) == 0;
-}
-
 function_raw mkdir(string $directory, int $permissions = 493): bool {
     return __axp_sys(AXP_SYS_MKDIR, __str_ptr($directory), $permissions, 0) == 0;
 }

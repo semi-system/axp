@@ -1,0 +1,13 @@
+function decorate(string $text, string $prefix = "[", string $suffix = "]"): string {
+    return $prefix . $text . $suffix;
+}
+
+function increment(int $value, int $amount = 2): int {
+    return $value + $amount;
+}
+
+function no_result(): void { return; }
+
+no_result();
+echo decorate("axp"), " ", decorate("axp", "<", ">"), "\n";
+echo increment(5), " ", increment(5, 3), "\n";

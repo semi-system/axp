@@ -1,9 +1,8 @@
 // stdlib/lib/php_crypto.axp
 // Base64, URL encoding, CRC32, SHA-256, HMAC-SHA256 & CSPRNG in pure AXP
 
-const _B64_CHARS = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
-
 function base64_encode(string $data): string {
+    string $chars = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
     int $len = strlen($data);
     if ($len == 0) { return ""; }
     buf $out = buf_alloc((($len + 2) / 3) * 4 + 4);
@@ -17,15 +16,15 @@ function base64_encode(string $data): string {
         if ($rem > 2) { $b2 = byte_at($data, $i + 2); }
 
         int $triple = ($b0 << 16) | ($b1 << 8) | $b2;
-        buf_append_byte($out, byte_at(_B64_CHARS, ($triple >> 18) & 63));
-        buf_append_byte($out, byte_at(_B64_CHARS, ($triple >> 12) & 63));
+        buf_append_byte($out, byte_at($chars, ($triple >> 18) & 63));
+        buf_append_byte($out, byte_at($chars, ($triple >> 12) & 63));
         if ($rem > 1) {
-            buf_append_byte($out, byte_at(_B64_CHARS, ($triple >> 6) & 63));
+            buf_append_byte($out, byte_at($chars, ($triple >> 6) & 63));
         } else {
             buf_append_byte($out, 61); // '='
         }
         if ($rem > 2) {
-            buf_append_byte($out, byte_at(_B64_CHARS, $triple & 63));
+            buf_append_byte($out, byte_at($chars, $triple & 63));
         } else {
             buf_append_byte($out, 61); // '='
         }

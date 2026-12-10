@@ -51,32 +51,6 @@ function str_ends_with(string $haystack, string $needle): bool {
     return substr($haystack, $hlen - $nlen, $nlen) == $needle;
 }
 
-function strtolower(string $str): string {
-    int $len = strlen($str);
-    buf $out = buf_alloc($len);
-    int $i = 0;
-    while ($i < $len) {
-        int $b = byte_at($str, $i);
-        if ($b >= 65 && $b <= 90) { $b += 32; }
-        buf_append_byte($out, $b);
-        $i++;
-    }
-    return buf_to_string($out);
-}
-
-function strtoupper(string $str): string {
-    int $len = strlen($str);
-    buf $out = buf_alloc($len);
-    int $i = 0;
-    while ($i < $len) {
-        int $b = byte_at($str, $i);
-        if ($b >= 97 && $b <= 122) { $b -= 32; }
-        buf_append_byte($out, $b);
-        $i++;
-    }
-    return buf_to_string($out);
-}
-
 function str_replace(string $search, string $replace, string $subject): string {
     int $slen = strlen($search);
     if ($slen == 0) { return $subject; }
@@ -161,15 +135,4 @@ function str_pad(string $str, int $length, string $pad = " ", int $pad_type = 1)
         $i++;
     }
     return buf_to_string($out);
-}
-
-function chr(int $codepoint): string {
-    buf $b = buf_alloc(2);
-    buf_append_byte($b, $codepoint & 255);
-    return buf_to_string($b);
-}
-
-function ord(string $char): int {
-    if (strlen($char) == 0) { return 0; }
-    return byte_at($char, 0);
 }

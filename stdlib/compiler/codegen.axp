@@ -413,10 +413,13 @@ function g_return(array $f, array $node) {
     $fn = $f["fn"];
     $expected = $fn[3];
     if (is_null($node[2])) {
-        if (!is_null($expected)) { g_fail($f, "'" . $fn[1] . "' must return " . $expected); }
+        if (!is_null($expected) && $expected != "void") {
+            g_fail($f, "'" . $fn[1] . "' must return " . $expected);
+        }
         if ($f["main"]) { g_load($f, $register, 0); }
         else { g_load($f, $register, null); }
     } else {
+        if ($expected == "void") { g_fail($f, "'" . $fn[1] . "' must not return a value"); }
         $level = null;
         if (count($f["arenas"]) > 0) { $level = 0; }
         if (g_is_scalar($expected)) { $level = null; }
@@ -779,16 +782,25 @@ function g_call(array $f, string $name, array $arguments, int $destination) {
     if (!has($functions, $name)) { g_fail($f, "undefined function " . $name . "()"); }
     $target = $functions[$name];
     $params = $target[2];
-    if (count($arguments) != count($params)) {
-        g_fail($f, $name . "() takes " . count($params) . " arguments, got " . count($arguments));
+    int $required = 0;
+    for (int $i = 0; $i < count($params); $i++) {
+        if (is_null($params[$i][2])) { $required++; }
     }
-    int $size = count($arguments);
+    if (count($arguments) < $required || count($arguments) > count($params)) {
+        if ($required == count($params)) {
+            g_fail($f, $name . "() takes " . count($params) . " arguments, got " . count($arguments));
+        }
+        g_fail($f, $name . "() takes between " . $required . " and " . count($params)
+            . " arguments, got " . count($arguments));
+    }
+    int $size = count($params);
     if ($size < 1) { $size = 1; }
     int $window = g_allocate($f, $size);
-    for (int $i = 0; $i < count($arguments); $i++) {
+    for (int $i = 0; $i < count($params); $i++) {
         $f["top"] = $window + $i + 1;
-        $actual = g_expression($f, $arguments[$i], $window + $i);
         $param = $params[$i];
+        if ($i < count($arguments)) { $actual = g_expression($f, $arguments[$i], $window + $i); }
+        else { $actual = g_expression($f, $param[2], $window + $i); }
         if (!is_null($param[1])) {
             g_convert($f, $window + $i, $actual, $param[1], "argument " . ($i + 1) . " of " . $name . "()");
         }

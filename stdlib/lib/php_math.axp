@@ -1,21 +1,6 @@
 // stdlib/lib/php_math.axp
 // Bộ hàm toán học & kiểm tra kiểu PHP thuần
 
-function abs($n) {
-    if ($n < 0) { return -$n; }
-    return $n;
-}
-
-function min($a, $b) {
-    if ($a < $b) { return $a; }
-    return $b;
-}
-
-function max($a, $b) {
-    if ($a > $b) { return $a; }
-    return $b;
-}
-
 function clamp($val, $min_val, $max_val) {
     if ($val < $min_val) { return $min_val; }
     if ($val > $max_val) { return $max_val; }
@@ -24,21 +9,6 @@ function clamp($val, $min_val, $max_val) {
 
 function intdiv(int $num1, int $num2): int {
     return $num1 / $num2;
-}
-
-function pow($base, $exp) {
-    if ($exp == 0) { return 1; }
-    int $e = intval($exp);
-    if ($e < 0) {
-        return 1.0 / pow($base, -$e);
-    }
-    $res = 1;
-    int $i = 0;
-    while ($i < $e) {
-        $res *= $base;
-        $i++;
-    }
-    return $res;
 }
 
 function decbin(int $num): string {

@@ -2,7 +2,7 @@
 // Full json_encode & recursive-descent json_decode in pure AXP
 
 function json_encode($value): string {
-    if ($value === null) { return "null"; }
+    if (is_null($value)) { return "null"; }
     if (is_bool($value)) {
         if ($value) { return "true"; }
         return "false";
@@ -23,7 +23,9 @@ function json_encode($value): string {
         if ($n == 0) { return "[]"; }
         bool $is_list = true;
         int $idx = 0;
-        foreach ($value as $k => $v) {
+        array $keys = keys($value);
+        for (int $i = 0; $i < count($keys); $i++) {
+            $k = $keys[$i];
             if (!is_int($k) || $k != $idx) {
                 $is_list = false;
                 break;
@@ -34,7 +36,8 @@ function json_encode($value): string {
         if ($is_list) {
             buf_append_str($out, "[");
             bool $first = true;
-            foreach ($value as $v) {
+            for (int $i = 0; $i < count($keys); $i++) {
+                $v = $value[$keys[$i]];
                 if (!$first) { buf_append_str($out, ","); }
                 buf_append_str($out, json_encode($v));
                 $first = false;
@@ -43,7 +46,9 @@ function json_encode($value): string {
         } else {
             buf_append_str($out, "{");
             bool $first = true;
-            foreach ($value as $k => $v) {
+            for (int $i = 0; $i < count($keys); $i++) {
+                $k = $keys[$i];
+                $v = $value[$k];
                 if (!$first) { buf_append_str($out, ","); }
                 buf_append_str($out, json_encode("" . $k));
                 buf_append_str($out, ":");

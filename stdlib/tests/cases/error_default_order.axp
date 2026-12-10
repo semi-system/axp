@@ -1,0 +1,2 @@
+// error: required parameter follows optional parameter
+function invalid(int $optional = 1, int $required) { return $required; }

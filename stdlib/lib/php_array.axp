@@ -6,20 +6,12 @@ function array_push(array $arr, $val): int {
     return count($arr);
 }
 
-function array_pop(array $arr) {
-    int $n = count($arr);
-    if ($n == 0) { return null; }
-    $last = $arr[$n - 1];
-    unset($arr[$n - 1]);
-    return $last;
-}
-
 function in_array($needle, array $haystack, bool $strict = false): bool {
     int $n = count($haystack);
     int $i = 0;
     while ($i < $n) {
         if ($strict) {
-            if ($haystack[$i] === $needle) { return true; }
+            if (_php_strict_equal($haystack[$i], $needle)) { return true; }
         } else {
             if ($haystack[$i] == $needle) { return true; }
         }
@@ -28,10 +20,22 @@ function in_array($needle, array $haystack, bool $strict = false): bool {
     return false;
 }
 
+function _php_strict_equal($left, $right): bool {
+    if (is_int($left)) { return is_int($right) && $left == $right; }
+    if (is_float($left)) { return is_float($right) && $left == $right; }
+    if (is_bool($left)) { return is_bool($right) && $left == $right; }
+    if (is_string($left)) { return is_string($right) && $left == $right; }
+    if (is_null($left)) { return is_null($right); }
+    return is_array($left) && is_array($right) && $left == $right;
+}
+
 function array_search($needle, array $haystack, bool $strict = false) {
-    foreach ($haystack as $k => $v) {
+    array $keys = keys($haystack);
+    for (int $i = 0; $i < count($keys); $i++) {
+        $k = $keys[$i];
+        $v = $haystack[$k];
         if ($strict) {
-            if ($v === $needle) { return $k; }
+            if (_php_strict_equal($v, $needle)) { return $k; }
         } else {
             if ($v == $needle) { return $k; }
         }
@@ -40,32 +44,40 @@ function array_search($needle, array $haystack, bool $strict = false) {
 }
 
 function array_key_exists($key, array $arr): bool {
-    return isset($arr[$key]);
+    return has($arr, $key);
 }
 
 function array_keys(array $arr): array {
     $out = [];
-    foreach ($arr as $k => $v) {
-        $out[] = $k;
+    array $keys = keys($arr);
+    for (int $i = 0; $i < count($keys); $i++) {
+        $out[] = $keys[$i];
     }
     return $out;
 }
 
 function array_values(array $arr): array {
     $out = [];
-    foreach ($arr as $k => $v) {
-        $out[] = $v;
+    array $keys = keys($arr);
+    for (int $i = 0; $i < count($keys); $i++) {
+        $out[] = $arr[$keys[$i]];
     }
     return $out;
 }
 
 function array_merge(array $a, array $b): array {
     $out = [];
-    foreach ($a as $k => $v) {
+    array $keys_a = keys($a);
+    for (int $i = 0; $i < count($keys_a); $i++) {
+        $k = $keys_a[$i];
+        $v = $a[$k];
         if (is_int($k)) { $out[] = $v; }
         else { $out[$k] = $v; }
     }
-    foreach ($b as $k => $v) {
+    array $keys_b = keys($b);
+    for (int $j = 0; $j < count($keys_b); $j++) {
+        $k = $keys_b[$j];
+        $v = $b[$k];
         if (is_int($k)) { $out[] = $v; }
         else { $out[$k] = $v; }
     }
@@ -103,7 +115,10 @@ function array_reverse(array $arr): array {
 
 function array_unique(array $arr): array {
     $out = [];
-    foreach ($arr as $k => $v) {
+    array $keys = keys($arr);
+    for (int $i = 0; $i < count($keys); $i++) {
+        $k = $keys[$i];
+        $v = $arr[$k];
         if (!in_array($v, $out, true)) {
             $out[$k] = $v;
         }
@@ -113,8 +128,9 @@ function array_unique(array $arr): array {
 
 function array_sum(array $arr) {
     $sum = 0;
-    foreach ($arr as $v) {
-        $sum += $v;
+    array $keys = keys($arr);
+    for (int $i = 0; $i < count($keys); $i++) {
+        $sum += $arr[$keys[$i]];
     }
     return $sum;
 }

@@ -88,22 +88,35 @@ function type_name(array $p) {
     return $token[1];
 }
 
+function return_type_name(array $p) {
+    if (at($p, "void")) { advance($p); return "void"; }
+    return type_name($p);
+}
+
 function parse_function(array $p) {
     $keyword = advance($p);
     $name_token = expect_kind($p, "name");
     expect($p, "(");
     $params = [];
+    bool $optional = false;
     while (!at($p, ")")) {
         $declared = null;
         $token = peek($p, 0);
         if ($token[0] == "name") { $declared = type_name($p); }
         $variable = expect_kind($p, "var");
-        $params[] = [$variable[1], $declared];
+        $default = null;
+        if (accept($p, "=")) {
+            $optional = true;
+            $default = expression($p, 0);
+        } elseif ($optional) {
+            syntax_error($p, "required parameter follows optional parameter");
+        }
+        $params[] = [$variable[1], $declared, $default];
         if (!accept($p, ",")) { break; }
     }
     expect($p, ")");
     $return_type = null;
-    if (accept($p, ":")) { $return_type = type_name($p); }
+    if (accept($p, ":")) { $return_type = return_type_name($p); }
     $body = block($p);
     return ["function", $name_token[1], $params, $return_type, $body,
             $keyword[1] == "function_raw", $keyword[2], $p["source"]];
