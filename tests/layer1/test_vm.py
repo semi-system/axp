@@ -1,0 +1,325 @@
+#!/usr/bin/env python3
+"""Kiểm thử libaxp.so qua ctypes: từng opcode, lỗi, rò rỉ, FFI, io_uring, tốc độ.
+
+Dùng: test_vm.py <thư mục build>
+"""
+import ctypes as C
+import math
+import os
+import pathlib
+import struct
+import sys
+import threading
+import time
+
+BUILD = pathlib.Path(sys.argv[1]).resolve()
+
+(HALT, NOP, LOADI, LOADK, MOV, ADD, SUB, MUL, DIV, FADD, FSUB, FMUL, FDIV,
+ EQ, LT, LE, JMP, JF, CALL, RET, ANEW, AALLOC, ARESET, LOAD, STORE, FIBER,
+ SYSCALL, FFI) = range(28)
+SPAWN, SWAP, SELF, FREE = range(4)
+T_NULL, T_BOOL, T_INT, T_FLOAT, T_STR = range(5)
+T_PTR = 9
+ERR_FORMAT, ERR_VERIFY, ERR_NOMEM, ERR_DIV0, ERR_STACK, ERR_TYPE, ERR_FIBER = range(-1, -8, -1)
+
+
+class Zval(C.Structure):
+    _fields_ = [("v", C.c_uint64), ("t", C.c_uint32), ("aux", C.c_uint32)]
+
+    @property
+    def i(self):
+        return C.c_int64(self.v).value
+
+    @property
+    def f(self):
+        return struct.unpack("<d", struct.pack("<Q", self.v))[0]
+
+
+lib = C.CDLL(str(BUILD / "libaxp.so"))
+
+
+def api(name, res, *args):
+    fn = getattr(lib, name)
+    fn.restype, fn.argtypes = res, list(args)
+    return fn
+
+
+P, U, I = C.c_void_p, C.c_uint64, C.c_int64
+run_ex = api("axp_vm_run_ex", I, P, U, C.POINTER(Zval), U)
+uring_init = api("axp_uring_init", I, P, C.c_uint32, C.c_uint32)
+uring_submit = api("axp_uring_submit", I, P, P)
+uring_wait = api("axp_uring_wait", I, P, P, U)
+uring_close = api("axp_uring_close", None, P)
+code_alloc = api("axp_code_alloc", P, U)
+code_seal = api("axp_code_seal", I, P, U)
+code_free = api("axp_code_free", I, P, U)
+arena_create = api("axp_arena_create", P, U)
+arena_alloc = api("axp_arena_alloc", P, P, U)
+arena_reset = api("axp_arena_reset", None, P)
+arena_destroy = api("axp_arena_destroy", I, P)
+
+failures = []
+
+
+def check(name, got, expected):
+    ok = got == expected
+    print(f"{'PASS' if ok else 'FAIL'} {name}" + ("" if ok else f": {got!r} != {expected!r}"))
+    if not ok:
+        failures.append(name)
+
+
+def ins(op, a=0, b=0, c=0, imm=0):
+    return struct.pack("<BBBBi", op, a, b, c, imm)
+
+
+def image(code, consts=()):
+    """consts: int, float hoặc bytes."""
+    pool, data = b"", b""
+    for k in consts:
+        if isinstance(k, bytes):
+            pool += struct.pack("<QII", len(data), T_STR, len(k))
+            data += k
+        elif isinstance(k, float):
+            pool += struct.pack("<dII", k, T_FLOAT, 0)
+        else:
+            pool += struct.pack("<qII", k, T_INT, 0)
+    body = b"".join(code)
+    code_off = 32 + len(pool)
+    return struct.pack("<IHHIIIIII", 0x43425841, 1, 0, len(consts), len(code),
+                       32, code_off, code_off + len(body), len(data)) + pool + body + data
+
+
+def run(code, consts=(), regs=(), out=8):
+    blob = image(code, consts)
+    buf = C.create_string_buffer(blob, len(blob))
+    io = (Zval * max(out, len(regs), 1))()
+    for n, r in enumerate(regs):
+        io[n] = r
+    return run_ex(buf, len(blob), io, len(io)), io
+
+
+END = ins(HALT, 0)
+
+
+def li(r, v):
+    return ins(LOADI, r, imm=v)
+
+
+def test_math():
+    rc, r = run([li(1, 20), li(2, -6), ins(ADD, 3, 1, 2), ins(SUB, 4, 1, 2),
+                 ins(MUL, 5, 1, 2), ins(DIV, 6, 1, 2), END])
+    check("i64 add/sub/mul/div", [rc] + [r[n].i for n in (3, 4, 5, 6)], [0, 14, 26, -120, -3])
+    rc, r = run([ins(LOADK, 1, imm=0), li(2, -1), ins(DIV, 3, 1, 2), END], [-2**63])
+    check("INT64_MIN / -1 không sập", (rc, r[3].i), (0, -2**63))
+    check("chia 0", run([li(1, 1), li(2, 0), ins(DIV, 3, 1, 2), END])[0], ERR_DIV0)
+    rc, r = run([ins(LOADK, 1, imm=0), ins(LOADK, 2, imm=1), ins(FADD, 3, 1, 2),
+                 ins(FSUB, 4, 1, 2), ins(FMUL, 5, 1, 2), ins(FDIV, 6, 1, 2), END], [7.5, 2.5])
+    check("f64 add/sub/mul/div", [r[n].f for n in (3, 4, 5, 6)], [10.0, 5.0, 18.75, 3.0])
+
+
+def test_compare():
+    values = [-2, 0, 3, -1.5, 0.0, 3.0, math.nan]
+    wrong = []
+    for x in values:
+        for y in values:
+            rc, r = run([ins(LOADK, 1, imm=0), ins(LOADK, 2, imm=1), ins(EQ, 3, 1, 2),
+                         ins(LT, 4, 1, 2), ins(LE, 5, 1, 2), END], [x, y])
+            got = [r[n].v for n in (3, 4, 5)]
+            if got != [int(x == y), int(x < y), int(x <= y)] or r[3].t != T_BOOL:
+                wrong.append((x, y, got))
+    check("CMP_* int/float/NaN", wrong, [])
+
+
+def test_branch_truthiness():
+    wrong = []
+    for value, truth in [(0, False), (5, True), (0.0, False), (-0.0, False),
+                         (0.5, True), (b"", False), (b"a", True)]:
+        rc, _ = run([ins(LOADK, 1, imm=0), ins(JF, 1, imm=3), li(2, 1), ins(HALT, 2),
+                     li(2, 0), ins(HALT, 2)], [value])
+        if rc != int(truth):
+            wrong.append(value)
+    check("JMP_IF_FALSE", wrong, [])
+
+
+def test_calls():
+    # hàm tự gọi mãi -> hết frame
+    for step, what in [(1, "hết call frame"), (255, "hết stack thanh ghi")]:
+        code = [ins(CALL, 1, imm=2), END, ins(CALL, step, imm=0), ins(RET)]
+        check(f"đệ quy vô hạn: {what}", run(code)[0], ERR_STACK)
+    check("RET ở đáy = HALT", run([li(1, 9), ins(RET, 1)])[0], 9)
+
+
+def test_memory():
+    code = [li(1, 4096), ins(ANEW, 2, 1), li(3, 64), ins(AALLOC, 4, 2, 3),
+            ins(LOADK, 5, imm=0),
+            ins(STORE, 4, 5, 8, 0), ins(LOAD, 10, 4, 1, 0), ins(LOAD, 11, 4, 2, 0),
+            ins(LOAD, 12, 4, 4, 0), ins(LOAD, 13, 4, 8, 0),
+            ins(STORE, 4, 5, 16, 16), ins(LOAD, 14, 4, 16, 16),
+            ins(ARESET, 2, 0), ins(AALLOC, 6, 2, 3), ins(EQ, 15, 4, 6),
+            li(3, 1 << 20), ins(AALLOC, 7, 2, 3),
+            ins(ARESET, 2, 1), END]
+    rc, r = run(code, [0x1122334455667788], out=16)
+    check("MEM_LOAD 8/16/32/64", [r[n].v for n in (10, 11, 12, 13)],
+          [0x88, 0x7788, 0x55667788, 0x1122334455667788])
+    check("zval store/load", (r[14].v, r[14].t), (0x1122334455667788, T_INT))
+    check("ARENA_RESET dùng lại chỗ", (rc, r[15].v), (0, 1))
+    check("ALLOC quá cỡ -> null", r[7].t, T_NULL)
+    check("RESET hủy -> handle null", r[2].t, T_NULL)
+    check("ALLOC trên không phải arena", run([li(2, 5), li(3, 8), ins(AALLOC, 4, 2, 3), END])[0],
+          ERR_TYPE)
+
+
+def test_fibers():
+    # fiber con kết thúc bằng RET: giá trị về fiber gốc; chuyển lại thì lỗi
+    code = [li(1, 40), ins(FIBER, 2, 1, SPAWN, 4), ins(FIBER, 3, 2, SWAP),
+            ins(FIBER, 0, 2, FREE), ins(HALT, 3),
+            li(1, 2), ins(ADD, 2, 0, 1), ins(RET, 2)]
+    check("fiber RET trả giá trị", run(code)[0], 42)
+    code = [li(1, 0), ins(FIBER, 2, 1, SPAWN, 3), ins(FIBER, 3, 2, SWAP),
+            ins(FIBER, 3, 2, SWAP), ins(RET, 1)]
+    check("chuyển tới fiber đã xong", run(code)[0], ERR_FIBER)
+    code = [ins(FIBER, 1, 0, SELF), ins(FIBER, 0, 1, FREE), END]
+    check("hủy fiber đang chạy", run(code)[0], ERR_FIBER)
+
+
+def mappings():
+    with open("/proc/self/statm") as f:
+        return int(f.read().split()[0])
+
+
+def test_no_leak():
+    # arena và fiber không giải phóng trong bytecode: VM phải tự dọn
+    code = [li(1, 1 << 20), ins(ANEW, 2, 1), ins(FIBER, 3, 1, SPAWN, 2), END, ins(RET, 0)]
+    for _ in range(20):
+        run(code)
+    before = mappings()
+    for _ in range(500):
+        run(code)
+    check("không rò rỉ sau 500 lần chạy", mappings() - before < 256, True)
+
+
+def test_verifier():
+    cases = {
+        "opcode ngoài bảng": [ins(28), END],
+        "LOADK ngoài pool": [ins(LOADK), END],
+        "nhảy ra sau": [ins(JMP, imm=2), END],
+        "nhảy ra trước": [ins(JMP, imm=-1), END],
+        "spawn ra ngoài": [ins(FIBER, 1, 0, SPAWN, 99), END],
+        "chế độ fiber lạ": [ins(FIBER, 0, 0, 4), END],
+        "độ rộng lạ": [ins(LOAD, 0, 0, 3), END],
+        "store f64": [ins(STORE, 0, 0, 9), END],
+        "syscall tràn thanh ghi": [ins(SYSCALL, 0, 255, 2, 1), END],
+        "ffi quá tham số": [ins(FFI, 0, 0, 13), END],
+        "thiếu lệnh kết thúc": [ins(NOP)],
+    }
+    for name, code in cases.items():
+        check(f"verifier: {name}", run(code)[0], ERR_VERIFY)
+
+
+def test_ffi():
+    ext = C.CDLL(str(BUILD / "libffitest.so"))
+    libm = C.CDLL("libm.so.6")
+
+    def ptr(lib_, name):
+        return Zval(C.cast(getattr(lib_, name), C.c_void_p).value, T_PTR, 0)
+
+    code = [li(n, n) for n in range(1, 9)] + [ins(FFI, 0, 1, 8), END]
+    rc, r = run(code, regs=[ptr(ext, "ffi_sum8")], out=9)
+    check("FFI 8 tham số (2 trên stack)", r[0].i, sum(n * n for n in range(1, 9)))
+    rc, r = run([li(1, 3), ins(LOADK, 2, imm=0), li(3, 4), ins(LOADK, 4, imm=1),
+                 ins(FFI, 0, 1, 4, 1), END], [1.5, 0.25], [ptr(ext, "ffi_mix")])
+    check("FFI int + double xen kẽ", (r[0].f, r[0].t), (5.5, T_FLOAT))
+    rc, r = run([ins(FFI, 0, 0, 0, 2), END], regs=[ptr(ext, "ffi_neg32")])
+    check("FFI trả int32", r[0].i, -5)
+    rc, r = run([ins(FFI, 0, 0, 0), END], regs=[ptr(ext, "ffi_aligned")])
+    check("FFI stack căn 16", r[0].v, 1)
+    rc, r = run([ins(LOADK, 1, imm=0), ins(FFI, 0, 1, 1, 1), END], [2.0], [ptr(libm, "sqrt")])
+    check("FFI libm sqrt(2.0)", r[0].f, math.sqrt(2.0))
+
+
+def test_code_cache_api():
+    page = code_alloc(4096)
+    C.memmove(page, b"\x48\x8d\x04\x37\xc3", 5)
+    check("code_seal", code_seal(page, 4096), 0)
+    add = C.CFUNCTYPE(I, I, I)(page)
+    check("gọi mã trong code cache", add(40, 2), 42)
+    perms = next((line.split()[1] for line in open("/proc/self/maps")
+                  if int(line.split("-")[0], 16) <= page < int(line.split()[0].split("-")[1], 16)), "")
+    check("W^X: trang đã seal không ghi được", perms[:3], "r-x")
+    code_free(page, 4096)
+
+
+def test_arena_api():
+    a = arena_create(8192)
+    p = arena_alloc(a, 100)
+    q = arena_alloc(a, 1)
+    check("arena căn 16", (p % 16, q - p), (0, 112))
+    arena_reset(a)
+    check("arena reset", arena_alloc(a, 1), p)
+    check("arena quá cỡ", arena_alloc(a, 2**63), None)
+    arena_destroy(a)
+
+
+def sqe(opcode, fd, addr, length, user_data):
+    s = struct.pack("<BBHiQQIIQ", opcode, 0, 0, fd, 0, addr, length, 0, user_data)
+    return C.create_string_buffer(s.ljust(64, b"\0"), 64)
+
+
+def test_uring():
+    IORING_OP_READ, IORING_OP_WRITE = 22, 23
+    ring = C.create_string_buffer(144)
+    rc = uring_init(ring, 8, 0)
+    check("io_uring setup", rc, 0)
+    if rc:
+        return
+    cqe = C.create_string_buffer(16)
+    rd, wr = os.pipe()
+
+    msg = C.create_string_buffer(b"ring!", 5)
+    check("uring submit", uring_submit(ring, sqe(IORING_OP_WRITE, wr, C.addressof(msg), 5, 7)), 1)
+    check("uring wait (poll)", uring_wait(ring, cqe, 1_000_000), 0)
+    check("uring cqe", struct.unpack("<QiI", cqe.raw)[:2], (7, 5))
+    check("uring dữ liệu", os.read(rd, 16), b"ring!")
+
+    # nhàn rỗi: hết spin thì phải ngủ trong kernel, không đốt CPU
+    got = C.create_string_buffer(4)
+    uring_submit(ring, sqe(IORING_OP_READ, rd, C.addressof(got), 4, 8))
+    timer = threading.Timer(0.3, os.write, (wr, b"late"))
+    cpu, wall = time.process_time(), time.monotonic()
+    timer.start()
+    check("uring wait (ngủ)", uring_wait(ring, cqe, 100), 0)
+    cpu, wall = time.process_time() - cpu, time.monotonic() - wall
+    check("ngủ không tốn CPU", (wall >= 0.25, cpu < 0.1), (True, True))
+    check("dữ liệu đến muộn", got.raw, b"late")
+
+    # nhiều vòng hơn số slot để chỉ số ring quay vòng
+    bad = 0
+    for n in range(40):
+        uring_submit(ring, sqe(IORING_OP_WRITE, wr, C.addressof(msg), 1, n))
+        uring_wait(ring, cqe, 1000)
+        bad += struct.unpack("<QiI", cqe.raw)[:2] != (n, 1)
+        os.read(rd, 1)
+    check("uring quay vòng 40 lần", bad, 0)
+    uring_close(ring)
+    os.close(rd)
+    os.close(wr)
+
+
+def test_fiber_speed():
+    blob = (BUILD / "fiber.axbc").read_bytes()
+    buf = C.create_string_buffer(blob, len(blob))
+    best, rc = math.inf, None
+    for _ in range(5):
+        t = time.perf_counter()
+        rc = run_ex(buf, len(blob), None, 0)
+        best = min(best, (time.perf_counter() - t) * 1000)
+    limit = float(os.environ.get("AXP_FIBER_MAX_MS", "20"))
+    print(f"     2.000.000 switch: {best:.2f} ms (giới hạn {limit:g} ms)")
+    check("fiber ping-pong đúng", rc, 0)
+    check("fiber ping-pong đủ nhanh", best < limit, True)
+
+
+for test in [v for k, v in list(globals().items()) if k.startswith("test_")]:
+    test()
+print(f"\n{len(failures)} lỗi")
+sys.exit(1 if failures else 0)

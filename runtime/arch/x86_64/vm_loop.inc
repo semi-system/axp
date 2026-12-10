@@ -1,7 +1,6 @@
 ; =============================================================================
-; Register-based VM: direct dispatch qua Jump Table
-; Trạng thái: xem hal_regs.inc. Bytecode đã được verify trong core.asm,
-; nên handler không kiểm tra lại biên.
+; Register-based VM: direct dispatch qua Jump Table. Handler cơ bản.
+; Bytecode đã được verify (verify.inc) nên handler không kiểm tra lại biên.
 ; =============================================================================
 
 align 16
@@ -73,20 +72,35 @@ align 16
 op_halt:
     OPERAND eax, 1
     movzx   eax, byte [VM_REGS + rax + ZVAL_PAYLOAD]
-    jmp     vm_leave
+    jmp     vm_finish
 
-align 16
-op_unimpl:
-    mov     rax, AXP_ERR_UNIMPL
+vm_err_nomem:
+    mov     rax, AXP_ERR_NOMEM
+    jmp     vm_leave
+vm_err_div0:
+    mov     rax, AXP_ERR_DIV0
+    jmp     vm_leave
+vm_err_stack:
+    mov     rax, AXP_ERR_STACK
+    jmp     vm_leave
+vm_err_type:
+    mov     rax, AXP_ERR_TYPE
+    jmp     vm_leave
+vm_err_fiber:
+    mov     rax, AXP_ERR_FIBER
     jmp     vm_leave
 
 ; Jump Table: thứ tự PHẢI khớp spec/isa.inc
 section '.data' writeable align 8
 vm_jump_table:
     dq op_halt, op_nop, op_loadi, op_loadk, op_mov
-    times (OP_SYSCALL - OP_MOV - 1) dq op_unimpl        ; M2, M3
-    dq op_syscall
-    dq op_unimpl                                        ; FFI_CALL: M4
+    dq op_add_i64, op_sub_i64, op_mul_i64, op_div_i64
+    dq op_add_f64, op_sub_f64, op_mul_f64, op_div_f64
+    dq op_cmp_eq, op_cmp_lt, op_cmp_le
+    dq op_jmp, op_jmp_if_false, op_call, op_ret
+    dq op_arena_new, op_arena_alloc, op_arena_reset
+    dq op_mem_load, op_mem_store
+    dq op_fiber_switch, op_syscall, op_ffi_call
 assert ($ - vm_jump_table) / 8 = AXP_OP_COUNT
 
 section '.text' executable align 16

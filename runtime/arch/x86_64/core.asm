@@ -8,14 +8,25 @@ include '../../../spec/isa.inc'
 include '../../../spec/sys_ids.inc'
 include 'hal_regs.inc'
 
-VM_ARENA_DEFAULT = 1 shl 20
+VM_ROOT_ARENA = 1 shl 16
 
 public axp_vm_run
+public axp_vm_run_ex
 public axp_sys
 public axp_arena_create
 public axp_arena_alloc
 public axp_arena_reset
 public axp_arena_destroy
+public axp_fiber_switch
+public axp_fiber_make
+public __axp_ffi
+public axp_code_alloc
+public axp_code_seal
+public axp_code_free
+public axp_uring_init
+public axp_uring_submit
+public axp_uring_wait
+public axp_uring_close
 
 section '.text' executable align 16
 
@@ -24,10 +35,16 @@ include 'mem_arena.inc'
 
 ; -----------------------------------------------------------------------------
 ; int64 axp_vm_run(const void* image, u64 len)
+; int64 axp_vm_run_ex(const void* image, u64 len, zval* io, u64 n)
 ;   image phải căn 8 byte và còn sống trong suốt lúc chạy.
+;   io[0..n) được chép vào R0.. trước khi chạy và chép ngược khi HALT
+;   (cách host đưa con trỏ hàm FFI vào VM). n <= 256.
 ;   Trả >= 0: mã thoát từ OP_HALT. Trả < 0: AXP_ERR_*.
 ; -----------------------------------------------------------------------------
 axp_vm_run:
+    xor     edx, edx
+    xor     ecx, ecx
+axp_vm_run_ex.entry:
     push    rbx
     push    rbp
     push    r12
@@ -38,29 +55,33 @@ axp_vm_run:
     mov     r12, rdi                        ; image
     mov     r13, rsi                        ; len
     xor     r15d, r15d                      ; chưa có arena
+    mov     rax, AXP_ERR_FORMAT
+    cmp     rcx, AXP_REG_COUNT
+    ja      vm_leave
 
+    push    rdx                             ; io
+    push    rcx                             ; n
     call    axbc_verify                     ; rax = 0 hoặc AXP_ERR_*
+    pop     r14                             ; n
+    pop     rbp                             ; io
     test    rax, rax
     jnz     vm_leave
 
-    ; arena = mặc định + chỗ cho constant pool
+    ; arena gốc: ctx + constant pool
     mov     edi, dword [r12 + AXBC_H_CONST_COUNT]
     shl     rdi, ZVAL_SHIFT
-    add     rdi, VM_ARENA_DEFAULT
+    add     rdi, VM_ROOT_ARENA
     call    axp_arena_create
     test    rax, rax
-    jz      .nomem
+    jz      vm_err_nomem
     mov     VM_ARENA, rax
 
-    mov     rdi, VM_ARENA
+    mov     rdi, VM_ARENA                   ; trang mới: ctx toàn 0
     mov     esi, CTX_SIZE
     call    axp_arena_alloc
     mov     VM_CTX, rax
-
-    mov     rdi, VM_ARENA                   ; mmap trả trang 0 -> mọi reg = NULL
-    mov     esi, AXP_REG_COUNT * ZVAL_SIZE
-    call    axp_arena_alloc
-    mov     VM_REGS, rax
+    mov     [VM_CTX + CTX_IO], rbp
+    mov     [VM_CTX + CTX_IO_COUNT], r14
 
     mov     ebp, dword [r12 + AXBC_H_CONST_COUNT]
     mov     rdi, VM_ARENA
@@ -90,26 +111,51 @@ axp_vm_run:
     jmp     .const_loop
 .consts_done:
 
+    mov     edi, MAIN_FRAMES                ; mmap lười: chỉ tốn trang đã chạm
+    mov     esi, MAIN_REGS
+    call    vm_fiber_new
+    test    rax, rax
+    jz      vm_err_nomem
+    mov     [VM_CTX + CTX_MAIN], rax
+    mov     [VM_CTX + CTX_CUR], rax
+    mov     VM_REGS, [rax + FIB_REGS]
+    mov     VM_FP, [rax + FIB_FP]
+
+    mov     rsi, [VM_CTX + CTX_IO]
+    mov     rdi, VM_REGS
+    mov     rcx, [VM_CTX + CTX_IO_COUNT]
+    shl     rcx, 1                          ; số qword
+    rep     movsq
+
+    mov     VM_IP, r12
     mov     eax, dword [r12 + AXBC_H_CODE_OFF]
-    add     rax, r12
-    mov     [VM_CTX + CTX_CODE], rax
-    mov     VM_IP, rax
+    add     VM_IP, rax
     lea     VM_JT, [vm_jump_table]
-    xor     ebp, ebp
     DISPATCH
 
-.nomem:
-    mov     rax, AXP_ERR_NOMEM
-    ; rơi xuống vm_leave
+; HALT: rax = mã thoát. Chép thanh ghi về cho host rồi dọn.
+vm_finish:
+    mov     rdi, [VM_CTX + CTX_IO]
+    mov     rsi, VM_REGS
+    mov     rcx, [VM_CTX + CTX_IO_COUNT]
+    shl     rcx, 1
+    rep     movsq
 
-; Lối ra chung: rax = giá trị trả về. Hủy arena nếu có.
+; Lối ra chung: rax = giá trị trả về. Hủy mọi arena VM sở hữu.
 vm_leave:
     test    VM_ARENA, VM_ARENA
     jz      .restore
-    mov     rbx, rax
+    mov     r13, rax
+.free_owned:
+    mov     rdi, [VM_CTX + CTX_ARENAS]
+    test    rdi, rdi
+    jz      .free_root
+    call    vm_arena_free
+    jmp     .free_owned
+.free_root:
     mov     rdi, VM_ARENA
     call    axp_arena_destroy
-    mov     rax, rbx
+    mov     rax, r13
 .restore:
     pop     r15
     pop     r14
@@ -119,119 +165,17 @@ vm_leave:
     pop     rbx
     ret
 
-; -----------------------------------------------------------------------------
-; Verifier: vào r12 = image, r13 = len. Ra rax = 0 / AXP_ERR_*.
-; Phá rcx, rdx, rsi, rdi, r8, r9. Mọi phép cộng biên làm trên 64 bit.
-; -----------------------------------------------------------------------------
-axbc_verify:
-    cmp     r13, AXBC_HEADER_SIZE
-    jb      .format
-    test    r12, 7
-    jnz     .format
-    cmp     dword [r12 + AXBC_H_MAGIC], AXBC_MAGIC
-    jne     .format
-    cmp     word [r12 + AXBC_H_VERSION], AXBC_VERSION
-    jne     .format
+axp_vm_run_ex:
+    jmp     axp_vm_run_ex.entry
 
-    ; constant pool
-    mov     eax, dword [r12 + AXBC_H_CONST_OFF]
-    test    eax, 7
-    jnz     .format
-    mov     edx, dword [r12 + AXBC_H_CONST_COUNT]
-    shl     rdx, ZVAL_SHIFT
-    add     rdx, rax
-    cmp     rdx, r13
-    ja      .format
-    ; code
-    mov     eax, dword [r12 + AXBC_H_CODE_OFF]
-    test    eax, 7
-    jnz     .format
-    mov     edx, dword [r12 + AXBC_H_CODE_COUNT]
-    test    edx, edx
-    jz      .format
-    lea     rdx, [rax + rdx*8]
-    cmp     rdx, r13
-    ja      .format
-    ; data
-    mov     eax, dword [r12 + AXBC_H_DATA_OFF]
-    mov     edx, dword [r12 + AXBC_H_DATA_SIZE]
-    add     rdx, rax
-    cmp     rdx, r13
-    ja      .format
-
-    ; hằng: chỉ cho NULL/BOOL/INT/FLOAT/STR (file không được nhét con trỏ)
-    mov     esi, dword [r12 + AXBC_H_CONST_OFF]
-    add     rsi, r12
-    mov     ecx, dword [r12 + AXBC_H_CONST_COUNT]
-    mov     edi, dword [r12 + AXBC_H_DATA_SIZE]
-.const_loop:
-    test    ecx, ecx
-    jz      .consts_ok
-    mov     eax, dword [rsi + ZVAL_TYPE]
-    cmp     eax, AXP_T_STR
-    ja      .bad
-    jne     .const_next
-    mov     rax, [rsi + ZVAL_PAYLOAD]       ; offset
-    cmp     rax, rdi
-    ja      .bad
-    mov     rdx, rdi
-    sub     rdx, rax                        ; số byte còn lại
-    mov     eax, dword [rsi + ZVAL_AUX]
-    cmp     rax, rdx
-    ja      .bad
-.const_next:
-    add     rsi, ZVAL_SIZE
-    dec     ecx
-    jmp     .const_loop
-
-.consts_ok:
-    mov     esi, dword [r12 + AXBC_H_CODE_OFF]
-    add     rsi, r12
-    mov     ecx, dword [r12 + AXBC_H_CODE_COUNT]
-    mov     r8d, dword [r12 + AXBC_H_CONST_COUNT]
-.code_loop:
-    movzx   eax, byte [rsi]
-    cmp     eax, AXP_OP_COUNT
-    jae     .bad
-    cmp     eax, OP_LOADK
-    jne     .not_loadk
-    cmp     dword [rsi + 4], r8d
-    jae     .bad
-.not_loadk:
-    cmp     eax, OP_SYSCALL
-    jne     .code_next
-    cmp     dword [rsi + 4], AXP_SYS_COUNT
-    jae     .bad
-    movzx   edx, byte [rsi + 3]             ; C
-    cmp     edx, AXP_SYS_MAX_ARGS
-    ja      .bad
-    movzx   r9d, byte [rsi + 2]             ; B
-    add     edx, r9d
-    cmp     edx, AXP_REG_COUNT
-    ja      .bad
-.code_next:
-    add     rsi, AXP_INS_SIZE
-    dec     ecx
-    jnz     .code_loop
-
-    ; lệnh cuối phải kết thúc luồng, để IP không chạy ra ngoài
-    movzx   eax, byte [rsi - AXP_INS_SIZE]
-    cmp     eax, OP_HALT
-    je      .ok
-    cmp     eax, OP_JMP                     ; M2 phải verify đích nhảy
-    je      .ok
-    cmp     eax, OP_RET
-    jne     .bad
-.ok:
-    xor     eax, eax
-    ret
-.format:
-    mov     rax, AXP_ERR_FORMAT
-    ret
-.bad:
-    mov     rax, AXP_ERR_VERIFY
-    ret
-
+include 'verify.inc'
+include 'ops_math.inc'
+include 'ops_ctrl.inc'
+include 'ops_mem.inc'
+include 'fiber.inc'
+include 'ffi.inc'
+include 'codecache.inc'
+include 'uring.inc'
 include 'vm_loop.inc'
 
 section '.note.GNU-stack'

@@ -3,6 +3,7 @@
 ; =============================================================================
 
 PROT_RW             = 3             ; PROT_READ | PROT_WRITE
+PROT_RX             = 5             ; PROT_READ | PROT_EXEC
 MAP_PRIVATE_ANON    = 0x22          ; MAP_PRIVATE | MAP_ANONYMOUS
 PAGE_MASK           = 4095
 ARENA_MAX_REQUEST   = 1 shl 40      ; chặn tràn số khi làm tròn
@@ -19,8 +20,8 @@ axp_arena_create:
     mov     rdi, AXP_SYS_MMAP
     mov     rdx, rsi                        ; a2 = len
     xor     esi, esi                        ; a1 = NULL
-    mov     rcx, PROT_RW                    ; a3
-    mov     r8, MAP_PRIVATE_ANON            ; a4
+    mov     rcx, PROT_RW
+    mov     r8, MAP_PRIVATE_ANON
     mov     r9, -1                          ; a5 = fd
     push    0                               ; a6 = offset
     call    axp_sys
@@ -34,7 +35,7 @@ axp_arena_create:
     lea     rdx, [rax + rsi]
     mov     [rax + ARENA_END], rdx
     mov     [rax + ARENA_MAP_LEN], rsi
-    ret
+    ret                                     ; NEXT/PREV = 0 (trang mới)
 .fail:
     xor     eax, eax
     ret
@@ -68,3 +69,37 @@ axp_arena_destroy:
     mov     rdx, [rdi + ARENA_MAP_LEN]      ; a2 = len
     mov     rdi, AXP_SYS_MUNMAP
     jmp     axp_sys
+
+; --- Arena thuộc sở hữu của VM (tự hủy khi axp_vm_run trả về). RBX = ctx -----
+
+; arena* vm_arena_new(u64 bytes)
+vm_arena_new:
+    call    axp_arena_create
+    test    rax, rax
+    jz      .done
+    mov     rdx, [VM_CTX + CTX_ARENAS]
+    mov     [rax + ARENA_NEXT], rdx
+    test    rdx, rdx
+    jz      .head
+    mov     [rdx + ARENA_PREV], rax
+.head:
+    mov     [VM_CTX + CTX_ARENAS], rax
+.done:
+    ret
+
+; void vm_arena_free(arena*)
+vm_arena_free:
+    mov     rax, [rdi + ARENA_NEXT]
+    mov     rdx, [rdi + ARENA_PREV]
+    test    rdx, rdx
+    jz      .was_head
+    mov     [rdx + ARENA_NEXT], rax
+    jmp     .fix_next
+.was_head:
+    mov     [VM_CTX + CTX_ARENAS], rax
+.fix_next:
+    test    rax, rax
+    jz      .unmap
+    mov     [rax + ARENA_PREV], rdx
+.unmap:
+    jmp     axp_arena_destroy
