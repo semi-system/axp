@@ -1,0 +1,153 @@
+// =============================================================================
+// libaxp.so: AXP Runtime Kernel (Tầng 1), Linux ARM64, không libc
+// spec/*.inc được Makefile chuyển sang cú pháp GNU (cùng một nguồn chân lý).
+// =============================================================================
+
+.include "abi_layout.inc"
+.include "isa.inc"
+.include "sys_ids.inc"
+.include "hal_regs.inc"
+
+.equ VM_ROOT_ARENA, 1 << 16
+.equ VM_SAVE_FRAME, 96              // x29, x30, x19-x28
+
+.text
+
+.include "sys_linux.inc"
+.include "mem_arena.inc"
+
+// -----------------------------------------------------------------------------
+// int64 axp_vm_run(const void* image, u64 len)
+// int64 axp_vm_run_ex(const void* image, u64 len, zval* io, u64 n)
+//   Giống bản x86_64.
+// -----------------------------------------------------------------------------
+FUNC axp_vm_run
+    mov     x2, #0
+    mov     x3, #0
+FUNC axp_vm_run_ex
+    stp     x29, x30, [sp, #-VM_SAVE_FRAME]!
+    mov     x29, sp
+    stp     x19, x20, [sp, #16]
+    stp     x21, x22, [sp, #32]
+    stp     x23, x24, [sp, #48]
+    stp     x25, x26, [sp, #64]
+    stp     x27, x28, [sp, #80]
+
+    mov     x25, x0                         // image
+    mov     x26, x1                         // len
+    mov     x27, x2                         // io
+    mov     x28, x3                         // n
+    mov     VARENA, #0                      // chưa có arena
+    mov     x0, #AXP_ERR_FORMAT
+    cmp     x28, #AXP_REG_COUNT
+    b.hi    vm_leave
+
+    mov     x0, x25
+    bl      axbc_verify                     // x0 = 0 hoặc AXP_ERR_*
+    cbnz    x0, vm_leave
+
+    // arena gốc: ctx + constant pool
+    ldr     w0, [x25, #AXBC_H_CONST_COUNT]
+    lsl     x0, x0, #ZVAL_SHIFT
+    add     x0, x0, #VM_ROOT_ARENA
+    bl      axp_arena_create
+    cbz     x0, vm_err_nomem
+    mov     VARENA, x0
+
+    mov     x1, #CTX_SIZE                   // trang mới: ctx toàn 0
+    bl      axp_arena_alloc
+    mov     VCTX, x0
+    str     x27, [VCTX, #CTX_IO]
+    str     x28, [VCTX, #CTX_IO_COUNT]
+
+    mov     x0, VARENA
+    ldr     w1, [x25, #AXBC_H_CONST_COUNT]
+    lsl     x1, x1, #ZVAL_SHIFT
+    bl      axp_arena_alloc
+    str     x0, [VCTX, #CTX_CONSTS]
+
+    // Chép constant pool, đổi offset chuỗi thành con trỏ thật
+    ldr     w1, [x25, #AXBC_H_CONST_OFF]
+    add     x1, x25, x1                     // nguồn
+    ldr     w2, [x25, #AXBC_H_DATA_OFF]
+    add     x2, x25, x2                     // data base
+    ldr     w3, [x25, #AXBC_H_CONST_COUNT]
+1:  cbz     w3, 3f
+    ldp     x4, x5, [x1], #ZVAL_SIZE
+    cmp     w5, #AXP_T_STR                  // nửa thấp của x5 = type
+    b.ne    2f
+    add     x4, x4, x2
+2:  stp     x4, x5, [x0], #ZVAL_SIZE
+    sub     w3, w3, #1
+    b       1b
+3:
+    mov     x0, #MAIN_FRAMES                // mmap lười: chỉ tốn trang đã chạm
+    mov     x1, #MAIN_REGS
+    bl      vm_fiber_new
+    cbz     x0, vm_err_nomem
+    str     x0, [VCTX, #CTX_MAIN]
+    str     x0, [VCTX, #CTX_CUR]
+    ldr     VREGS, [x0, #FIB_REGS]
+    ldr     VFP, [x0, #FIB_FP]
+
+    mov     x0, VREGS                       // nạp thanh ghi từ host
+    mov     x1, x27
+    mov     x2, x28
+    bl      vm_copy_zvals
+
+    ldr     w0, [x25, #AXBC_H_CODE_OFF]
+    add     VIP, x25, x0
+    ADDR    VJT, vm_jump_table
+    DISPATCH
+
+// copy(x0 = đích, x1 = nguồn, x2 = số zval)
+vm_copy_zvals:
+    cbz     x2, 2f
+1:  ldp     x3, x4, [x1], #ZVAL_SIZE
+    stp     x3, x4, [x0], #ZVAL_SIZE
+    subs    x2, x2, #1
+    b.ne    1b
+2:  ret
+
+// HALT: x0 = mã thoát. Chép thanh ghi về cho host rồi dọn.
+vm_finish:
+    mov     x25, x0
+    ldr     x0, [VCTX, #CTX_IO]
+    mov     x1, VREGS
+    ldr     x2, [VCTX, #CTX_IO_COUNT]
+    bl      vm_copy_zvals
+    mov     x0, x25
+
+// Lối ra chung: x0 = giá trị trả về. Hủy mọi arena VM sở hữu.
+vm_leave:
+    cbz     VARENA, .Lleave_restore
+    mov     x25, x0
+.Lleave_free:
+    ldr     x0, [VCTX, #CTX_ARENAS]
+    cbz     x0, .Lleave_root
+    bl      vm_arena_free
+    b       .Lleave_free
+.Lleave_root:
+    mov     x0, VARENA
+    bl      axp_arena_destroy
+    mov     x0, x25
+.Lleave_restore:
+    ldp     x19, x20, [sp, #16]
+    ldp     x21, x22, [sp, #32]
+    ldp     x23, x24, [sp, #48]
+    ldp     x25, x26, [sp, #64]
+    ldp     x27, x28, [sp, #80]
+    ldp     x29, x30, [sp], #VM_SAVE_FRAME
+    ret
+
+.include "verify.inc"
+.include "ops_math.inc"
+.include "ops_ctrl.inc"
+.include "ops_mem.inc"
+.include "fiber.inc"
+.include "ffi.inc"
+.include "codecache.inc"
+.include "uring.inc"
+.include "vm_loop.inc"
+
+.section .note.GNU-stack, "", %progbits

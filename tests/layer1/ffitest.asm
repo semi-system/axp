@@ -28,6 +28,25 @@ ffi_sum8:
     add     rax, rdx
     ret
 
+; i64 sum10(a..j): g..j nằm trên stack
+public ffi_sum10
+ffi_sum10:
+    imul    rsi, 2
+    imul    rdx, 3
+    imul    rcx, 4
+    imul    r8, 5
+    imul    r9, 6
+    lea     rax, [rdi + rsi]
+    add     rax, rdx
+    add     rax, rcx
+    add     rax, r8
+    add     rax, r9
+repeat 4
+    imul    rdx, [rsp + % * 8], % + 6
+    add     rax, rdx
+end repeat
+    ret
+
 ; double mix(i64 a, double x, i64 b, double y) = a*x + b*y
 ffi_mix:
     cvtsi2sd xmm2, rdi

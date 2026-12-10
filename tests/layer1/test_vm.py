@@ -1,18 +1,24 @@
 #!/usr/bin/env python3
 """Kiểm thử libaxp.so qua ctypes: từng opcode, lỗi, rò rỉ, FFI, io_uring, tốc độ.
 
-Dùng: test_vm.py <thư mục build>
+Dùng: test_vm.py <thư mục build> <thư mục bytecode>
 """
 import ctypes as C
 import math
 import os
 import pathlib
+import platform
 import struct
 import sys
 import threading
 import time
 
 BUILD = pathlib.Path(sys.argv[1]).resolve()
+BYTECODE = pathlib.Path(sys.argv[2]).resolve()
+ARM64 = platform.machine() == "aarch64"
+# mã máy của add(a, b) cho test code cache
+NATIVE_ADD = (struct.pack("<II", 0x8B010000, 0xD65F03C0) if ARM64
+              else bytes.fromhex("488d0437c3"))
 
 (HALT, NOP, LOADI, LOADK, MOV, ADD, SUB, MUL, DIV, FADD, FSUB, FMUL, FDIV,
  EQ, LT, LE, JMP, JF, CALL, RET, ANEW, AALLOC, ARESET, LOAD, STORE, FIBER,
@@ -225,7 +231,10 @@ def test_ffi():
 
     code = [li(n, n) for n in range(1, 9)] + [ins(FFI, 0, 1, 8), END]
     rc, r = run(code, regs=[ptr(ext, "ffi_sum8")], out=9)
-    check("FFI 8 tham số (2 trên stack)", r[0].i, sum(n * n for n in range(1, 9)))
+    check("FFI 8 tham số", r[0].i, sum(n * n for n in range(1, 9)))
+    code = [li(n, n) for n in range(1, 11)] + [ins(FFI, 0, 1, 10), END]
+    rc, r = run(code, regs=[ptr(ext, "ffi_sum10")], out=11)
+    check("FFI 10 tham số (tràn stack)", r[0].i, sum(n * n for n in range(1, 11)))
     rc, r = run([li(1, 3), ins(LOADK, 2, imm=0), li(3, 4), ins(LOADK, 4, imm=1),
                  ins(FFI, 0, 1, 4, 1), END], [1.5, 0.25], [ptr(ext, "ffi_mix")])
     check("FFI int + double xen kẽ", (r[0].f, r[0].t), (5.5, T_FLOAT))
@@ -306,7 +315,7 @@ def test_uring():
 
 
 def test_fiber_speed():
-    blob = (BUILD / "fiber.axbc").read_bytes()
+    blob = (BYTECODE / "fiber.axbc").read_bytes()
     buf = C.create_string_buffer(blob, len(blob))
     best, rc = math.inf, None
     for _ in range(5):

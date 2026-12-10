@@ -2,7 +2,7 @@
 
 Ngôn ngữ lập trình đa năng theo kiến trúc 3 tầng. **Tầng 1** là runtime kernel `libaxp.so` viết bằng Assembly (FASM), không dùng libc.
 
-## Trạng thái Tầng 1 (Linux x86-64)
+## Trạng thái Tầng 1 (Linux x86-64 và ARM64)
 
 | Milestone | Nội dung | Bài nghiệm thu |
 |---|---|---|
@@ -11,17 +11,21 @@ Ngôn ngữ lập trình đa năng theo kiến trúc 3 tầng. **Tầng 1** là 
 | M3 | Arena opcode, raw memory, fiber | `fiber.axbc`, `native-fiber` |
 | M4 | io_uring, FFI, code cache W^X | `jit.axbc`, `test_vm.py` |
 
-Chưa có: bản ARM64, Tầng 2 (compiler, stdlib), Tầng 3.
+**Hệ điều hành:** chỉ Linux. macOS và Windows chưa chạy được vì runtime gọi thẳng syscall Linux, dùng io_uring và định dạng ELF; cần tách thêm lớp OS (kqueue, IOCP, ABI và loader riêng).
+
+Chưa có: Tầng 2 (compiler, stdlib), Tầng 3.
 
 ## Build và test
 
 ```bash
-sudo apt install fasm make binutils python3
+sudo apt install fasm make binutils python3   # fasm chỉ có trên x86-64
 make test
-./build/axp-runner build/fib.axbc
+./build/x86_64/axp-runner build/bytecode/fib.axbc
 ```
 
 Giới hạn thời gian của bài fiber đổi được bằng `AXP_FIBER_MAX_MS` (mặc định 20).
+
+Trên ARM64 không có fasm: build bytecode ở máy x86-64 (`make bytecode`), chép `build/bytecode/` sang rồi `make test`. Cross-build và chạy bằng QEMU: xem đầu `Makefile`.
 
 ## API của `libaxp.so`
 
@@ -43,5 +47,5 @@ Verifier chỉ chặn bytecode sai cấu trúc. Đây **không phải sandbox**:
 ## Cấu trúc
 
 - `spec/`: layout ABI, 28 opcode (kèm ngữ nghĩa), ID logical syscall
-- `runtime/arch/x86_64/`: phần phụ thuộc CPU
+- `runtime/arch/x86_64/` (FASM), `runtime/arch/arm64/` (GNU `as`): phần phụ thuộc CPU
 - `tests/layer1/`: runner, bytecode viết tay, test qua ctypes

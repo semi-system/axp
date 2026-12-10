@@ -1,7 +1,7 @@
 ; =============================================================================
-; jit.axbc: nạp mã máy x86-64 thô vào Code Cache (RW -> RX) rồi gọi từ VM
-;   48 8D 04 37    lea rax, [rdi + rsi]
-;   C3             ret
+; jit.axbc: nạp mã máy thô vào Code Cache (RW -> RX) rồi gọi từ VM
+;   x86-64: lea rax, [rdi + rsi] ; ret
+;   ARM64:  add x0, x0, x1       ; ret     (build ra jit_arm64.axbc)
 ; =============================================================================
 format binary as 'axbc'
 
@@ -35,10 +35,17 @@ code_start:
     axp_jump OP_JMP_IF_FALSE, 3, 0, 0, mapped
     axp_jump OP_JMP,          0, 0, 0, failed
 mapped:
+if defined ARM64                                            ; fasm -d ARM64=1
+    axp_ins  OP_LOADI,        4, 0, 0, 0x8B010000           ; add x0, x0, x1
+    axp_ins  OP_MEM_STORE,    1, 4, AXP_W32, 0
+    axp_ins  OP_LOADI,        4, 0, 0, 0xD65F03C0           ; ret
+    axp_ins  OP_MEM_STORE,    1, 4, AXP_W32, 4
+else
     axp_ins  OP_LOADI,        4, 0, 0, 0x37048D48
     axp_ins  OP_MEM_STORE,    1, 4, AXP_W32, 0
     axp_ins  OP_LOADI,        4, 0, 0, 0xC3
     axp_ins  OP_MEM_STORE,    1, 4, AXP_W8, 4
+end if
     ; mprotect(r1, PAGE, RX)
     axp_ins  OP_MOV,          10, 1, 0, 0
     axp_ins  OP_LOADI,        12, 0, 0, 5

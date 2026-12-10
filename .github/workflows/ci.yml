@@ -19,10 +19,36 @@ jobs:
         run: make all
       - name: Test
         run: make test
+      # Bytecode build một lần, mọi kiến trúc dùng lại (arm64 không có fasm)
+      - uses: actions/upload-artifact@v7
+        with:
+          name: axp-bytecode
+          path: build/bytecode/
       - uses: actions/upload-artifact@v7
         with:
           name: axp-linux-x86_64
           path: |
-            build/libaxp.so
-            build/axp-runner
-            build/hello.axbc
+            build/x86_64/libaxp.so
+            build/x86_64/axp-runner
+
+  layer1-arm64:
+    needs: layer1-x86_64
+    runs-on: ubuntu-24.04-arm
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/download-artifact@v8
+        with:
+          name: axp-bytecode
+          path: build/bytecode
+      - name: Install toolchain
+        run: sudo apt-get update && sudo apt-get install -y make binutils
+      - name: Build
+        run: make all
+      - name: Test
+        run: make test
+      - uses: actions/upload-artifact@v7
+        with:
+          name: axp-linux-arm64
+          path: |
+            build/arm64/libaxp.so
+            build/arm64/axp-runner
