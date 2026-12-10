@@ -1,5 +1,5 @@
 // axpc in AXP: source text -> list of [kind, value, line].
-// Mirrors layer2/axpc/lexer.py; keep both in step.
+// Single-pass hand-written lexer.
 
 function is_digit(int $c): bool { return $c >= 48 && $c <= 57; }
 function is_hex(int $c): bool {

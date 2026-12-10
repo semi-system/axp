@@ -160,9 +160,15 @@ test: all
 	@! $(READELF) -d $(OUT)/libaxp.so | grep -q NEEDED && echo "PASS no libc"
 ifeq ($(PYTHON_TEST),1)
 	@python3 -I -u -X faulthandler $(T)/test_vm.py $(OUT) $(BC)
-	@python3 -I layer2/tests/run.py $(OUT)/axp-runner
-	@python3 -I layer2/tests/selfhost.py $(OUT)/axp-runner
+	@sh layer2/tests/run.sh $(OUT)/axp-runner
 endif
 
 clean:
 	rm -rf $(BUILD)
+
+# Rebuild the committed compiler image after changing layer2/ (compiles twice so
+# that the seed is what the new compiler produces itself)
+.PHONY: seed
+seed: $(OUT)/axp-runner $(OUT)/libaxp.so
+	$(RUN) $(OUT)/axp-runner layer2/seed/axpc.axbc --root layer2 build layer2/compiler/*.axp -o $(OUT)/axpc.axbc
+	$(RUN) $(OUT)/axp-runner $(OUT)/axpc.axbc --root layer2 build layer2/compiler/*.axp -o layer2/seed/axpc.axbc

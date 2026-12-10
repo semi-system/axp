@@ -17,7 +17,7 @@
 _start:
     ldr     x9, [sp]                        // argc
     cmp     x9, #2
-    b.ne    .Lusage
+    b.lo    .Lusage
 
     mov     x0, #AXP_SYS_OPENAT
     mov     x1, #AT_FDCWD
@@ -48,7 +48,15 @@ _start:
     b.hs    .Lnoinput
 
     mov     x1, x20
-    bl      axp_vm_run
+    ldr     x9, [sp]                        // argc
+    add     x10, sp, #8                     // argv
+    sub     sp, sp, #32                     // two zvals
+    mov     x11, #2                         // INT
+    stp     x9, x11, [sp]
+    stp     x10, x11, [sp, #16]
+    mov     x2, sp
+    mov     x3, #2
+    bl      axp_vm_run_ex
     tbnz    x0, #63, .Lvmerr
     mov     x1, x0
     b       .Lexit

@@ -1,5 +1,5 @@
 // axpc in AXP: recursive descent parser. A node is [kind, line, ...].
-// Mirrors layer2/axpc/parser.py; keep both in step.
+// Precedence climbing over the table in precedence().
 //
 // A parser is a map: tokens, index, source, ids (shared counter for blocks).
 // A function is ["function", name, params, return type, body, raw, line, source].

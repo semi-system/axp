@@ -8,7 +8,7 @@ format ELF64
 
 include '../../spec/sys_ids.inc'
 
-extrn axp_vm_run
+extrn axp_vm_run_ex
 extrn axp_sys
 
 O_RDONLY    = 0
@@ -23,7 +23,7 @@ section '.text' executable align 16
 public _start
 _start:
     cmp     qword [rsp], 2                  ; argc
-    jne     .usage
+    jb      .usage
 
     mov     edi, AXP_SYS_OPENAT
     mov     rsi, AT_FDCWD
@@ -59,7 +59,16 @@ _start:
 
     mov     rdi, rax
     mov     rsi, r13
-    call    plt axp_vm_run
+    mov     rcx, [rsp]                      ; argc
+    lea     rdx, [rsp + 8]                  ; argv
+    sub     rsp, 32                         ; two zvals
+    mov     [rsp], rcx
+    mov     qword [rsp + 8], 2              ; INT
+    mov     [rsp + 16], rdx
+    mov     qword [rsp + 24], 2
+    mov     rdx, rsp
+    mov     ecx, 2
+    call    plt axp_vm_run_ex
     test    rax, rax
     js      .vmerr
     mov     rsi, rax

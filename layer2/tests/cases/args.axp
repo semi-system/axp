@@ -1,0 +1,3 @@
+// the runner and the image come first; this test gets no extra arguments
+$a = args();
+echo count($a), "\n";

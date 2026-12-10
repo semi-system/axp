@@ -1,6 +1,8 @@
 // axpc in AXP: syntax tree -> .axbc image.
-// Mirrors layer2/axpc/compiler.py statement by statement: both compilers must
-// produce the same bytes (layer2/tests/selfhost.py checks it).
+// Calling convention (the register window of the VM): the caller evaluates
+// arguments into consecutive free registers; CALL w makes them R0.. of the
+// callee; RET puts the result back into R[w]. Typed operands compile to single
+// unboxed opcodes, dynamic ones call the helpers in stdlib/core.axp.
 //
 // A program is a map: code, constants, constant_index, functions, entries,
 // needed, k (the spec constants). A function compiler is a map: p, fn, main,
@@ -240,6 +242,8 @@ function g_compile(array $f) {
     $params = $fn[2];
     int $parameters = count($params);
     if ($f["main"]) {
+        g_emit($f, "GLOBAL", 0, 0, 1, 1);       // argc from the host
+        g_emit($f, "GLOBAL", 0, 1, 1, 2);       // argv
         int $heap = g_allocate($f, 2);
         g_load($f, $heap + 1, g_heap_bytes());
         g_emit($f, "ARENA_NEW", $heap, $heap + 1, 0, 0);

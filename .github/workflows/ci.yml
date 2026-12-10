@@ -85,10 +85,9 @@ jobs:
           path: build/windows-x86_64
       - name: Test
         run: python tests/layer1/run_tests.py build/windows-x86_64 build/bytecode jit_win64.axbc
-      - name: Layer 2 tests
-        run: python layer2/tests/run.py
-      - name: Self-hosting bootstrap
-        run: python layer2/tests/selfhost.py
+      - name: Layer 2 tests (no Python)
+        shell: bash
+        run: sh layer2/tests/run.sh
 
   layer1-macos:
     needs: layer1-x86_64
@@ -121,10 +120,9 @@ jobs:
         env:
           AXP_FIBER_MAX_MS: ${{ matrix.fiber_ms }}
         run: python3 tests/layer1/run_tests.py build/macos-${{ matrix.arch }} build/bytecode ${{ matrix.jit }}
-      - name: Layer 2 tests
-        run: python3 layer2/tests/run.py
-      - name: Self-hosting bootstrap
-        run: python3 layer2/tests/selfhost.py
+      - name: Layer 2 tests (no Python)
+        shell: bash
+        run: sh layer2/tests/run.sh
 
   layer1-windows-arm64:
     needs: layer1-x86_64
@@ -144,7 +142,6 @@ jobs:
         run: sh tools/build_windows_arm64.sh
       - name: Test
         run: python tests/layer1/run_tests.py build/windows-arm64 build/bytecode jit_arm64.axbc
-      - name: Layer 2 tests
-        run: python layer2/tests/run.py
-      - name: Self-hosting bootstrap
-        run: python layer2/tests/selfhost.py
+      - name: Layer 2 tests (no Python)
+        shell: bash
+        run: sh layer2/tests/run.sh

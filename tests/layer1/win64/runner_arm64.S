@@ -81,9 +81,28 @@ main:                                       // entry point, no CRT
     bl      ReadFile
     cbz     w0, .Lnoinput
 
+    // the program gets argc = -1 and the command line as UTF-8
+    bl      GetCommandLineW
+    mov     x2, x0
+    mov     w0, #65001                      // CP_UTF8
+    mov     w1, #0
+    mov     w3, #-1
+    ADDR    x4, command
+    mov     w5, #COMMAND_MAX
+    mov     x6, #0
+    mov     x7, #0
+    bl      WideCharToMultiByte
+    cbz     w0, .Lnoinput
+    ADDR    x2, values
+    mov     x9, #-1
+    mov     x10, #2                         // INT
+    stp     x9, x10, [x2]
+    ADDR    x9, command
+    stp     x9, x10, [x2, #16]
     mov     x0, x21
     mov     x1, x20
-    bl      axp_vm_run
+    mov     x3, #2
+    bl      axp_vm_run_ex
     tbnz    x0, #63, .Lvmerr
     bl      ExitProcess
 
@@ -112,6 +131,8 @@ main:                                       // entry point, no CRT
     mov     w0, w19
     bl      ExitProcess
 
+.equ COMMAND_MAX, 32768
+
 .data
 msg_usage:
     .ascii  "usage: axp-runner <file.axbc>\n"
@@ -124,4 +145,6 @@ msg_vm:
 .equ msg_vm_len, . - msg_vm
 .balign 8
 size:   .quad 0
+values: .quad 0, 0, 0, 0
 path:   .skip 1024
+command: .skip COMMAND_MAX

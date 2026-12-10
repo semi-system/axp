@@ -1,0 +1,70 @@
+// The command line. The runner passes two values to the program:
+//   POSIX:   argc and a pointer to the argv array
+//   Windows: -1 and a pointer to the whole command line (UTF-8)
+// main keeps them in global slots 1 and 2.
+
+function_raw __c_string(int $at): string {
+    int $length = 0;
+    while (__axp_mem_load($at + $length, AXP_W8) != 0) { $length++; }
+    int $copy = __alloc($length + 1);
+    __copy($copy, $at, $length);
+    return __make_string($copy, $length);
+}
+
+// split a Windows command line with the rules of the Microsoft C runtime
+function_raw __split_command_line(string $line): array {
+    $result = __array_new();
+    int $length = strlen($line);
+    int $i = 0;
+    while (true) {
+        while ($i < $length && (byte_at($line, $i) == 32 || byte_at($line, $i) == 9)) { $i++; }
+        if ($i >= $length) { break; }
+        buf $word = buf_new($length);
+        bool $quoted = false;
+        while ($i < $length) {
+            int $c = byte_at($line, $i);
+            if (!$quoted && ($c == 32 || $c == 9)) { break; }
+            int $slashes = 0;
+            while ($c == 92) {
+                $slashes++;
+                $i++;
+                $c = byte_at($line, $i);
+            }
+            if ($c == 34 && count($result) > 0) {
+                for (int $k = 0; $k < $slashes / 2; $k++) { buf_append($word, "\\"); }
+                if ($slashes % 2 == 1) { buf_append($word, "\""); }
+                else { $quoted = !$quoted; }
+                $i++;
+                continue;
+            }
+            for (int $j = 0; $j < $slashes; $j++) { buf_append($word, "\\"); }
+            if ($i >= $length) { break; }
+            if ($c == 34) {                 // the program name only strips quotes
+                $quoted = !$quoted;
+                $i++;
+                continue;
+            }
+            if (!$quoted && ($c == 32 || $c == 9)) { break; }
+            buf_append($word, chr($c));
+            $i++;
+        }
+        __push($result, buf_str($word));
+    }
+    return $result;
+}
+
+// [runner, image, arguments...]; empty when the host passed nothing
+function_raw args(): array {
+    $count = __axp_global_get(1);
+    int $tag = __axp_tag($count);
+    if ($tag != AXP_T_INT) { return __array_new(); }
+    int $argc = __axp_as_int($count);
+    $pointer = __axp_global_get(2);
+    int $argv = __axp_as_int($pointer);
+    if ($argc < 0) { return __split_command_line(__c_string($argv)); }
+    $result = __array_new();
+    for (int $i = 0; $i < $argc; $i++) {
+        __push($result, __c_string(__axp_mem_load($argv + $i * 8, AXP_W64)));
+    }
+    return $result;
+}

@@ -10,8 +10,10 @@ _main:                                      // w0 = argc, x1 = argv
     stp     x29, x30, [sp, #-48]!
     stp     x19, x20, [sp, #16]
     str     x21, [sp, #32]
+    sxtw    x22, w0                         // argc
+    mov     x23, x1                         // argv
     cmp     w0, #2
-    b.ne    .Lusage
+    b.lt    .Lusage
 
     ldr     x0, [x1, #8]
     mov     w1, #0                          // O_RDONLY
@@ -37,7 +39,13 @@ _main:                                      // w0 = argc, x1 = argv
     b.eq    .Lnoinput
 
     mov     x1, x20
-    bl      _axp_vm_run
+    sub     sp, sp, #32                     // two zvals
+    mov     x11, #2                         // INT
+    stp     x22, x11, [sp]
+    stp     x23, x11, [sp, #16]
+    mov     x2, sp
+    mov     x3, #2
+    bl      _axp_vm_run_ex
     tbnz    x0, #63, .Lvmerr
     bl      __exit
 

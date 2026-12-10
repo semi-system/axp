@@ -10,7 +10,7 @@ extrn write
 extrn lseek
 extrn mmap
 extrn _exit
-extrn axp_vm_run
+extrn axp_vm_run_ex
 
 section '.text' executable align 16
 
@@ -19,8 +19,12 @@ main:                                       ; edi = argc, rsi = argv
     push    rbx
     push    r12
     push    r13
+    push    r14
+    push    r15
+    movsxd  r14, edi                        ; argc
+    mov     r15, rsi                        ; argv
     cmp     edi, 2
-    jne     .usage
+    jl      .usage
 
     mov     rdi, [rsi + 8]
     xor     esi, esi                        ; O_RDONLY
@@ -50,7 +54,14 @@ main:                                       ; edi = argc, rsi = argv
 
     mov     rdi, rax
     mov     rsi, r12
-    call    axp_vm_run
+    sub     rsp, 32                         ; two zvals
+    mov     [rsp], r14
+    mov     qword [rsp + 8], 2              ; INT
+    mov     [rsp + 16], r15
+    mov     qword [rsp + 24], 2
+    mov     rdx, rsp
+    mov     ecx, 2
+    call    axp_vm_run_ex
     test    rax, rax
     js      .vmerr
     mov     edi, eax

@@ -1,31 +1,31 @@
 # Layer 2: the AXP language
 
-`axpc` compiles `.axp` source to `.axbc` bytecode, which the Layer 1 runtime executes. There are two implementations that produce **identical bytes**:
-
-- `compiler/*.axp`: the compiler written in AXP itself (**self-hosting**);
-- `axpc/*.py`: the bootstrap in Python (3.9+, no packages), used to build the first one.
-
-`tests/selfhost.py` compiles the AXP compiler with Python, lets it compile itself twice, requires all three images to be equal, and then checks that it matches Python on every test program. **A language change has to be made in both compilers.**
+`axpc` compiles `.axp` source to `.axbc` bytecode, which the Layer 1 runtime executes. The compiler is **written in AXP and compiles itself**. Nothing but the Layer 1 runtime is needed: the repository carries a compiled copy of the compiler, `seed/axpc.axbc`.
 
 ```bash
-make                                           # build Layer 1 once (see the root README)
-python3 layer2/axp.py run layer2/examples/fib.axp
-python3 layer2/axp.py build layer2/examples/fib.axp -o fib.axbc
-python3 layer2/tests/run.py                    # all tests
-python3 layer2/tests/selfhost.py               # bootstrap check
+make                                       # build Layer 1 once (see the root README)
+layer2/axp run layer2/examples/fib.axp     # compile and run
+layer2/axp build program.axp -o program.axbc
+sh layer2/tests/run.sh                     # all tests
+```
+
+On Windows use `layer2\axp.cmd`. The `axp` script is short for:
+
+```bash
+build/x86_64/axp-runner layer2/seed/axpc.axbc --root layer2 run program.axp [arguments]
 ```
 
 ## Layout
 
 | Path | Content |
 |---|---|
-| `compiler/*.axp` | the self-hosted compiler: lexer, parser, code generator, driver |
-| `axpc/lexer.py`, `axpc/parser.py` | source to syntax tree |
-| `axpc/compiler.py` | syntax tree to bytecode |
-| `axpc/spec.py` | reads `../spec/*.inc`, so opcodes are defined in one place |
-| `stdlib/*.axp` | built-in functions, written in AXP |
+| `compiler/*.axp` | the compiler: lexer, parser, code generator, command line |
+| `seed/axpc.axbc` | the compiled compiler (the bootstrap) |
+| `stdlib/*.axp`, `stdlib/MANIFEST` | built-in functions, written in AXP |
 | `tests/cases/` | `name.axp` with the expected `name.out` |
 | `examples/` | sample programs (also run as tests) |
+
+Opcodes and syscall numbers are read from `../spec/*.inc`.
 
 ## Language
 
@@ -71,20 +71,7 @@ arena {
 }
 ```
 
-Promotion goes up one scope and nothing is freed there until that scope ends. In a long-running loop, give each iteration its own outer block, so that what was promoted dies with it:
-
-```php
-while (true) {
-    arena {                       // one request
-        $parsed = "";
-        arena {                   // scratch space
-            $parsed = promote(substr($line, 0, 80));
-        }
-    }
-}
-```
-
-Promoting straight into the default heap inside such a loop ends in "out of memory".
+Promotion goes up one scope and nothing is freed there until that scope ends. In a long-running loop, give each iteration its own outer block, so that what was promoted dies with it. Promoting straight into the default heap inside such a loop ends in "out of memory".
 
 ### carry: state that changes every iteration
 
@@ -102,7 +89,7 @@ Each iteration allocates in one arena. At its end the carried variables are copi
 - Works on `while` and `for`; list several variables as `carry ($a, $b)`. They must exist before the loop.
 - Variables used only inside the loop (or inside an `arena` block) start as `null` on every entry.
 - Assigning any other outer variable, or `return`ing a string, still needs `promote()`.
-- A `buf` cannot be carried: create it outside the loop.
+- A `buf` or an array cannot be carried: create it outside the loop.
 
 ### Four memory patterns
 
@@ -113,29 +100,30 @@ Each iteration allocates in one arena. At its end the carried variables are copi
 | Keep part of the work | `promote()` copies the wanted string to the parent scope |
 | Send it straight out | `echo` inside the block: nothing leaves the arena, nothing is copied |
 
-Currently each `arena { }` block maps and unmaps its own memory (two system calls), so avoid very small blocks in hot loops.
+Each `arena { }` block maps and unmaps its own memory (two system calls), so avoid very small blocks in hot loops.
 
 ## Built-in functions
 
 | Area | Functions |
 |---|---|
-| Strings | `strlen`, `substr`, `strpos`, `str_repeat`, `strtoupper`, `strtolower`, `ord`, `chr`, `strval`, `intval` |
+| Strings | `strlen`, `substr`, `strpos`, `str_repeat`, `strtoupper`, `strtolower`, `ord`, `chr`, `strval`, `intval`, `byte_at` |
 | Buffers | `buf_new`, `buf_append`, `buf_str`, `buf_len`, `buf_clear` |
-| Math | `abs`, `min`, `max`, `pow` |
-| System | `println`, `exit`, `time_ns`, `random_int`, `file_get_contents`, `file_put_contents`, `unlink` |
 | Arrays | `count`, `has`, `keys`, `array_pop`; syntax `[1, 2]`, `["k" => v]`, `$a[$i]`, `$a[] = v` |
-| Types | `is_int`, `is_float`, `is_bool`, `is_string`, `is_array`, `is_null`, `byte_at` |
+| Types | `is_int`, `is_float`, `is_bool`, `is_string`, `is_array`, `is_null` |
+| Math | `abs`, `min`, `max`, `pow` |
+| System | `args`, `println`, `exit`, `time_ns`, `random_int`, `file_get_contents`, `file_put_contents`, `unlink` |
 
-## Adding a built-in function
+`args()` returns `[runner, image, argument...]`.
 
-1. Write it in the matching file of `stdlib/` (or add a new `.axp` file there). Every file is loaded automatically; only functions a program uses end up in the bytecode.
-2. Use `function` if plain AXP is enough, `function_raw` if it needs memory or a syscall.
-3. Add a case in `tests/cases/`: `my_feature.axp` and `my_feature.out`.
-4. Run `python3 layer2/tests/run.py`.
+## Changing the standard library or the compiler
 
-A test can expect a failure with a first-line comment: `// error: text of the message` or `// exit: 3`.
+1. **A built-in function:** write it in a file of `stdlib/` (add new files to `stdlib/MANIFEST`). Use `function` if plain AXP is enough, `function_raw` if it needs memory or a syscall. Only functions a program uses end up in its bytecode.
+2. Add a case in `tests/cases/`: `my_feature.axp` and `my_feature.out`. A first-line comment `// error: text` or `// exit: 3` expects a failure.
+3. Run `make seed`, then `sh layer2/tests/run.sh`. The tests require the committed seed to be exactly what the current sources produce.
 
 **In `stdlib/core.axp`, always give locals a type.** An operator on an untyped value is compiled into a call to those very helpers.
+
+**Changing the language** (new syntax or code generation) needs two steps, because the seed must be able to compile the compiler: first teach the compiler the feature without using it in its own sources and run `make seed`; only then may the compiler or the standard library use it.
 
 ### Raw operations
 
@@ -151,13 +139,12 @@ A test can expect a failure with a first-line comment: `// error: text of the me
 | `__axp_iadd` ... `__axp_fdiv`, `__axp_eq`, `__axp_lt`, `__axp_le` | single opcodes |
 | `__axp_arena_alloc($arena, bytes)`, `__axp_global_get(slot)`, `__axp_global_set(slot, $v)` | memory and globals |
 
-Global slot 0 holds the current arena; do not reuse it.
+Global slot 0 holds the current arena, slots 1 and 2 the command line; do not reuse them.
 
 ## Not there yet
 
 - `struct` / `class`, `match`, `spawn`, closures, `foreach`, string interpolation, global variables, default parameter values.
-- The self-hosted compiler reads its input on stdin (the runner passes no command line yet), so `axp.py` still uses the Python compiler.
 - The static method JIT and `function_asm`.
 - `function_raw` is not inlined.
 - Dynamic operators are function calls, so typed code is much faster.
-- A loop that promotes keeps filling the outer arena (see below).
+- On Windows the runner opens the `.axbc` image through the ANSI API, so that one path must be plain ASCII.
