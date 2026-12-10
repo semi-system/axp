@@ -87,8 +87,9 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - { arch: arm64, runner: macos-15, jit: jit_arm64.axbc }
-          - { arch: x86_64, runner: macos-15-intel, jit: jit.axbc }
+          - { arch: arm64, runner: macos-15, jit: jit_arm64.axbc, fiber_ms: 40 }
+          # máy Intel ảo của GitHub chậm: đo được khoảng 55 ms
+          - { arch: x86_64, runner: macos-15-intel, jit: jit.axbc, fiber_ms: 100 }
     runs-on: ${{ matrix.runner }}
     steps:
       - uses: actions/checkout@v7
@@ -104,4 +105,6 @@ jobs:
       - name: Build
         run: sh tools/build_macos.sh ${{ matrix.arch }}
       - name: Test
+        env:
+          AXP_FIBER_MAX_MS: ${{ matrix.fiber_ms }}
         run: python3 tests/layer1/run_tests.py build/macos-${{ matrix.arch }} build/bytecode ${{ matrix.jit }}
