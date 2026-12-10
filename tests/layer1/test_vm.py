@@ -253,6 +253,67 @@ def test_verifier():
         check(f"verifier: {name}", run(code)[0], ERR_VERIFY)
 
 
+def test_verifier_boundaries():
+    # verify.inc exists once per architecture: these cases keep the copies identical
+    def run_image(blob, n=8):
+        buf = C.create_string_buffer(blob, len(blob))
+        return run_ex(buf, len(blob), (Zval * n)(), n)
+
+    good = image([li(0, 0), END], [b"ab"])
+    code_off = struct.unpack_from("<I", good, 20)[0]
+
+    def patched(offset, fmt, value):
+        blob = bytearray(good)
+        struct.pack_into(fmt, blob, offset, value)
+        return bytes(blob)
+
+    check("boundary: unpatched image runs", run_image(good), 0)
+    bad_format = {
+        "shorter than the header": good[:31],
+        "version": patched(4, "<H", 2),
+        "constant count past the end": patched(8, "<I", 0xFFFFFFFF),
+        "no instructions": patched(12, "<I", 0),
+        "code count past the end": patched(12, "<I", 0xFFFFFFFF),
+        "misaligned constant offset": patched(16, "<I", 36),
+        "misaligned code offset": patched(20, "<I", code_off + 4),
+        "data offset past the end": patched(24, "<I", 0xFFFFFFFF),
+        "data size past the end": patched(28, "<I", 3),
+    }
+    for name, blob in bad_format.items():
+        check(f"format: {name}", run_image(blob), ERR_FORMAT)
+    check("format: more than 256 host registers", run_image(good, 257), ERR_FORMAT)
+
+    # constant 0 starts at byte 32: payload (offset), type, aux (length)
+    bad_const = {
+        "pointer constant": patched(40, "<I", T_PTR),
+        "string offset out of data": patched(32, "<Q", 3),
+        "string offset wraps around": patched(32, "<Q", 2**64 - 1),
+        "string length out of data": patched(44, "<I", 3),
+    }
+    for name, blob in bad_const.items():
+        check(f"verifier: {name}", run_image(blob), ERR_VERIFY)
+
+    rejected = {
+        "jump to one past the end": [ins(JMP, imm=2), END],
+        "reset mode 2": [ins(ARESET, 0, 2), END],
+        "syscall id out of range": [ins(SYSCALL, 0, 0, 0, 14), END],
+        "syscall with 7 arguments": [ins(SYSCALL, 0, 0, 7, 1), END],
+        "ffi return kind 3": [ins(FFI, 0, 0, 0, 3), END],
+        "ffi register overflow": [ins(FFI, 0, 245, 12), END],
+    }
+    for name, code in rejected.items():
+        check(f"verifier: {name}", run(code)[0], ERR_VERIFY)
+
+    # the largest legal values, placed after HALT so they are verified but not run
+    accepted = {
+        "syscall using the last registers": ins(SYSCALL, 0, 250, 6, 13),
+        "ffi using the last registers": ins(FFI, 0, 244, 12, 2),
+        "jump to the last instruction": ins(JMP, imm=1),
+    }
+    for name, instruction in accepted.items():
+        check(f"verifier accepts: {name}", run([END, instruction, END])[0], 0)
+
+
 def test_ffi():
     ext = C.CDLL(str(BUILD / FFILIB))
     libm = C.CDLL(LIBM)
