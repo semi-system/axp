@@ -1,0 +1,3 @@
+// error: promote() cannot copy a buf
+function f() { arena { buf $b = buf_new(8); return promote($b); } }
+f();

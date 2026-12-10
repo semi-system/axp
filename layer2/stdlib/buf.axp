@@ -1,0 +1,43 @@
+// Byte buffers: allocate in an outer scope, fill from an inner one.
+// Layout: capacity (8 bytes), length (8 bytes), data.
+
+function_raw buf_new(int $capacity): buf {
+    if ($capacity < 0) { __panic("buf_new() needs a capacity of 0 or more"); }
+    $heap = __axp_global_get(0);
+    $buffer = __axp_arena_alloc($heap, $capacity + 16);
+    if (!$buffer) { __panic("out of memory"); }
+    int $at = __axp_as_int($buffer);
+    __axp_mem_store($at, AXP_W64, $capacity);
+    __axp_mem_store($at + 8, AXP_W64, 0);
+    return $buffer;
+}
+
+function_raw buf_len(buf $buffer): int {
+    return __axp_mem_load(__axp_as_int($buffer) + 8, AXP_W64);
+}
+
+// append the string form of a value; returns the new length
+function_raw buf_append(buf $buffer, $value): int {
+    string $text = strval($value);
+    int $at = __axp_as_int($buffer);
+    int $capacity = __axp_mem_load($at, AXP_W64);
+    int $length = __axp_mem_load($at + 8, AXP_W64);
+    int $count = __axp_len($text);
+    if ($count > $capacity - $length) { __panic("buffer is full"); }
+    __copy($at + 16 + $length, __axp_as_int($text), $count);
+    $length += $count;
+    __axp_mem_store($at + 8, AXP_W64, $length);
+    return $length;
+}
+
+function_raw buf_clear(buf $buffer) {
+    __axp_mem_store(__axp_as_int($buffer) + 8, AXP_W64, 0);
+}
+
+// a copy of the content, as a string of the current scope
+function_raw buf_str(buf $buffer): string {
+    int $length = buf_len($buffer);
+    int $copy = __alloc($length + 1);
+    __copy($copy, __axp_as_int($buffer) + 16, $length);
+    return __make_string($copy, $length);
+}

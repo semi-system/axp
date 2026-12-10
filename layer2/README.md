@@ -78,11 +78,23 @@ while (true) {
 
 Promoting straight into the default heap inside such a loop ends in "out of memory".
 
+### Four memory patterns
+
+| Pattern | How |
+|---|---|
+| Return a number | `return` an `int`, `float` or `bool`: it is copied by value, then the arena is freed |
+| Caller-owned output | create a `buf` outside, `buf_append` into it from the inner block |
+| Keep part of the work | `promote()` copies the wanted string to the parent scope |
+| Send it straight out | `echo` inside the block: nothing leaves the arena, nothing is copied |
+
+Currently each `arena { }` block maps and unmaps its own memory (two system calls), so avoid very small blocks in hot loops.
+
 ## Built-in functions
 
 | Area | Functions |
 |---|---|
 | Strings | `strlen`, `substr`, `strpos`, `str_repeat`, `strtoupper`, `strtolower`, `ord`, `chr`, `strval`, `intval` |
+| Buffers | `buf_new`, `buf_append`, `buf_str`, `buf_len`, `buf_clear` |
 | Math | `abs`, `min`, `max`, `pow` |
 | System | `println`, `exit`, `time_ns`, `random_int`, `file_get_contents`, `file_put_contents`, `unlink` |
 

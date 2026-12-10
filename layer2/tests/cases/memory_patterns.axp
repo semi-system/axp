@@ -1,0 +1,43 @@
+// the four memory patterns of the README
+
+// 1. a number leaves the block by value
+function total_length(int $n): int {
+    arena {
+        return strlen(str_repeat("ab", $n));
+    }
+    return 0;
+}
+
+// 2. the caller owns the buffer, the callee works in scratch memory
+function_raw render(buf $out, int $rows) {
+    for (int $i = 0; $i < $rows; $i++) {
+        arena {
+            buf_append($out, "row " . $i . ";");
+        }
+    }
+}
+
+// 3. only what is needed moves to the parent scope
+function shorten(string $text): string {
+    arena {
+        $noisy = strtoupper(str_repeat($text, 50));
+        return promote(substr($noisy, 0, 6));
+    }
+    return "";
+}
+
+echo total_length(21), "\n";
+
+buf $page = buf_new(64);
+render($page, 3);
+echo buf_str($page), " ", buf_len($page), "\n";
+buf_clear($page);
+buf_append($page, 12.5);
+echo buf_str($page), "\n";
+
+echo shorten("axp"), "\n";
+
+// 4. produce and send inside the block: nothing is copied out
+arena {
+    echo str_repeat("-", 8), "\n";
+}
