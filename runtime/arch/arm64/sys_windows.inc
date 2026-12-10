@@ -11,6 +11,9 @@
 .equ FILE_APPEND_DATA,      4
 .equ ERROR_BROKEN_PIPE,     109
 .equ PATH_CHARS,            1024
+.equ SPAWN_SLOTS,           64
+.equ SPAWN_MEMORY,          0x20000
+.equ SPAWN_LINE_MAX,        0x4000
 
 // Locals, relative to sp
 .equ SYS_A1,    0
@@ -54,11 +57,35 @@ FUNC axp_sys
     SYS_CASE AXP_SYS_EXIT,     .Lw_exit
     SYS_CASE AXP_SYS_SOCKET,   .Lw_socket
     SYS_CASE AXP_SYS_KILL,     .Lw_kill
+    SYS_CASE AXP_SYS_BIND,       .Lw_bind
+    SYS_CASE AXP_SYS_LISTEN,     .Lw_listen
+    SYS_CASE AXP_SYS_ACCEPT,     .Lw_accept
+    SYS_CASE AXP_SYS_CONNECT,    .Lw_connect
+    SYS_CASE AXP_SYS_SETSOCKOPT, .Lw_setsockopt
+    SYS_CASE AXP_SYS_SHUTDOWN,   .Lw_shutdown
+    SYS_CASE AXP_SYS_CLOCK_MONOTONIC, .Lw_clock
+    SYS_CASE AXP_SYS_GETRANDOM,  .Lw_getrandom
+    SYS_CASE AXP_SYS_SPAWN,      .Lw_spawn
+    SYS_CASE AXP_SYS_WAIT,       .Lw_wait
+    SYS_CASE AXP_SYS_LSEEK,      .Lw_lseek
+    SYS_CASE AXP_SYS_FSTAT,      .Lw_fstat
+    SYS_CASE AXP_SYS_UNLINK,     .Lw_unlink
+    SYS_CASE AXP_SYS_MKDIR,      .Lw_mkdir
 .Lw_nosys:
     mov     x0, #-38                        // URING_*, CLONE3, WAITID: Linux only
     b       .Lw_done
 
 .Lw_read:
+    ldr     x0, [sp, #SYS_A1]
+    cmp     x0, #2
+    b.ls    .Lw_read_file
+    ldr     x1, [sp, #SYS_A2]               // sockets need recv
+    ldr     x2, [sp, #SYS_A3]
+    mov     w3, #0
+    bl      recv
+    bl      win_socket_result
+    b.cc    .Lw_done
+.Lw_read_file:
     ldr     x0, [sp, #SYS_A1]
     bl      win_handle
     ldr     x1, [sp, #SYS_A2]
@@ -74,6 +101,16 @@ FUNC axp_sys
     b       .Lw_zero
 
 .Lw_write:
+    ldr     x0, [sp, #SYS_A1]
+    cmp     x0, #2
+    b.ls    .Lw_write_file
+    ldr     x1, [sp, #SYS_A2]
+    ldr     x2, [sp, #SYS_A3]
+    mov     w3, #0
+    bl      send
+    bl      win_socket_result
+    b.cc    .Lw_done
+.Lw_write_file:
     ldr     x0, [sp, #SYS_A1]
     bl      win_handle
     ldr     x1, [sp, #SYS_A2]
@@ -288,6 +325,187 @@ FUNC axp_sys
     mov     x0, #-3                         // -ESRCH
     b       .Lw_done
 
+
+.Lw_bind:
+    bl      win_sockaddr
+    bl      bind
+    b       .Lw_socket_status
+.Lw_connect:
+    bl      win_sockaddr
+    bl      connect
+    cbz     w0, .Lw_zero
+    bl      WSAGetLastError
+    mov     w9, #10035                      // would block: connect in progress
+    cmp     w0, w9
+    b.ne    .Lw_from_code
+    mov     x0, #-115                       // -EINPROGRESS
+    b       .Lw_done
+.Lw_listen:
+    ldr     x0, [sp, #SYS_A1]
+    ldr     x1, [sp, #SYS_A2]
+    bl      listen
+    b       .Lw_socket_status
+.Lw_shutdown:
+    ldr     x0, [sp, #SYS_A1]
+    ldr     x1, [sp, #SYS_A2]
+    bl      shutdown
+.Lw_socket_status:
+    cbz     w0, .Lw_zero
+.Lw_socket_error:
+    bl      WSAGetLastError
+    b       .Lw_from_code
+
+.Lw_accept:                                 // (fd, addr, addrlen*, flags)
+    ldr     x0, [sp, #SYS_A1]
+    ldr     x1, [sp, #SYS_A2]
+    ldr     x2, [sp, #SYS_A3]
+    bl      accept
+    cmn     x0, #1
+    b.eq    .Lw_socket_error
+    mov     x19, x0
+    ldr     x9, [sp, #SYS_A2]
+    cbz     x9, 1f
+    ldrh    w10, [x9]
+    cmp     w10, #23                        // AF_INET6 -> Linux value
+    b.ne    1f
+    mov     w10, #10
+    strh    w10, [x9]
+1:  ldr     x9, [sp, #SYS_A4]               // set blocking mode explicitly
+    ubfx    x9, x9, #11, #1
+    str     x9, [sp, #SYS_TMP]
+    mov     x0, x19
+    IMM32   w1, 0x8004667E                  // FIONBIO
+    add     x2, sp, #SYS_TMP
+    bl      ioctlsocket
+    mov     x0, x19
+    b       .Lw_done
+
+.Lw_setsockopt:                             // (fd, level, name, val, len)
+    ldr     x0, [sp, #SYS_A1]
+    ldr     x1, [sp, #SYS_A2]
+    ldr     x2, [sp, #SYS_A3]
+    ldr     x3, [sp, #SYS_A4]
+    ldr     x4, [sp, #SYS_A5]
+    cmp     x1, #1                          // SOL_SOCKET
+    b.ne    2f
+    mov     w1, #0xFFFF
+    mov     x9, #4                          // SO_REUSEADDR
+    cmp     x2, #2
+    b.eq    1f
+    mov     x9, #8                          // SO_KEEPALIVE
+    cmp     x2, #9
+    b.eq    1f
+    mov     x9, #0x1001                     // SO_SNDBUF
+    cmp     x2, #7
+    b.eq    1f
+    mov     x9, #0x1002                     // SO_RCVBUF
+    cmp     x2, #8
+    b.ne    .Lw_invalid
+1:  mov     x2, x9
+2:  bl      setsockopt
+    b       .Lw_socket_status
+
+.Lw_clock:
+    add     x0, sp, #SYS_TMP
+    bl      QueryPerformanceFrequency
+    add     x0, sp, #SYS_A1
+    bl      QueryPerformanceCounter
+    ldr     x9, [sp, #SYS_A1]
+    ldr     x10, [sp, #SYS_TMP]
+    movz    x11, #0xCA00
+    movk    x11, #0x3B9A, lsl #16           // 1e9
+    udiv    x12, x9, x10                    // seconds
+    msub    x13, x12, x10, x9               // remainder
+    mul     x13, x13, x11
+    udiv    x13, x13, x10
+    madd    x0, x12, x11, x13
+    b       .Lw_done
+
+.Lw_getrandom:                              // (buf, len)
+    mov     x0, #0
+    ldr     x1, [sp, #SYS_A1]
+    ldr     x2, [sp, #SYS_A2]
+    mov     w3, #2                          // BCRYPT_USE_SYSTEM_PREFERRED_RNG
+    bl      BCryptGenRandom
+    cbnz    w0, .Lw_invalid
+    ldr     x0, [sp, #SYS_A2]
+    b       .Lw_done
+
+.Lw_lseek:                                  // (fd, offset, whence)
+    ldr     x0, [sp, #SYS_A1]
+    bl      win_handle
+    ldr     x1, [sp, #SYS_A2]
+    add     x2, sp, #SYS_TMP
+    ldr     x3, [sp, #SYS_A3]
+    bl      SetFilePointerEx
+    cbz     w0, .Lw_failed
+    ldr     x0, [sp, #SYS_TMP]
+    b       .Lw_done
+
+.Lw_fstat:                                  // (fd, axp_stat*)
+    ldr     x0, [sp, #SYS_A1]
+    bl      win_handle
+    add     x1, sp, #SYS_PATH               // BY_HANDLE_FILE_INFORMATION
+    bl      GetFileInformationByHandle
+    cbz     w0, .Lw_failed
+    ldr     x9, [sp, #SYS_A2]
+    ldr     w10, [sp, #(SYS_PATH + 32)]     // size high
+    ldr     w11, [sp, #(SYS_PATH + 36)]     // size low
+    orr     x10, x11, x10, lsl #32
+    str     x10, [x9, #AXP_STAT_SIZE]
+    ldr     w10, [sp, #SYS_PATH]            // attributes
+    mov     x11, #0x81A4                    // regular file, 0644
+    mov     x12, #0x41ED                    // directory, 0755
+    tst     w10, #0x10                      // FILE_ATTRIBUTE_DIRECTORY
+    csel    x11, x12, x11, ne
+    str     x11, [x9, #AXP_STAT_MODE]
+    ldr     w10, [sp, #(SYS_PATH + 20)]     // last write: 100 ns since 1601
+    ldr     w11, [sp, #(SYS_PATH + 24)]
+    orr     x10, x10, x11, lsl #32
+    movz    x11, #0x8000                    // 116444736000000000
+    movk    x11, #0xD53E, lsl #16
+    movk    x11, #0xB1DE, lsl #32
+    movk    x11, #0x019D, lsl #48
+    sub     x10, x10, x11
+    mov     x11, #100
+    mul     x10, x10, x11
+    str     x10, [x9, #AXP_STAT_MTIME_NS]
+    b       .Lw_zero
+
+.Lw_unlink:                                 // (path, flags)
+    ldr     x2, [sp, #SYS_A1]
+    bl      win_wide_path
+    cbz     w0, .Lw_invalid
+    add     x0, sp, #SYS_PATH
+    ldr     x9, [sp, #SYS_A2]
+    tbnz    w9, #9, 1f
+    bl      DeleteFileW
+    b       .Lw_bool_status
+1:  bl      RemoveDirectoryW
+    b       .Lw_bool_status
+.Lw_mkdir:
+    ldr     x2, [sp, #SYS_A1]
+    bl      win_wide_path
+    cbz     w0, .Lw_invalid
+    add     x0, sp, #SYS_PATH
+    mov     x1, #0
+    bl      CreateDirectoryW
+.Lw_bool_status:
+    cbz     w0, .Lw_failed
+    b       .Lw_zero
+
+.Lw_spawn:                                  // (path, argv, envp)
+    ldr     x9, [sp, #SYS_A3]               // custom environments: unsupported
+    cbnz    x9, .Lw_invalid
+    ldr     x0, [sp, #SYS_A1]
+    ldr     x1, [sp, #SYS_A2]
+    bl      win_spawn
+    b       .Lw_done
+.Lw_wait:                                   // (pid, flags)
+    ldr     x0, [sp, #SYS_A1]
+    ldr     x1, [sp, #SYS_A2]
+    bl      win_wait
+    b       .Lw_done
 .Lw_zero:
     mov     x0, #0
     b       .Lw_done
@@ -314,6 +532,64 @@ win_handle:
     b       GetStdHandle
 1:  ret
 
+
+// After recv/send (w0 = result). C = 1: not a socket, use the file API.
+// Otherwise x0 = byte count or -errno.
+win_socket_result:
+    stp     x29, x30, [sp, #-16]!
+    cmn     w0, #1
+    b.ne    2f
+    bl      WSAGetLastError
+    mov     w9, #10038                      // WSAENOTSOCK
+    cmp     w0, w9
+    b.eq    1f
+    mov     w9, #10093                      // WSANOTINITIALISED
+    cmp     w0, w9
+    b.eq    1f
+    bl      win_errno
+    b       3f
+1:  cmp     xzr, xzr                        // sets C
+    b       4f
+2:  sxtw    x0, w0
+3:  cmn     xzr, xzr                        // clears C
+4:  ldp     x29, x30, [sp], #16
+    ret
+
+// x2 = UTF-8 path -> UTF-16 at the caller's [sp + SYS_PATH]; w0 = 0 on failure
+win_wide_path:
+    stp     x29, x30, [sp, #-16]!
+    mov     w0, #CP_UTF8
+    mov     w1, #0
+    mov     w3, #-1
+    add     x4, sp, #(16 + SYS_PATH)
+    mov     w5, #PATH_CHARS
+    bl      MultiByteToWideChar
+    ldp     x29, x30, [sp], #16
+    ret
+
+// Copy the Linux sockaddr into the caller's [sp + SYS_PATH] with the Windows
+// family value, and set up x0 = socket, x1 = address, x2 = length. Leaf.
+win_sockaddr:
+    ldr     x2, [sp, #SYS_A3]
+    mov     x9, #128
+    cmp     x2, x9
+    csel    x2, x9, x2, hi
+    ldr     x10, [sp, #SYS_A2]
+    add     x1, sp, #SYS_PATH
+    mov     x9, #0
+1:  cmp     x9, x2
+    b.hs    2f
+    ldrb    w11, [x10, x9]
+    strb    w11, [x1, x9]
+    add     x9, x9, #1
+    b       1b
+2:  ldrh    w11, [x1]
+    cmp     w11, #10
+    b.ne    3f
+    mov     w11, #23
+    strh    w11, [x1]
+3:  ldr     x0, [sp, #SYS_A1]
+    ret
 // w0 = Windows error code -> x0 = -errno
 win_errno:
     ADDR    x9, win_errors
@@ -333,11 +609,16 @@ win_errno:
 .balign 4
 win_errors:                                 // (Windows code, Linux errno)
     .word 2, 2,    3, 2,    5, 13,   6, 9,    8, 12,   14, 12,  1455, 12
-    .word 80, 17,  183, 17, 87, 22,  487, 22, 109, 32, 232, 32, 0, 0
+    .word 80, 17,  183, 17, 87, 22,  487, 22, 109, 32, 232, 32
+    .word 145, 39, 267, 20                      // not empty, not a directory
+    .word 10048, 98, 10049, 99, 10061, 111, 10054, 104, 10035, 11, 10022, 22
+    .word 10038, 9, 10057, 107, 0, 0
 win_protect:                                // index = PROT_* (R=1 W=2 X=4)
     .byte 0x01, 0x02, 0x04, 0x04, 0x20, 0x20, 0x40, 0x40
 .balign 8
 wsa_started:    .word 0
 .balign 8
 wsa_data:       .skip 512
+.balign 8
+spawn_table:    .skip SPAWN_SLOTS * 16            // (pid, process handle)
 .text

@@ -8,6 +8,7 @@ import math
 import os
 import pathlib
 import platform
+import socket
 import struct
 import subprocess
 import sys
@@ -350,7 +351,7 @@ def test_verifier_boundaries():
     rejected = {
         "jump to one past the end": [ins(JMP, imm=2), END],
         "reset mode 2": [ins(ARESET, 0, 2), END],
-        "syscall id out of range": [ins(SYSCALL, 0, 0, 0, 14), END],
+        "syscall id out of range": [ins(SYSCALL, 0, 0, 0, 28), END],
         "syscall with 7 arguments": [ins(SYSCALL, 0, 0, 7, 1), END],
         "ffi return kind 3": [ins(FFI, 0, 0, 0, 3), END],
         "ffi register overflow": [ins(FFI, 0, 245, 12), END],
@@ -446,6 +447,118 @@ def test_syscalls():
     check("sys close socket", sys_(CLOSE, sock), 0)
     check("sys kill 0 (process is alive)", sys_(KILL, os.getpid(), 0), 0)
     check("sys unknown id -> -ENOSYS", sys_(99), -38)
+
+
+(S_READ, S_WRITE, S_OPENAT, S_CLOSE, S_SOCKET, S_KILL, S_BIND, S_LISTEN, S_ACCEPT, S_CONNECT,
+ S_SETSOCKOPT, S_SHUTDOWN, S_CLOCK, S_RANDOM, S_SPAWN, S_WAIT, S_LSEEK, S_FSTAT, S_UNLINK,
+ S_MKDIR) = (0, 1, 2, 3, 8, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27)
+_axp_sys = api("axp_sys", I, U, I, I, I, I, I, I)
+
+
+def sys_call(number, *args):
+    """Call a logical syscall; ctypes buffers are passed by address."""
+    values = [C.addressof(a) if isinstance(a, (C.Array, C.Structure, C.c_uint32)) else a
+              for a in args]
+    return _axp_sys(number, *values, *[0] * (6 - len(values)))
+
+
+def text(value):
+    return C.create_string_buffer(value.encode())
+
+
+def free_port():
+    with socket.socket() as s:
+        s.bind(("127.0.0.1", 0))
+        return s.getsockname()[1]
+
+
+def sockaddr(port):
+    # the Linux struct sockaddr_in layout, on every OS
+    return C.create_string_buffer(
+        struct.pack("<H", 2) + struct.pack(">H", port) + bytes([127, 0, 0, 1]) + bytes(8), 16)
+
+
+def test_time_and_random():
+    first = sys_call(S_CLOCK)
+    time.sleep(0.05)
+    elapsed = sys_call(S_CLOCK) - first
+    check("sys monotonic clock in nanoseconds", 40e6 < elapsed < 5e9, True)
+    a, b = C.create_string_buffer(600), C.create_string_buffer(600)
+    check("sys getrandom length", (sys_call(S_RANDOM, a, 600), sys_call(S_RANDOM, b, 600)),
+          (600, 600))
+    check("sys getrandom is random", a.raw != b.raw and any(a.raw[-64:]), True)
+
+
+def test_filesystem():
+    with tempfile.TemporaryDirectory() as tmp:
+        folder, path = text(os.path.join(tmp, "dir")), text(os.path.join(tmp, "dir", "f"))
+        check("sys mkdir", sys_call(S_MKDIR, folder, 0o755), 0)
+        check("sys mkdir existing -> -EEXIST", sys_call(S_MKDIR, folder, 0o755), -17)
+        fd = sys_call(S_OPENAT, -100, path, 2 | 0x40, 0o644)
+        sys_call(S_WRITE, fd, text("hello world"), 11)
+        check("sys lseek to the end", sys_call(S_LSEEK, fd, 0, 2), 11)
+        sys_call(S_LSEEK, fd, 6, 0)
+        got = C.create_string_buffer(16)
+        check("sys read after seek", (sys_call(S_READ, fd, got, 16), got.value), (5, b"world"))
+        stat = (C.c_uint64 * 3)()
+        check("sys fstat", sys_call(S_FSTAT, fd, stat), 0)
+        check("sys fstat size and type", (stat[0], stat[1] & 0xF000), (11, 0x8000))
+        check("sys fstat mtime", abs(stat[2] / 1e9 - time.time()) < 60, True)
+        sys_call(S_CLOSE, fd)
+        check("sys unlink file", sys_call(S_UNLINK, path, 0), 0)
+        check("sys unlink missing -> -ENOENT", sys_call(S_UNLINK, path, 0), -2)
+        check("sys remove directory", sys_call(S_UNLINK, folder, 0x200), 0)
+        check("sys directory is gone", os.path.exists(folder.value.decode()), False)
+
+
+def test_sockets():
+    port = free_port()
+    address = sockaddr(port)
+    server, client = sys_call(S_SOCKET, 2, 1, 0), sys_call(S_SOCKET, 2, 1, 0)
+    one = C.c_uint32(1)
+    check("sys setsockopt SO_REUSEADDR", sys_call(S_SETSOCKOPT, server, 1, 2, one, 4), 0)
+    check("sys bind", sys_call(S_BIND, server, address, 16), 0)
+    check("sys listen", sys_call(S_LISTEN, server, 8), 0)
+    check("sys connect", sys_call(S_CONNECT, client, address, 16), 0)
+    check("sys setsockopt TCP_NODELAY", sys_call(S_SETSOCKOPT, client, 6, 1, one, 4), 0)
+    peer, length = C.create_string_buffer(16), C.c_uint32(16)
+    conn = sys_call(S_ACCEPT, server, peer, length, 0)
+    check("sys accept", conn > 2, True)
+    check("sys accept reports the peer in Linux layout",
+          (struct.unpack_from("<H", peer.raw)[0], peer.raw[4:8]), (2, bytes([127, 0, 0, 1])))
+    got = C.create_string_buffer(16)
+    check("sys write socket", sys_call(S_WRITE, client, text("ping"), 4), 4)
+    check("sys read socket", (sys_call(S_READ, conn, got, 16), got.value), (4, b"ping"))
+    check("sys shutdown", sys_call(S_SHUTDOWN, client, 1), 0)
+    check("sys read after shutdown = end", sys_call(S_READ, conn, got, 16), 0)
+    for fd in (conn, client, server):
+        sys_call(S_CLOSE, fd)
+    refused = sys_call(S_SOCKET, 2, 1, 0)
+    check("sys connect refused -> -ECONNREFUSED",
+          sys_call(S_CONNECT, refused, sockaddr(free_port()), 16), -111)
+    sys_call(S_CLOSE, refused)
+
+
+def spawn(*args):
+    strings = [a.encode() for a in args]
+    argv = (C.c_char_p * (len(strings) + 1))(*strings, None)
+    return sys_call(S_SPAWN, text(args[0]), C.addressof(argv))
+
+
+def test_processes():
+    python = sys.executable
+    pid = spawn(python, "-c", "import sys; sys.exit(7)")
+    check("sys spawn", pid > 0, True)
+    check("sys wait returns the exit code", sys_call(S_WAIT, pid, 0), 7)
+    check("sys wait twice -> -ECHILD", sys_call(S_WAIT, pid, 0), -10)
+    tricky = ["a b", 'q"x', "tail\\", "", 'both\\"']
+    script = f"import sys; sys.exit(0 if sys.argv[1:] == {tricky!r} else 3)"
+    check("sys spawn keeps arguments intact", sys_call(S_WAIT, spawn(python, "-c", script, *tricky), 0), 0)
+    pid = spawn(python, "-c", "import time; time.sleep(30)")
+    check("sys wait without hanging -> -EAGAIN", sys_call(S_WAIT, pid, 1), -11)
+    check("sys kill", sys_call(S_KILL, pid, 9), 0)
+    check("sys wait after kill", sys_call(S_WAIT, pid, 0), 137)
+    check("sys spawn missing program -> -ENOENT", spawn("/no/such/program"), -2)
 
 
 def test_arena_api():

@@ -44,6 +44,9 @@ ERROR_BROKEN_PIPE       = 109
 FIONBIO                 = 0x8004667E
 
 PATH_CHARS              = 1024
+SPAWN_SLOTS             = 64
+SPAWN_MEMORY            = 0x20000          ; command line + wide copies
+SPAWN_LINE_MAX          = 0x4000
 SYS_A1                  = WIN_LOCALS + 0    ; saved logical arguments
 SYS_A2                  = WIN_LOCALS + 8
 SYS_A3                  = WIN_LOCALS + 16
@@ -74,6 +77,16 @@ axp_sys:
     jmp     .done
 
 .read:
+    cmp     qword [rsp + SYS_A1], 2
+    jbe     .read_file
+    mov     rcx, [rsp + SYS_A1]             ; sockets need recv
+    mov     rdx, [rsp + SYS_A2]
+    mov     r8, [rsp + SYS_A3]
+    xor     r9d, r9d
+    call    [recv]
+    call    win_socket_result
+    jnc     .done
+.read_file:
     mov     rcx, [rsp + SYS_A1]
     call    win_handle
     mov     rcx, rax
@@ -92,6 +105,16 @@ axp_sys:
     jmp     .done
 
 .write:
+    cmp     qword [rsp + SYS_A1], 2
+    jbe     .write_file
+    mov     rcx, [rsp + SYS_A1]
+    mov     rdx, [rsp + SYS_A2]
+    mov     r8, [rsp + SYS_A3]
+    xor     r9d, r9d
+    call    [send]
+    call    win_socket_result
+    jnc     .done
+.write_file:
     mov     rcx, [rsp + SYS_A1]
     call    win_handle
     mov     rcx, rax
@@ -344,6 +367,186 @@ axp_sys:
     mov     rax, -3                         ; -ESRCH
     jmp     .done
 
+
+.bind:
+    call    win_sockaddr
+    call    [bind]
+    jmp     .socket_status
+.connect:
+    call    win_sockaddr
+    call    [connect]
+    test    eax, eax
+    jz      .zero
+    call    [WSAGetLastError]
+    cmp     eax, 10035                      ; would block: connect in progress
+    jne     .from_code
+    mov     rax, -115                       ; -EINPROGRESS
+    jmp     .done
+.listen:
+    mov     rcx, [rsp + SYS_A1]
+    mov     rdx, [rsp + SYS_A2]
+    call    [listen]
+    jmp     .socket_status
+.shutdown:
+    mov     rcx, [rsp + SYS_A1]
+    mov     rdx, [rsp + SYS_A2]
+    call    [shutdown]
+.socket_status:
+    test    eax, eax
+    jz      .zero
+.socket_error:
+    call    [WSAGetLastError]
+    jmp     .from_code
+
+.accept:                                    ; (fd, addr, addrlen*, flags)
+    mov     rcx, [rsp + SYS_A1]
+    mov     rdx, [rsp + SYS_A2]
+    mov     r8, [rsp + SYS_A3]
+    call    [accept]
+    cmp     rax, -1
+    je      .socket_error
+    mov     rbx, rax
+    mov     rcx, [rsp + SYS_A2]
+    test    rcx, rcx
+    jz      .accept_mode
+    cmp     word [rcx], 23                  ; AF_INET6 -> Linux value
+    jne     .accept_mode
+    mov     word [rcx], 10
+.accept_mode:                               ; set blocking mode explicitly
+    xor     eax, eax
+    test    qword [rsp + SYS_A4], 0x800
+    setnz   al
+    mov     [rsp + SYS_TMP], rax
+    mov     rcx, rbx
+    mov     edx, FIONBIO
+    lea     r8, [rsp + SYS_TMP]
+    call    [ioctlsocket]
+    mov     rax, rbx
+    jmp     .done
+
+.setsockopt:                                ; (fd, level, name, val, len)
+    mov     rcx, [rsp + SYS_A1]
+    mov     rdx, [rsp + SYS_A2]
+    mov     r8, [rsp + SYS_A3]
+    cmp     rdx, 1                          ; SOL_SOCKET
+    jne     .setsockopt_call
+    mov     edx, 0xFFFF
+    mov     eax, 4                          ; SO_REUSEADDR
+    cmp     r8, 2
+    je      .setsockopt_name
+    mov     eax, 8                          ; SO_KEEPALIVE
+    cmp     r8, 9
+    je      .setsockopt_name
+    mov     eax, 0x1001                     ; SO_SNDBUF
+    cmp     r8, 7
+    je      .setsockopt_name
+    mov     eax, 0x1002                     ; SO_RCVBUF
+    cmp     r8, 8
+    jne     .invalid
+.setsockopt_name:
+    mov     r8d, eax
+.setsockopt_call:
+    mov     r9, [rsp + SYS_A4]
+    mov     rax, [rsp + SYS_A5]
+    mov     [rsp + 32], rax
+    call    [setsockopt]
+    jmp     .socket_status
+
+.clock:
+    lea     rcx, [rsp + SYS_TMP]
+    call    [QueryPerformanceFrequency]
+    lea     rcx, [rsp + SYS_A1]
+    call    [QueryPerformanceCounter]
+    mov     rax, [rsp + SYS_A1]
+    mov     ecx, 1000000000
+    mul     rcx                             ; 128-bit: no overflow
+    div     qword [rsp + SYS_TMP]
+    jmp     .done
+
+.getrandom:                                 ; (buf, len)
+    xor     ecx, ecx
+    mov     rdx, [rsp + SYS_A1]
+    mov     r8, [rsp + SYS_A2]
+    mov     r9d, 2                          ; BCRYPT_USE_SYSTEM_PREFERRED_RNG
+    call    [BCryptGenRandom]
+    test    eax, eax
+    jnz     .invalid
+    mov     rax, [rsp + SYS_A2]
+    jmp     .done
+
+.lseek:                                     ; (fd, offset, whence)
+    mov     rcx, [rsp + SYS_A1]
+    call    win_handle
+    mov     rcx, rax
+    mov     rdx, [rsp + SYS_A2]
+    lea     r8, [rsp + SYS_TMP]
+    mov     r9, [rsp + SYS_A3]
+    call    [SetFilePointerEx]
+    test    eax, eax
+    jz      .failed
+    mov     rax, [rsp + SYS_TMP]
+    jmp     .done
+
+.fstat:                                     ; (fd, axp_stat*)
+    mov     rcx, [rsp + SYS_A1]
+    call    win_handle
+    mov     rcx, rax
+    lea     rdx, [rsp + SYS_PATH]           ; BY_HANDLE_FILE_INFORMATION
+    call    [GetFileInformationByHandle]
+    test    eax, eax
+    jz      .failed
+    mov     rdx, [rsp + SYS_A2]
+    mov     eax, dword [rsp + SYS_PATH + 32]    ; size high
+    shl     rax, 32
+    mov     ecx, dword [rsp + SYS_PATH + 36]    ; size low
+    or      rax, rcx
+    mov     [rdx + AXP_STAT_SIZE], rax
+    mov     eax, 0x81A4                     ; regular file, 0644
+    mov     ecx, 0x41ED                     ; directory, 0755
+    test    dword [rsp + SYS_PATH], 0x10    ; FILE_ATTRIBUTE_DIRECTORY
+    cmovnz  eax, ecx
+    mov     [rdx + AXP_STAT_MODE], rax
+    mov     rax, [rsp + SYS_PATH + 20]      ; last write, 100 ns since 1601
+    mov     rcx, 116444736000000000
+    sub     rax, rcx
+    imul    rax, rax, 100
+    mov     [rdx + AXP_STAT_MTIME_NS], rax
+    jmp     .zero
+
+.unlink:                                    ; (path, flags)
+    mov     r8, [rsp + SYS_A1]
+    call    win_wide_path
+    test    eax, eax
+    jz      .invalid
+    lea     rcx, [rsp + SYS_PATH]
+    test    qword [rsp + SYS_A2], 0x200
+    jnz     .rmdir
+    call    [DeleteFileW]
+    jmp     .bool_status
+.rmdir:
+    call    [RemoveDirectoryW]
+    jmp     .bool_status
+.mkdir:
+    mov     r8, [rsp + SYS_A1]
+    call    win_wide_path
+    test    eax, eax
+    jz      .invalid
+    lea     rcx, [rsp + SYS_PATH]
+    xor     edx, edx
+    call    [CreateDirectoryW]
+.bool_status:
+    test    eax, eax
+    jz      .failed
+    jmp     .zero
+
+.spawn:                                     ; (path, argv, envp)
+    cmp     qword [rsp + SYS_A3], 0         ; custom environments: unsupported
+    jne     .invalid
+    call    win_spawn
+    jmp     .done
+.wait:                                      ; (pid, flags)
+    call    win_wait
+    jmp     .done
 .badfd:
     mov     rax, -9
     jmp     .done
@@ -398,11 +601,83 @@ win_sys_table:                              ; order matches spec/sys_ids.inc
     dq axp_sys.nosys, axp_sys.nosys         ; URING_*: use axp_uring_*
     dq axp_sys.nosys, axp_sys.nosys         ; CLONE3, WAITID: Linux only
     dq axp_sys.kill
+    dq axp_sys.bind, axp_sys.listen, axp_sys.accept, axp_sys.connect
+    dq axp_sys.setsockopt, axp_sys.shutdown, axp_sys.clock, axp_sys.getrandom
+    dq axp_sys.spawn, axp_sys.wait, axp_sys.lseek, axp_sys.fstat
+    dq axp_sys.unlink, axp_sys.mkdir
 assert ($ - win_sys_table) / 8 = AXP_SYS_COUNT
 
 win_errors:                                 ; (Windows code, Linux errno)
     dd 2, 2,    3, 2,    5, 13,   6, 9,    8, 12,   14, 12,  1455, 12
-    dd 80, 17,  183, 17, 87, 22,  487, 22, 109, 32, 232, 32, 0, 0
+    dd 80, 17,  183, 17, 87, 22,  487, 22, 109, 32, 232, 32
+    dd 145, 39, 267, 20                       ; not empty, not a directory
+    dd 10048, 98, 10049, 99, 10061, 111, 10054, 104, 10035, 11, 10022, 22
+    dd 10038, 9, 10057, 107, 0, 0
 
 win_protect:                                ; index = PROT_* (R=1 W=2 X=4)
     db 0x01, 0x02, 0x04, 0x04, 0x20, 0x20, 0x40, 0x40
+
+; After recv/send. CF = 1: the fd is not a socket, use the file API instead.
+; Otherwise rax = byte count or -errno. Called from an aligned frame.
+win_socket_result:
+    cmp     eax, -1
+    jne     .count
+    sub     rsp, 40
+    call    [WSAGetLastError]
+    cmp     eax, 10038                      ; WSAENOTSOCK
+    je      .not_socket
+    cmp     eax, 10093                      ; WSANOTINITIALISED
+    je      .not_socket
+    call    win_errno
+    add     rsp, 40
+    clc
+    ret
+.not_socket:
+    add     rsp, 40
+    stc
+    ret
+.count:
+    movsxd  rax, eax
+    clc
+    ret
+
+; r8 = UTF-8 path -> UTF-16 at the caller's [rsp + SYS_PATH]; eax = 0 on failure
+win_wide_path:
+    sub     rsp, 56
+    mov     ecx, CP_UTF8
+    xor     edx, edx
+    mov     r9, -1
+    lea     rax, [rsp + 64 + SYS_PATH]
+    mov     [rsp + 32], rax
+    mov     qword [rsp + 40], PATH_CHARS
+    call    [MultiByteToWideChar]
+    add     rsp, 56
+    ret
+
+; Copy the Linux sockaddr into the caller's [rsp + SYS_PATH] with the Windows
+; family value, and set up rcx = socket, rdx = address, r8 = length.
+win_sockaddr:
+    mov     r8, [rsp + 8 + SYS_A3]
+    mov     eax, 128
+    cmp     r8, rax
+    cmova   r8, rax
+    mov     rdx, [rsp + 8 + SYS_A2]
+    lea     r9, [rsp + 8 + SYS_PATH]
+    xor     ecx, ecx
+.copy:
+    cmp     rcx, r8
+    jae     .copied
+    mov     al, [rdx + rcx]
+    mov     [r9 + rcx], al
+    inc     rcx
+    jmp     .copy
+.copied:
+    cmp     word [r9], 10
+    jne     .family_ok
+    mov     word [r9], 23
+.family_ok:
+    mov     rdx, r9
+    mov     rcx, [rsp + 8 + SYS_A1]
+    ret
+
+include 'spawn_win64.inc'

@@ -13,6 +13,18 @@
 FUNC axp_sys
     cmp     x0, #AXP_SYS_COUNT
     b.hs    .Lsys_nosys
+    cmp     x0, #AXP_SYS_CLOCK_MONOTONIC
+    b.eq    .Lsys_clock
+    cmp     x0, #AXP_SYS_SPAWN
+    b.eq    .Lsys_spawn
+    cmp     x0, #AXP_SYS_WAIT
+    b.eq    .Lsys_wait
+    cmp     x0, #AXP_SYS_FSTAT
+    b.eq    .Lsys_fstat
+    cmp     x0, #AXP_SYS_UNLINK
+    b.eq    .Lsys_unlink
+    cmp     x0, #AXP_SYS_MKDIR
+    b.eq    .Lsys_mkdir
     ADDR    x8, axp_sys_table
     ldr     w8, [x8, x0, lsl #2]            // native syscall number
     mov     x9, x0                          // id
@@ -66,6 +78,116 @@ FUNC axp_sys
 .Lsys_done:
     ret
 
+
+.Lsys_clock:
+    sub     sp, sp, #16                     // struct timespec
+    mov     x0, #1                          // CLOCK_MONOTONIC
+    mov     x1, sp
+    mov     x8, #113                        // clock_gettime
+    svc     #0
+    tbnz    x0, #63, 1f
+    ldp     x1, x2, [sp]
+    movz    x3, #0xCA00
+    movk    x3, #0x3B9A, lsl #16            // 1e9
+    madd    x0, x1, x3, x2
+1:  add     sp, sp, #16
+    ret
+
+// vfork: the parent is suspended and shares memory, so the child can report
+// why execve failed through [sp].
+.Lsys_spawn:                                // (path, argv, envp)
+    sub     sp, sp, #16
+    str     xzr, [sp]
+    mov     x9, x1
+    mov     x10, x2
+    mov     x11, x3
+    mov     x0, #0x4111                     // CLONE_VM | CLONE_VFORK | SIGCHLD
+    mov     x1, #0
+    mov     x2, #0
+    mov     x3, #0
+    mov     x4, #0
+    mov     x8, #220                        // clone
+    svc     #0
+    cbnz    x0, 1f
+    mov     x0, x9
+    mov     x1, x10
+    mov     x2, x11
+    mov     x8, #221                        // execve
+    svc     #0
+    str     x0, [sp]                        // -errno
+    mov     x0, #127
+    mov     x8, #94
+    svc     #0
+1:  tbnz    x0, #63, 2f
+    ldr     x9, [sp]
+    cbz     x9, 2f
+    mov     x1, #0                          // reap the failed child
+    mov     x2, #0
+    mov     x3, #0
+    mov     x8, #260                        // wait4
+    svc     #0
+    ldr     x0, [sp]
+2:  add     sp, sp, #16
+    ret
+
+.Lsys_wait:                                 // (pid, flags)
+    sub     sp, sp, #16
+    mov     x0, x1
+    and     x2, x2, #1                      // WNOHANG
+    mov     x1, sp
+    mov     x3, #0
+    mov     x8, #260
+    svc     #0
+    tbnz    x0, #63, 3f
+    cbz     x0, 2f
+    ldr     w9, [sp]
+    and     w10, w9, #0x7F                  // terminating signal
+    ubfx    w0, w9, #8, #8
+    cbz     w10, 3f
+    add     w0, w10, #128
+    b       3f
+2:  mov     x0, #-11                        // -EAGAIN
+3:  add     sp, sp, #16
+    ret
+
+.Lsys_fstat:                                // (fd, axp_stat*)
+    sub     sp, sp, #272                    // struct statx
+    mov     x9, x2
+    mov     x0, x1
+    ADDR    x1, empty_path
+    mov     x2, #0x1000                     // AT_EMPTY_PATH
+    mov     x3, #0x7FF                      // STATX_BASIC_STATS
+    mov     x4, sp
+    mov     x8, #291                        // statx
+    svc     #0
+    tbnz    x0, #63, 1f
+    ldr     x10, [sp, #40]                  // stx_size
+    str     x10, [x9, #AXP_STAT_SIZE]
+    ldrh    w10, [sp, #28]                  // stx_mode
+    str     x10, [x9, #AXP_STAT_MODE]
+    ldr     x10, [sp, #112]                 // stx_mtime
+    ldr     w11, [sp, #120]
+    movz    x12, #0xCA00
+    movk    x12, #0x3B9A, lsl #16
+    madd    x10, x10, x12, x11
+    str     x10, [x9, #AXP_STAT_MTIME_NS]
+1:  add     sp, sp, #272
+    ret
+
+.Lsys_unlink:                               // (path, flags)
+    and     x2, x2, #0x200                  // AT_REMOVEDIR
+    mov     x0, #-100
+    mov     x8, #35                         // unlinkat
+    svc     #0
+    ret
+.Lsys_mkdir:                                // (path, mode)
+    mov     x0, #-100
+    mov     x8, #34                         // mkdirat
+    svc     #0
+    ret
+
+empty_path:
+    .byte   0
 // Order MUST match spec/sys_ids.inc
 .balign 4
 axp_sys_table:
@@ -83,6 +205,17 @@ axp_sys_table:
     .word 435       // CLONE3
     .word 95        // WAITID
     .word 129       // KILL
+    .word 200       // BIND
+    .word 201       // LISTEN
+    .word 242       // ACCEPT -> accept4
+    .word 203       // CONNECT
+    .word 208       // SETSOCKOPT
+    .word 210       // SHUTDOWN
+    .word 0         // CLOCK_MONOTONIC (handled above)
+    .word 278       // GETRANDOM
+    .word 0, 0      // SPAWN, WAIT (handled above)
+    .word 62        // LSEEK
+    .word 0, 0, 0   // FSTAT, UNLINK, MKDIR (handled above)
 .if (. - axp_sys_table) / 4 != AXP_SYS_COUNT
     .error "syscall table does not match spec/sys_ids.inc"
 .endif

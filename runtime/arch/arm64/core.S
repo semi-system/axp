@@ -17,6 +17,7 @@
 #include "sys_macos.inc"
 #elif defined(_WIN32)
 #include "sys_windows.inc"
+#include "spawn_win64.inc"
 #else
 #include "sys_linux.inc"
 #endif

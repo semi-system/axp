@@ -33,6 +33,20 @@ extrn pread
 extrn pwrite
 extrn kqueue
 extrn kevent
+extrn bind
+extrn listen
+extrn accept
+extrn connect
+extrn setsockopt
+extrn shutdown
+extrn clock_gettime_nsec_np
+extrn getentropy
+extrn posix_spawn
+extrn waitpid
+extrn fstat64
+extrn unlink
+extrn rmdir
+extrn mkdir
 
 TEXT_SECTION
 include 'core_body.inc'

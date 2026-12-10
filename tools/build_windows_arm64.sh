@@ -17,7 +17,7 @@ $CC -c -o "$out/runner.obj" tests/layer1/win64/runner_arm64.S
 $CC -c -o "$out/native_fiber.obj" tests/layer1/arm64/native_fiber_pal.S
 
 # -Xlinker instead of -Wl,/... so bash does not turn "/..." into a path
-$LINK -shared -Xlinker -noentry -o "$out/libaxp.dll" "$out/core.obj" -lkernel32 -lws2_32
+$LINK -shared -Xlinker -noentry -o "$out/libaxp.dll" "$out/core.obj" -lkernel32 -lws2_32 -lbcrypt
 $LINK -shared -Xlinker -noentry -o "$out/ffitest.dll" "$out/ffitest.obj"
 for exe in runner:axp-runner native_fiber:native-fiber; do
     $LINK -Xlinker -entry:main -Xlinker -subsystem:console \

@@ -28,11 +28,14 @@ section '.data' data readable writeable
 
 wsa_started     dd 0
 wsa_data        rb 512
+align 8
+spawn_table     rq SPAWN_SLOTS * 2          ; (pid, process handle)
 
 section '.idata' import data readable writeable
 
     PE_IMPORT_ENTRY kernel32_name, kernel32_table
     PE_IMPORT_ENTRY ws2_name, ws2_table
+    PE_IMPORT_ENTRY bcrypt_name, bcrypt_table
     dd 0, 0, 0, 0, 0
 
     PE_IMPORT_TABLE kernel32_table, \
@@ -40,12 +43,19 @@ section '.idata' import data readable writeable
         CreateFileW, CreateFileMappingW, MapViewOfFile, UnmapViewOfFile, \
         ReadFile, WriteFile, CloseHandle, GetStdHandle, GetLastError, \
         MultiByteToWideChar, ExitProcess, OpenProcess, TerminateProcess, \
-        CreateIoCompletionPort, GetQueuedCompletionStatus, CancelIoEx
+        CreateIoCompletionPort, GetQueuedCompletionStatus, CancelIoEx, \
+        QueryPerformanceCounter, QueryPerformanceFrequency, SetFilePointerEx, \
+        GetFileInformationByHandle, DeleteFileW, RemoveDirectoryW, \
+        CreateDirectoryW, CreateProcessW, WaitForSingleObject, GetExitCodeProcess
 
-    PE_IMPORT_TABLE ws2_table, WSAStartup, socket, closesocket, ioctlsocket
+    PE_IMPORT_TABLE ws2_table, WSAStartup, socket, closesocket, ioctlsocket, \
+        bind, listen, accept, connect, setsockopt, shutdown, send, recv, WSAGetLastError
+
+    PE_IMPORT_TABLE bcrypt_table, BCryptGenRandom
 
 kernel32_name   db 'KERNEL32.dll', 0
 ws2_name        db 'WS2_32.dll', 0
+bcrypt_name     db 'bcrypt.dll', 0
 
 section '.edata' export data readable
 
