@@ -230,7 +230,8 @@ def test_no_leak():
         run(code)
     total = memory_use() - before
     print(f"     bộ nhớ tăng: {first} byte sau 500 lần, {total} byte sau 1500 lần")
-    check("không rò rỉ sau 500 lần chạy", first < LEAK_LIMIT, True)
+    # rò rỉ thật tăng ở cả hai đợt; bộ cấp phát của Python chỉ nhảy một lần
+    check("không rò rỉ sau 1500 lần chạy", min(first, total - first) < LEAK_LIMIT, True)
 
 
 def test_verifier():
