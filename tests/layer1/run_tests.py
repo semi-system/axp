@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
-"""Chạy toàn bộ test Tầng 1 với bản đã build (Windows, macOS; Linux dùng make).
+"""Run all Layer 1 tests against a finished build (Windows, macOS; Linux uses make).
 
-Dùng: run_tests.py <thư mục build> <thư mục bytecode> <file bytecode JIT>
+Usage: run_tests.py <build dir> <bytecode dir> <JIT bytecode file>
 """
 import pathlib
 import subprocess

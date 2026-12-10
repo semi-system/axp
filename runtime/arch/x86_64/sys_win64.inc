@@ -1,12 +1,12 @@
 ; =============================================================================
-; Logical Syscall trên Windows x64: gọi kernel32 / ws2_32.
-; ID, cờ và mã errno giữ giá trị chuẩn AXP (trùng Linux).
-; fd 0/1/2 = stdin/stdout/stderr; fd khác là HANDLE hoặc SOCKET.
+; Logical syscalls on Windows x64: call kernel32 / ws2_32.
+; IDs, flags and errno keep the canonical AXP (Linux) values.
+; fd 0/1/2 = stdin/stdout/stderr; any other fd is a HANDLE or SOCKET.
 ; =============================================================================
 
-; Khung hàm gọi API Windows: giữ thanh ghi callee-saved, căn 16, chừa shadow
-; space. `locals` byte biến cục bộ bắt đầu tại [rsp + WIN_LOCALS].
-WIN_LOCALS = 64                             ; 32 shadow + 4 tham số trên stack
+; Frame for calling Windows APIs: saves callee-saved registers, aligns to 16,
+; reserves shadow space. `locals` bytes of locals start at [rsp + WIN_LOCALS].
+WIN_LOCALS = 64                             ; 32 bytes of shadow space + 4 stack arguments
 
 macro WIN_ENTER locals
 {
@@ -44,7 +44,7 @@ ERROR_BROKEN_PIPE       = 109
 FIONBIO                 = 0x8004667E
 
 PATH_CHARS              = 1024
-SYS_A1                  = WIN_LOCALS + 0    ; tham số logical đã lưu
+SYS_A1                  = WIN_LOCALS + 0    ; saved logical arguments
 SYS_A2                  = WIN_LOCALS + 8
 SYS_A3                  = WIN_LOCALS + 16
 SYS_A4                  = WIN_LOCALS + 24
@@ -86,7 +86,7 @@ axp_sys:
     test    eax, eax
     jnz     .count
     call    [GetLastError]
-    cmp     eax, ERROR_BROKEN_PIPE          ; đầu ghi đã đóng = EOF
+    cmp     eax, ERROR_BROKEN_PIPE          ; write end closed = EOF
     jne     .from_code
     xor     eax, eax
     jmp     .done
@@ -108,7 +108,7 @@ axp_sys:
     jmp     .done
 
 .openat:
-    cmp     qword [rsp + SYS_A1], -100      ; chỉ hỗ trợ AT_FDCWD
+    cmp     qword [rsp + SYS_A1], -100      ; only AT_FDCWD is supported
     jne     .nosys
     mov     ecx, CP_UTF8
     xor     edx, edx
@@ -121,7 +121,7 @@ axp_sys:
     test    eax, eax
     jz      .invalid
 
-    mov     rbx, [rsp + SYS_A3]             ; cờ kiểu Linux
+    mov     rbx, [rsp + SYS_A3]             ; Linux-style flags
     mov     eax, ebx
     and     eax, 3
     mov     edx, GENERIC_READ
@@ -195,7 +195,7 @@ axp_sys:
     test    rax, rax
     jz      .failed
     jmp     .done
-.mmap_file:                                 ; r12 = ghi chung (MAP_SHARED + W)
+.mmap_file:                                 ; r12 = shared write (MAP_SHARED + W)
     xor     r12d, r12d
     test    qword [rsp + SYS_A4], 1
     jz      .private
@@ -226,7 +226,7 @@ axp_sys:
     test    r12d, r12d
     cmovnz  edx, eax
     mov     rcx, rbx
-    mov     r9d, dword [rsp + SYS_A6]       ; offset thấp
+    mov     r9d, dword [rsp + SYS_A6]       ; low offset
     mov     r8d, dword [rsp + SYS_A6 + 4]   ; offset cao
     mov     rax, [rsp + SYS_A2]
     mov     [rsp + 32], rax
@@ -274,7 +274,7 @@ axp_sys:
     jz      .failed
     test    qword [rsp + SYS_A3], 4         ; PROT_EXEC
     jz      .zero
-    mov     rcx, -1                         ; process hiện tại
+    mov     rcx, -1                         ; current process
     mov     rdx, [rsp + SYS_A1]
     mov     r8, [rsp + SYS_A2]
     call    [FlushInstructionCache]
@@ -295,8 +295,8 @@ axp_sys:
     mov     dword [wsa_started], 1
 .ready:
     mov     rcx, [rsp + SYS_A1]
-    mov     eax, 23                         ; AF_INET6 của Windows
-    cmp     rcx, 10                         ; AF_INET6 của Linux
+    mov     eax, 23                         ; Windows AF_INET6
+    cmp     rcx, 10                         ; Linux AF_INET6
     cmove   ecx, eax
     mov     rdx, [rsp + SYS_A2]
     and     edx, 0xF
@@ -323,7 +323,7 @@ axp_sys:
     test    rax, rax
     jz      .no_process
     mov     rbx, rax
-    cmp     qword [rsp + SYS_A2], 0         ; signal 0: chỉ kiểm tra tồn tại
+    cmp     qword [rsp + SYS_A2], 0         ; signal 0: existence check only
     je      .alive
     mov     rcx, rax
     mov     rdx, [rsp + SYS_A2]
@@ -357,7 +357,7 @@ axp_sys:
 .done:
     WIN_LEAVE
 
-; Đổi fd (rcx) thành HANDLE (rax). Lá, gọi từ khung đã căn 16.
+; Convert fd (rcx) to HANDLE (rax). Leaf, called from an aligned frame.
 win_handle:
     cmp     rcx, 2
     ja      .raw
@@ -372,7 +372,7 @@ win_handle:
     mov     rax, rcx
     ret
 
-; eax = mã lỗi Windows -> rax = -errno. Lá.
+; eax = Windows error code -> rax = -errno. Leaf.
 win_errno:
     lea     rdx, [win_errors]
 .scan:
@@ -391,18 +391,18 @@ win_errno:
     ret
 
 align 8
-win_sys_table:                              ; thứ tự khớp spec/sys_ids.inc
+win_sys_table:                              ; order matches spec/sys_ids.inc
     dq axp_sys.read, axp_sys.write, axp_sys.openat, axp_sys.close
     dq axp_sys.mmap, axp_sys.munmap, axp_sys.mprotect, axp_sys.exit
     dq axp_sys.socket
-    dq axp_sys.nosys, axp_sys.nosys         ; URING_*: dùng axp_uring_*
-    dq axp_sys.nosys, axp_sys.nosys         ; CLONE3, WAITID: chỉ Linux
+    dq axp_sys.nosys, axp_sys.nosys         ; URING_*: use axp_uring_*
+    dq axp_sys.nosys, axp_sys.nosys         ; CLONE3, WAITID: Linux only
     dq axp_sys.kill
 assert ($ - win_sys_table) / 8 = AXP_SYS_COUNT
 
-win_errors:                                 ; (mã Windows, errno Linux)
+win_errors:                                 ; (Windows code, Linux errno)
     dd 2, 2,    3, 2,    5, 13,   6, 9,    8, 12,   14, 12,  1455, 12
     dd 80, 17,  183, 17, 87, 22,  487, 22, 109, 32, 232, 32, 0, 0
 
-win_protect:                                ; chỉ số = PROT_* (R=1 W=2 X=4)
+win_protect:                                ; index = PROT_* (R=1 W=2 X=4)
     db 0x01, 0x02, 0x04, 0x04, 0x20, 0x20, 0x40, 0x40

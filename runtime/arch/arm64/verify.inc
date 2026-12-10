@@ -1,7 +1,7 @@
 // =============================================================================
-// Verifier: cùng quy tắc với x86_64/verify.inc. KHÔNG phải sandbox.
+// Verifier: same rules as x86_64/verify.inc. NOT a sandbox.
 //
-// Vào: x0 = image, x1 = len. Ra: x0 = 0 / AXP_ERR_*. Hàm lá, chỉ dùng x0-x15.
+// In: x0 = image, x1 = len. Out: x0 = 0 / AXP_ERR_*. Leaf, uses only x0-x15.
 // =============================================================================
 axbc_verify:
     cmp     x1, #AXBC_HEADER_SIZE
@@ -41,7 +41,7 @@ axbc_verify:
     cmp     x4, x1
     b.hi    .Lv_format
 
-    // hằng: chỉ cho NULL/BOOL/INT/FLOAT/STR (file không được nhét con trỏ)
+    // constants: only NULL/BOOL/INT/FLOAT/STR (a file must not smuggle pointers)
     ldr     w2, [x0, #AXBC_H_CONST_OFF]
     add     x2, x0, x2
     ldr     w3, [x0, #AXBC_H_CONST_COUNT]
@@ -55,7 +55,7 @@ axbc_verify:
     ldr     x5, [x2, #ZVAL_PAYLOAD]         // offset
     cmp     x5, x4
     b.hi    .Lv_bad
-    sub     x6, x4, x5                      // số byte còn lại
+    sub     x6, x4, x5                      // remaining bytes
     ldr     w5, [x2, #ZVAL_AUX]
     cmp     x5, x6
     b.hi    .Lv_bad
@@ -66,10 +66,10 @@ axbc_verify:
 
 .Lv_consts_ok:
     ldr     w2, [x0, #AXBC_H_CODE_OFF]
-    add     x2, x0, x2                      // lệnh hiện tại
+    add     x2, x0, x2                      // current instruction
     ldr     w8, [x0, #AXBC_H_CONST_COUNT]
     ldr     w10, [x0, #AXBC_H_CODE_COUNT]
-    mov     x11, #0                         // chỉ số lệnh
+    mov     x11, #0                         // instruction index
 .Lv_code:
     ldrb    w3, [x2]                        // op
     ldrb    w4, [x2, #3]                    // C
@@ -109,7 +109,7 @@ axbc_verify:
     b.ne    .Lv_next
 .Lv_target:                                 // 0 <= i + imm < count
     add     x6, x11, w5, sxtw
-    cmp     x6, x10                         // so không dấu: bắt cả số âm
+    cmp     x6, x10                         // unsigned compare: also catches negatives
     b.hs    .Lv_bad
     b       .Lv_next
 .Lv_reset:
@@ -154,7 +154,7 @@ axbc_verify:
     cmp     x11, x10
     b.lo    .Lv_code
 
-    // lệnh cuối phải kết thúc luồng, để IP không chạy ra ngoài
+    // the last instruction must end control flow so IP cannot run off the end
     ldurb   w3, [x2, #-AXP_INS_SIZE]
     cmp     w3, #OP_HALT
     b.eq    .Lv_ok

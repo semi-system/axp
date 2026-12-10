@@ -1,6 +1,6 @@
 // =============================================================================
-// Register-based VM: direct dispatch qua Jump Table. Handler cơ bản.
-// Bytecode đã được verify (verify.inc) nên handler không kiểm tra lại biên.
+// Register-based VM: direct dispatch through a jump table. Basic handlers.
+// Bytecode has been verified (verify.inc), so handlers do not re-check bounds.
 // =============================================================================
 
 .balign 16
@@ -36,9 +36,9 @@ op_mov:
 .balign 16
 op_syscall:
     ldr     w0, [VIP, #4]                   // AXP_SYS id
-    ldrb    w9, [VIP, #3]                   // số tham số
+    ldrb    w9, [VIP, #3]                   // argument count
     RADDR   10, 2                           // &R[B]
-    // Chỉ đọc các thanh ghi trong [B, B+C); thiếu thì = 0
+    // Only registers in [B, B+C) are read; missing arguments are 0
     mov     x1, #0
     mov     x2, #0
     mov     x3, #0
@@ -78,7 +78,7 @@ vm_err_fiber:
     mov     x0, #AXP_ERR_FIBER
     b       vm_leave
 
-// Jump Table: thứ tự PHẢI khớp spec/isa.inc
+// Jump table: order MUST match spec/isa.inc
 .data
 .balign 8
 vm_jump_table:
@@ -92,7 +92,7 @@ vm_jump_table:
     .quad op_fiber_switch, op_syscall, op_ffi_call
 #ifdef __ELF__
 .if (. - vm_jump_table) / 8 != AXP_OP_COUNT
-    .error "jump table lệch spec/isa.inc"
+    .error "jump table does not match spec/isa.inc"
 .endif
 #endif
 .text

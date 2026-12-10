@@ -1,6 +1,6 @@
 // =============================================================================
-// Logical Syscall trên macOS ARM64: gọi libSystem (AAPCS64 kiểu Apple: tham số
-// variadic nằm trên stack). ID, cờ, errno giữ giá trị chuẩn AXP (trùng Linux).
+// Logical syscalls on macOS ARM64: call libSystem (Apple AAPCS64: variadic
+// arguments go on the stack). IDs, flags and errno keep the canonical AXP (Linux) values.
 // =============================================================================
 
 .equ MAC_O_NONBLOCK, 4
@@ -14,7 +14,7 @@
     b.eq    \label
 .endm
 
-// nếu bit `linux` của w9 bật thì bật `mac` trong w2
+// if bit `linux` of w9 is set, set `mac` in w2
 .macro MAC_FLAG linux, mac
     tst     w9, #\linux
     b.eq    .Lflag\@
@@ -26,7 +26,7 @@
 FUNC axp_sys
     stp     x29, x30, [sp, #-48]!
     mov     x29, sp
-    stp     x1, x2, [sp, #16]               // a1, a2 (dùng lại sau lời gọi)
+    stp     x1, x2, [sp, #16]               // a1, a2 (needed again after the call)
     str     x3, [sp, #32]                   // a3
     SYS_CASE AXP_SYS_READ,     .Lm_read
     SYS_CASE AXP_SYS_WRITE,    .Lm_write
@@ -63,7 +63,7 @@ FUNC axp_sys
     cmn     x0, #100
     csel    x0, x10, x0, eq
     mov     x1, x2
-    and     w2, w9, #3                      // O_ACCMODE trùng nhau
+    and     w2, w9, #3                      // O_ACCMODE values are identical
     MAC_FLAG 0x40,  0x200                   // O_CREAT
     MAC_FLAG 0x80,  0x800                   // O_EXCL
     MAC_FLAG 0x200, 0x400                   // O_TRUNC
@@ -105,7 +105,7 @@ FUNC axp_sys
     sxtw    x0, w0
     cbnz    x0, .Lm_check
     ldr     x9, [sp, #32]
-    tbz     w9, #2, .Lm_done                // không có PROT_EXEC
+    tbz     w9, #2, .Lm_done                // no PROT_EXEC
     ldp     x0, x1, [sp, #16]
     bl      _sys_icache_invalidate
     mov     x0, #0
@@ -125,7 +125,7 @@ FUNC axp_sys
     bl      _socket
     sxtw    x0, w0
     tbnz    x0, #63, .Lm_check
-    ldr     x9, [sp, #24]                   // type gốc
+    ldr     x9, [sp, #24]                   // original type
     tbz     w9, #11, .Lm_done               // SOCK_NONBLOCK = 0x800
     str     x0, [sp, #40]
     sub     sp, sp, #16
@@ -142,9 +142,9 @@ FUNC axp_sys
     mov     x1, x2
     bl      _kill
 
-.Lm_int:                                    // hàm trả int
+.Lm_int:                                    // functions returning int
     sxtw    x0, w0
-.Lm_check:                                  // -1 -> -errno chuẩn
+.Lm_check:                                  // -1 -> canonical -errno
     cmn     x0, #1
     b.ne    .Lm_done
     bl      mac_errno
@@ -153,13 +153,13 @@ FUNC axp_sys
     ldp     x29, x30, [sp], #48
     ret
 
-// x0 = -errno (số hiệu Linux)
+// x0 = -errno (Linux numbering)
 mac_errno:
     stp     x29, x30, [sp, #-16]!
     bl      ___error
     ldr     w9, [x0]
 .irp pair, 0x230B, 0x0B23, 0x4E26, 0x3D6F, 0x3668, 0x3062, 0x2473
-    // mỗi cặp: byte cao = errno BSD, byte thấp = errno Linux
+    // each pair: high byte = BSD errno, low byte = Linux errno
     cmp     w9, #(\pair >> 8)
     b.ne    1f
     mov     w9, #(\pair & 0xFF)

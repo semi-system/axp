@@ -1,5 +1,5 @@
 ; =============================================================================
-; libaxp.so: AXP Runtime Kernel (Tầng 1), Linux x86-64, không libc
+; libaxp.so: AXP Runtime Kernel (Layer 1), Linux x86-64, no libc
 ; =============================================================================
 format ELF64
 

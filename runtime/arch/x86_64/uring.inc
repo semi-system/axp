@@ -1,8 +1,8 @@
 ; =============================================================================
-; Hybrid Adaptive I/O trên io_uring
-;   Tải cao: poll CQ ngay ở userspace (thêm SQPOLL thì submit cũng không syscall)
-;   Nhàn rỗi: hết lượt spin thì ngủ trong io_uring_enter (0% CPU)
-; x86-64 là TSO nên load/store thường đã đủ acquire/release.
+; Hybrid adaptive I/O on io_uring
+;   Under load: poll the CQ in userspace (with SQPOLL, submitting needs no syscall either)
+;   Idle: once the spins run out, sleep in io_uring_enter (0% CPU)
+; x86-64 is TSO, so plain loads/stores already give acquire/release.
 ; =============================================================================
 
 IORING_SETUP_SQPOLL     = 2
@@ -18,7 +18,7 @@ LINUX_EBUSY             = 16
 URING_PARAMS_SIZE       = 120
 SQE_SIZE                = 64
 
-; rax = mmap(len = rsi) của ring fd tại offset r9. R12 = ring
+; rax = mmap(len = rsi) of the ring fd at offset r9. R12 = ring
 uring_map:
     mov     rdx, rsi                        ; a2 = len
     push    r9                              ; a6 = offset
@@ -150,18 +150,18 @@ axp_uring_submit:
     cmp     edx, [r8 + URING_SQ_ENTRIES]
     jae     .full
     mov     edx, ecx
-    and     edx, [r8 + URING_SQ_MASK]       ; chỉ số slot
+    and     edx, [r8 + URING_SQ_MASK]       ; slot index
     mov     rax, [r8 + URING_SQ_ARRAY]
     mov     [rax + rdx*4], edx
     mov     edi, edx
     shl     rdi, 6
     add     rdi, [r8 + URING_SQES]
     mov     ecx, SQE_SIZE / 8
-    rep     movsq                           ; rsi = sqe nguồn
+    rep     movsq                           ; rsi = source sqe
     mov     rax, [r8 + URING_SQ_TAIL]
     mov     ecx, [rax]
     inc     ecx
-    mov     [rax], ecx                      ; công bố
+    mov     [rax], ecx                      ; publish
 
     test    qword [r8 + URING_FLAGS], IORING_SETUP_SQPOLL
     jz      .enter
@@ -242,11 +242,11 @@ axp_uring_wait:
     movups  xmm0, [rdx]
     movups  [rsi], xmm0
     inc     ecx
-    mov     [rax], ecx                      ; trả slot cho kernel
+    mov     [rax], ecx                      ; give the slot back to the kernel
     xor     eax, eax
     ret
 
-; Unmap vùng [r12 + ptr_off] nếu đã map
+; Unmap [r12 + ptr_off] if it was mapped
 macro URING_UNMAP ptr_off, len_off
 {
 local skip
@@ -260,7 +260,7 @@ local skip
 skip:
 }
 
-; void axp_uring_close(ring*)   chỉ gọi cho ring đã setup thành công
+; void axp_uring_close(ring*)   only for a successfully set up ring
 axp_uring_close:
     push    r12
     mov     r12, rdi

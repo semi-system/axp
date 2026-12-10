@@ -5,6 +5,11 @@ on:
   pull_request:
   workflow_dispatch:
 
+# A newer push replaces the run still waiting for a runner
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
 permissions:
   contents: read
 
@@ -31,7 +36,7 @@ jobs:
         with:
           name: axp-windows-x86_64
           path: build/windows-x86_64/
-      # Bytecode build một lần, mọi kiến trúc dùng lại (arm64 không có fasm)
+      # Bytecode is built once and reused by every architecture (arm64 has no fasm)
       - uses: actions/upload-artifact@v7
         with:
           name: axp-bytecode
@@ -88,7 +93,7 @@ jobs:
       matrix:
         include:
           - { arch: arm64, runner: macos-15, jit: jit_arm64.axbc, fiber_ms: 40 }
-          # máy Intel ảo của GitHub chậm: đo được khoảng 55 ms
+          # GitHub's virtualized Intel Mac is slow: about 55 ms measured
           - { arch: x86_64, runner: macos-15-intel, jit: jit.axbc, fiber_ms: 100 }
     runs-on: ${{ matrix.runner }}
     steps:

@@ -1,5 +1,5 @@
 // =============================================================================
-// axp_fiber_switch / axp_fiber_make (ARM64 trên macOS, Windows): 1.000.000 vòng
+// axp_fiber_switch / axp_fiber_make (ARM64 on macOS, Windows): 1,000,000 rounds
 // =============================================================================
 #include "compat.h"
 
@@ -50,7 +50,7 @@ C(main):
 
 co_entry:                                   // x0 = &counter
     mov     x19, x0
-    mov     x20, #0                         // cố tình phá thanh ghi của main
+    mov     x20, #0                         // deliberately clobber main's registers
     fmov    d8, xzr
 3:  ldr     x9, [x19]
     add     x9, x9, #1

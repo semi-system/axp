@@ -1,5 +1,5 @@
 // =============================================================================
-// axp_uring_* trên Windows ARM64: I/O Completion Port. Cùng quy tắc với
+// axp_uring_* on Windows ARM64: I/O Completion Port. Same rules as
 // x86_64/io_iocp.inc.
 // =============================================================================
 
@@ -8,11 +8,11 @@
 .equ IO_INFLIGHT, 16
 .equ IO_NDONE,    24
 .equ IO_NASSOC,   32
-.equ IO_OPS,      40        // cap ô thao tác (64 byte)
+.equ IO_OPS,      40        // cap operation slots (64 bytes each)
 .equ IO_DONE,     48        // cap CQE
-.equ IO_ASSOC,    56        // cap HANDLE đã gắn vào port
+.equ IO_ASSOC,    56        // cap HANDLEs attached to the port
 
-.equ OPS_HANDLE,  32        // sau OVERLAPPED
+.equ OPS_HANDLE,  32        // after OVERLAPPED
 .equ OPS_DATA,    40
 .equ OPS_BUSY,    48
 
@@ -25,7 +25,7 @@
 .equ OP_RING_WRITE, 23
 .equ ERROR_IO_PENDING, 997
 
-// [sp + 64 .. 96) là biến cục bộ
+// [sp + 64 .. 96) holds locals
 .macro IO_ENTER
     stp     x29, x30, [sp, #-96]!
     mov     x29, sp
@@ -70,7 +70,7 @@ FUNC axp_uring_init
     add     x0, x0, x20, lsl #4
     str     x0, [x19, #IO_ASSOC]
 
-    mov     x0, #-1                         // port mới
+    mov     x0, #-1                         // new port
     mov     x1, #0
     mov     x2, #0
     mov     w3, #1
@@ -87,7 +87,7 @@ FUNC axp_uring_init
 .Lio_init_done:
     IO_LEAVE
 
-// Thêm CQE(user_data = x0, res = w1) vào ring x19. Lá.
+// Append CQE(user_data = x0, res = w1) to ring x19. Leaf.
 io_push:
     ldr     x9, [x19, #IO_NDONE]
     ldr     x10, [x19, #IO_DONE]
@@ -98,7 +98,7 @@ io_push:
     str     x9, [x19, #IO_NDONE]
     ret
 
-// w0 = lỗi Windows -> w1 = res. Lá.
+// w0 = Windows error -> w1 = res. Leaf.
 io_error:
     mov     w1, #0
     cmp     w0, #109                        // ERROR_BROKEN_PIPE
@@ -132,7 +132,7 @@ FUNC axp_uring_submit
     b.ne    .Lio_bad
 1:  ldrsw   x21, [x20, #SQE_FD]             // HANDLE
 
-    // đã gắn vào port chưa?
+    // already attached to the port?
     ldr     x10, [x19, #IO_ASSOC]
     ldr     x11, [x19, #IO_NASSOC]
     mov     x9, #0
@@ -152,7 +152,7 @@ FUNC axp_uring_submit
     mov     x2, #0
     mov     w3, #0
     bl      CreateIoCompletionPort
-    cbz     x0, .Lio_sync                   // handle không overlapped
+    cbz     x0, .Lio_sync                   // handle is not overlapped
     ldr     x9, [x19, #IO_NASSOC]
     ldr     x10, [x19, #IO_ASSOC]
     str     x21, [x10, x9, lsl #3]
@@ -160,7 +160,7 @@ FUNC axp_uring_submit
     str     x9, [x19, #IO_NASSOC]
 
 .Lio_async:
-    ldr     x22, [x19, #IO_OPS]             // tìm ô trống (chắc chắn còn)
+    ldr     x22, [x19, #IO_OPS]             // find a free slot (one is guaranteed)
 3:  ldr     x9, [x22, #OPS_BUSY]
     cbz     x9, 4f
     add     x22, x22, #64
@@ -189,11 +189,11 @@ FUNC axp_uring_submit
     bl      ReadFile
     b       6f
 5:  bl      WriteFile
-6:  cbnz    w0, .Lio_accepted               // packet vẫn sẽ vào port
+6:  cbnz    w0, .Lio_accepted               // a packet will still arrive on the port
     bl      GetLastError
     cmp     w0, #ERROR_IO_PENDING
     b.eq    .Lio_accepted
-    bl      io_error                        // lỗi ngay: không có packet
+    bl      io_error                        // immediate failure: no packet
     ldr     x0, [x22, #OPS_DATA]
     bl      io_push
     str     xzr, [x22, #OPS_BUSY]
@@ -232,7 +232,7 @@ FUNC axp_uring_submit
 .Lio_submit_done:
     IO_LEAVE
 
-// Lấy tối đa một packet với timeout w0 (ms). x0 = 1 nếu có. x19 = ring.
+// Reap at most one packet with timeout w0 (ms). x0 = 1 if one arrived. x19 = ring.
 // [sp+16] = bytes, [sp+24] = key, [sp+32] = OVERLAPPED*
 io_reap:
     stp     x29, x30, [sp, #-48]!
@@ -273,7 +273,7 @@ FUNC axp_uring_wait
     ldr     x9, [x19, #IO_NDONE]
     cbnz    x9, .Lio_ready
     ldr     x9, [x19, #IO_INFLIGHT]
-    cbz     x9, .Lio_none                   // không có gì để chờ
+    cbz     x9, .Lio_none                   // nothing to wait for
     cbz     x21, .Lio_sleep
     sub     x21, x21, #1
     mov     w0, #0
@@ -291,7 +291,7 @@ FUNC axp_uring_wait
     stp     x11, x12, [x20]
     sub     x9, x9, #1
     str     x9, [x19, #IO_NDONE]
-    lsl     x9, x9, #1                      // số qword còn lại
+    lsl     x9, x9, #1                      // remaining qwords
 1:  cbz     x9, 2f
     ldr     x11, [x10, #16]
     str     x11, [x10], #8
@@ -320,7 +320,7 @@ FUNC axp_uring_close
 2:  add     x20, x20, #64
     subs    x21, x21, #1
     b.ne    1b
-3:  ldr     x9, [x19, #IO_INFLIGHT]         // chờ kernel trả lại OVERLAPPED
+3:  ldr     x9, [x19, #IO_INFLIGHT]         // wait for the kernel to hand back every OVERLAPPED
     cbz     x9, 4f
     str     xzr, [x19, #IO_NDONE]
     mov     w0, #1000

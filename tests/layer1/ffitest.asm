@@ -1,5 +1,5 @@
 ; =============================================================================
-; libffitest.so: thư viện "bên ngoài" để kiểm thử cổng FFI
+; libffitest.so: an "external" library for testing the FFI gate
 ; =============================================================================
 format ELF64
 
@@ -10,7 +10,7 @@ public ffi_aligned
 
 section '.text' executable align 16
 
-; i64 sum8(a..h): trọng số 1..8 để phát hiện sai thứ tự; g, h nằm trên stack
+; i64 sum8(a..h): weights 1..8 detect wrong argument order; g, h are on the stack
 ffi_sum8:
     imul    rsi, 2
     imul    rdx, 3
@@ -28,7 +28,7 @@ ffi_sum8:
     add     rax, rdx
     ret
 
-; i64 sum10(a..j): g..j nằm trên stack
+; i64 sum10(a..j): g..j are on the stack
 public ffi_sum10
 ffi_sum10:
     imul    rsi, 2
@@ -56,12 +56,12 @@ ffi_mix:
     addsd   xmm0, xmm1
     ret
 
-; int neg32(void): trả -5 trong EAX, 32 bit cao là 0
+; int neg32(void): returns -5 in EAX, upper 32 bits are 0
 ffi_neg32:
     mov     eax, -5
     ret
 
-; i64 aligned(void): 1 nếu RSP đúng chuẩn System V lúc vào hàm
+; i64 aligned(void): 1 if RSP at entry is correct for System V
 ffi_aligned:
     lea     rax, [rsp + 8]
     and     eax, 15

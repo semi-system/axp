@@ -1,10 +1,10 @@
-; Cổng FFI: handler OP_FFI_CALL (__axp_ffi nằm trong ffi_sysv.inc / ffi_win64.inc)
+; FFI gate: OP_FFI_CALL handler (__axp_ffi is in ffi_sysv.inc / ffi_win64.inc)
 ; =============================================================================
 
 align 16
 op_ffi_call:
     OPERAND eax, 1
-    mov     rdi, [VM_REGS + rax]            ; địa chỉ hàm
+    mov     rdi, [VM_REGS + rax]            ; function address
     test    rdi, rdi
     jz      vm_err_type
     OPERAND esi, 2

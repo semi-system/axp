@@ -1,16 +1,16 @@
 // =============================================================================
-// axp-runner.exe (Windows ARM64): đọc file .axbc rồi giao cho libaxp.dll
-//   Mã thoát: 64 = sai cú pháp; 66 = không đọc được file; 70 = VM lỗi
+// axp-runner.exe (Windows ARM64): read an .axbc file and hand it to libaxp.dll
+//   Exit code: 64 = bad usage; 66 = cannot read file; 70 = VM error
 // =============================================================================
 #include "../arm64/compat.h"
 
 .text
 .global main
-main:                                       // điểm vào, không có CRT
+main:                                       // entry point, no CRT
     stp     x29, x30, [sp, #-16]!
-    sub     sp, sp, #16                     // [sp] = số byte đã đọc/ghi
+    sub     sp, sp, #16                     // [sp] = number of bytes read/written
 
-    // argv[1] từ command line: bỏ tên chương trình (có thể trong ngoặc kép)
+    // argv[1] from the command line: skip the program name (may be quoted)
     bl      GetCommandLineA
     mov     x9, x0
     mov     w10, #' '

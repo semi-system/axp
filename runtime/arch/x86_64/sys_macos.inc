@@ -1,7 +1,7 @@
 ; =============================================================================
-; Logical Syscall trên macOS x86-64: gọi libSystem (System V).
-; ID, cờ và mã errno giữ giá trị chuẩn AXP (trùng Linux), dịch tại đây.
-; Không dùng bảng địa chỉ trong .text để Mach-O không cần text relocation.
+; Logical syscalls on macOS x86-64: call libSystem (System V).
+; IDs, flags and errno keep the canonical AXP (Linux) values; translated here.
+; No address table in .text, so Mach-O needs no text relocations.
 ; =============================================================================
 
 MAC_O_NONBLOCK  = 4
@@ -16,14 +16,14 @@ macro MAC_CASE id, label
     je      label
 }
 
-; Hàm trả int: mở rộng dấu rồi kiểm tra lỗi
+; Functions returning int: sign-extend, then check for errors
 macro MAC_INT_RESULT
 {
     movsxd  rax, eax
     jmp     axp_sys.check
 }
 
-; r9d = cờ Linux, thêm cờ macOS tương ứng vào edx
+; r9d = Linux flags; add the matching macOS flag to edx
 macro MAC_FLAG linux, mac
 {
     test    r9d, linux
@@ -79,10 +79,10 @@ axp_sys:
     mov     eax, MAC_AT_FDCWD
     cmove   edi, eax
     mov     rsi, rdx
-    mov     r9d, ecx                        ; cờ kiểu Linux
+    mov     r9d, ecx                        ; Linux-style flags
     mov     rcx, r8                         ; mode (variadic)
     mov     edx, r9d
-    and     edx, 3                          ; O_ACCMODE trùng nhau
+    and     edx, 3                          ; O_ACCMODE values are identical
     MAC_FLAG 0x40,  0x200                   ; O_CREAT
     MAC_FLAG 0x80,  0x800                   ; O_EXCL
     MAC_FLAG 0x200, 0x400                   ; O_TRUNC
@@ -135,7 +135,7 @@ axp_sys:
     mov     rsi, rdx                        ; type
     mov     rdx, rcx                        ; protocol
     push    rsi
-    push    rsi                             ; giữ stack căn 16
+    push    rsi                             ; keep the stack 16-byte aligned
     and     esi, 0xF
     call    socket
     pop     rsi
@@ -162,7 +162,7 @@ axp_sys:
     call    kill
     movsxd  rax, eax
 
-.check:                                     ; -1 -> -errno chuẩn
+.check:                                     ; -1 -> canonical -errno
     cmp     rax, -1
     jne     .done
     call    mac_errno
@@ -171,7 +171,7 @@ axp_sys:
     pop     rbp
     ret
 
-; rax = -errno (số hiệu Linux). Gọi khi stack đã căn 16 ở nơi gọi.
+; rax = -errno (Linux numbering). The caller's stack must be 16-byte aligned.
 mac_errno:
     sub     rsp, 8
     call    __error

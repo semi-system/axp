@@ -1,8 +1,8 @@
 // =============================================================================
-// Arena opcode và truy cập bộ nhớ thô
+// Arena opcodes and raw memory access
 // =============================================================================
 
-// R[A] = x0, type = tag (NULL nếu x0 = 0)
+// R[A] = x0, type = tag (NULL if x0 = 0)
 .macro STORE_HANDLE tag
     RADDR   1, 1
     str     x0, [x1]
@@ -55,8 +55,8 @@ op_mem_load:
     RADDR   1, 2
     ldr     x1, [x1]
     ldrsw   x2, [VIP, #4]
-    add     x1, x1, x2                      // địa chỉ
-    ldrb    w3, [VIP, #3]                   // độ rộng
+    add     x1, x1, x2                      // address
+    ldrb    w3, [VIP, #3]                   // width
     mov     x4, #AXP_T_INT
     cmp     w3, #AXP_W64
     b.eq    .Lload64
@@ -94,7 +94,7 @@ op_mem_store:
     RADDR   1, 2
     ldr     x0, [x0]
     ldrsw   x2, [VIP, #4]
-    add     x0, x0, x2                      // địa chỉ
+    add     x0, x0, x2                      // address
     ldrb    w3, [VIP, #3]
     ldr     x2, [x1]
     cmp     w3, #AXP_W64

@@ -1,6 +1,6 @@
 // =============================================================================
-// libaxp.so: AXP Runtime Kernel (Tầng 1), Linux ARM64, không libc
-// spec/*.inc được Makefile chuyển sang cú pháp GNU (cùng một nguồn chân lý).
+// libaxp.so: AXP Runtime Kernel (Layer 1), Linux ARM64, no libc
+// The Makefile converts spec/*.inc to GNU syntax (single source of truth).
 // =============================================================================
 
 .include "abi_layout.inc"
@@ -25,7 +25,7 @@
 // -----------------------------------------------------------------------------
 // int64 axp_vm_run(const void* image, u64 len)
 // int64 axp_vm_run_ex(const void* image, u64 len, zval* io, u64 n)
-//   Giống bản x86_64.
+//   Same as the x86_64 version.
 // -----------------------------------------------------------------------------
 FUNC axp_vm_run
     mov     x2, #0
@@ -43,16 +43,16 @@ FUNC axp_vm_run_ex
     mov     x26, x1                         // len
     mov     x27, x2                         // io
     mov     x28, x3                         // n
-    mov     VARENA, #0                      // chưa có arena
+    mov     VARENA, #0                      // no arena yet
     mov     x0, #AXP_ERR_FORMAT
     cmp     x28, #AXP_REG_COUNT
     b.hi    vm_leave
 
     mov     x0, x25
-    bl      axbc_verify                     // x0 = 0 hoặc AXP_ERR_*
+    bl      axbc_verify                     // x0 = 0 or AXP_ERR_*
     cbnz    x0, vm_leave
 
-    // arena gốc: ctx + constant pool
+    // root arena: ctx + constant pool
     ldr     w0, [x25, #AXBC_H_CONST_COUNT]
     lsl     x0, x0, #ZVAL_SHIFT
     add     x0, x0, #VM_ROOT_ARENA
@@ -60,7 +60,7 @@ FUNC axp_vm_run_ex
     cbz     x0, vm_err_nomem
     mov     VARENA, x0
 
-    mov     x1, #CTX_SIZE                   // trang mới: ctx toàn 0
+    mov     x1, #CTX_SIZE                   // fresh pages: ctx is all zero
     bl      axp_arena_alloc
     mov     VCTX, x0
     str     x27, [VCTX, #CTX_IO]
@@ -72,22 +72,22 @@ FUNC axp_vm_run_ex
     bl      axp_arena_alloc
     str     x0, [VCTX, #CTX_CONSTS]
 
-    // Chép constant pool, đổi offset chuỗi thành con trỏ thật
+    // Copy the constant pool, turning string offsets into real pointers
     ldr     w1, [x25, #AXBC_H_CONST_OFF]
-    add     x1, x25, x1                     // nguồn
+    add     x1, x25, x1                     // source
     ldr     w2, [x25, #AXBC_H_DATA_OFF]
     add     x2, x25, x2                     // data base
     ldr     w3, [x25, #AXBC_H_CONST_COUNT]
 1:  cbz     w3, 3f
     ldp     x4, x5, [x1], #ZVAL_SIZE
-    cmp     w5, #AXP_T_STR                  // nửa thấp của x5 = type
+    cmp     w5, #AXP_T_STR                  // low half of x5 = type
     b.ne    2f
     add     x4, x4, x2
 2:  stp     x4, x5, [x0], #ZVAL_SIZE
     sub     w3, w3, #1
     b       1b
 3:
-    mov     x0, #MAIN_FRAMES                // mmap lười: chỉ tốn trang đã chạm
+    mov     x0, #MAIN_FRAMES                // lazy mmap: only touched pages cost memory
     mov     x1, #MAIN_REGS
     bl      vm_fiber_new
     cbz     x0, vm_err_nomem
@@ -96,7 +96,7 @@ FUNC axp_vm_run_ex
     ldr     VREGS, [x0, #FIB_REGS]
     ldr     VFP, [x0, #FIB_FP]
 
-    mov     x0, VREGS                       // nạp thanh ghi từ host
+    mov     x0, VREGS                       // load registers from the host
     mov     x1, x27
     mov     x2, x28
     bl      vm_copy_zvals
@@ -106,7 +106,7 @@ FUNC axp_vm_run_ex
     ADDR    VJT, vm_jump_table
     DISPATCH
 
-// copy(x0 = đích, x1 = nguồn, x2 = số zval)
+// copy(x0 = destination, x1 = source, x2 = number of zvals)
 vm_copy_zvals:
     cbz     x2, 2f
 1:  ldp     x3, x4, [x1], #ZVAL_SIZE
@@ -115,7 +115,7 @@ vm_copy_zvals:
     b.ne    1b
 2:  ret
 
-// HALT: x0 = mã thoát. Chép thanh ghi về cho host rồi dọn.
+// HALT: x0 = exit code. Copy registers back to the host, then clean up.
 vm_finish:
     mov     x25, x0
     ldr     x0, [VCTX, #CTX_IO]
@@ -124,7 +124,7 @@ vm_finish:
     bl      vm_copy_zvals
     mov     x0, x25
 
-// Lối ra chung: x0 = giá trị trả về. Hủy mọi arena VM sở hữu.
+// Common exit: x0 = return value. Destroys every arena the VM owns.
 vm_leave:
     cbz     VARENA, .Lleave_restore
     mov     x25, x0
@@ -167,7 +167,7 @@ vm_leave:
 #endif
 
 #ifdef _WIN32
-// Danh sách export của libaxp.dll
+// Export list of libaxp.dll
 .section .drectve,"yn"
 .ascii " -export:axp_vm_run -export:axp_vm_run_ex -export:axp_sys"
 .ascii " -export:axp_arena_create -export:axp_arena_alloc"

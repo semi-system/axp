@@ -1,8 +1,8 @@
-# make [test]                  build/test cho kiến trúc máy đang chạy
-# make bytecode                file .axbc (cần fasm, tức máy x86-64)
-# make windows                 build/windows-x86_64 (fasm xuất thẳng PE, không linker)
-# make macos-obj               object FASM cho macOS x86-64 (rồi tools/build_macos.sh)
-# Cross ARM64 trên x86-64:
+# make [test]                  build/test for the host architecture
+# make bytecode                .axbc files (needs fasm, i.e. an x86-64 host)
+# make windows                 build/windows-x86_64 (fasm emits PE directly, no linker)
+# make macos-obj               FASM objects for macOS x86-64 (then tools/build_macos.sh)
+# Cross-building ARM64 on x86-64:
 #   make test ARCH=arm64 CROSS=aarch64-linux-gnu- \
 #        RUN="qemu-aarch64 -L /usr/aarch64-linux-gnu" PYTHON_TEST=0
 
@@ -48,10 +48,10 @@ bytecode: $(BYTECODE)
 $(OUT) $(BC) $(OUT)/spec:
 	mkdir -p $@
 
-# --- Runtime và chương trình native ------------------------------------------
+# --- Runtime and native programs ---------------------------------------------
 ifeq ($(ARCH),arm64)
 
-# spec/ là cú pháp FASM; bỏ chú thích ';' và khối macro là GNU as đọc được
+# spec/ uses FASM syntax; GNU as can read it once ';' comments and macro blocks are removed
 GSPEC := $(patsubst spec/%,$(OUT)/spec/%,$(SPEC))
 $(OUT)/spec/%.inc: spec/%.inc | $(OUT)/spec
 	sed -e '/^macro /,/^}/d' -e 's/;.*$$//' $< > $@
@@ -93,7 +93,7 @@ $(OUT)/native-fiber: $(OUT)/test_native_fiber.o $(OUT)/libaxp.so
 $(OUT)/libffitest.so: $(OUT)/ffitest.o
 	$(LD) -shared -z noexecstack -o $@ $<
 
-# --- Bytecode (dùng chung mọi kiến trúc, trừ bài JIT chứa mã máy) ------------
+# --- Bytecode (shared by all architectures, except the JIT test with machine code)
 $(BC)/%.axbc: $(T)/test_%.asm $(SPEC) | $(BC)
 	$(FASM) $< $@
 
@@ -121,7 +121,7 @@ $(WIN)/ffitest.dll: $(T)/win64/ffitest.asm | $(WIN)
 $(WIN)/native-fiber.exe: $(T)/win64/native_fiber.asm | $(WIN)
 	$(FASM) $< $@
 
-# --- macOS x86-64: FASM sinh ELF, tools/elf2macho.py chuyển trên máy Mac ----
+# --- macOS x86-64: FASM emits ELF, tools/elf2macho.py converts it on the Mac --
 MACOBJ := $(BUILD)/macos-x86_64/obj
 
 $(MACOBJ):
@@ -134,14 +134,14 @@ macos-obj: $(BYTECODE) | $(MACOBJ)
 	$(FASM) $(T)/ffitest.asm $(MACOBJ)/ffitest.o
 
 # --- Test ---------------------------------------------------------------------
-# $(call expect,<file.axbc>,<stdout mong đợi>)
+# $(call expect,<file.axbc>,<expected stdout>)
 define expect
 	@out="$$($(RUN) $(OUT)/axp-runner $(BC)/$(1))"; rc=$$?; \
 	  test $$rc -eq 0 && test "$$out" = "$(2)" \
 	  && echo "PASS $(1)" || { echo "FAIL $(1) (rc=$$rc, out=$$out)"; exit 1; }
 endef
 
-# $(call reject,<tên>,<file>): runner phải trả 70
+# $(call reject,<name>,<file>): the runner must return 70
 define reject
 	@$(RUN) $(OUT)/axp-runner $(2) 2>/dev/null; rc=$$?; \
 	  test $$rc -eq 70 && echo "PASS $(1)" || { echo "FAIL $(1) (rc=$$rc)"; exit 1; }

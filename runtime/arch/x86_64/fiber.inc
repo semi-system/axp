@@ -1,23 +1,23 @@
 ; =============================================================================
 ; Fiber
-;   1. Fiber của VM: chỉ tráo IP / cửa sổ thanh ghi / FP (OP_FIBER_SWITCH).
-;   2. Fiber native: tráo thanh ghi callee-saved và stack (cho code JIT/host).
+;   1. VM fibers: only swap IP / register window / FP (OP_FIBER_SWITCH).
+;   2. Native fibers: swap callee-saved registers and the stack (for JIT code / hosts).
 ; =============================================================================
 
-; fiber* vm_fiber_new(u64 frames, u64 regs)   -> 0 nếu thất bại
+; fiber* vm_fiber_new(u64 frames, u64 regs)   -> 0 on failure
 vm_fiber_new:
     push    r12
     push    r13
     push    rbp
     mov     r12, rdi
-    shl     r12, 4                          ; byte cho frame (FRAME_SIZE = 16)
+    shl     r12, 4                          ; bytes for frames (FRAME_SIZE = 16)
     mov     r13, rsi
-    shl     r13, ZVAL_SHIFT                 ; byte cho thanh ghi
+    shl     r13, ZVAL_SHIFT                 ; bytes for registers
     lea     rdi, [r12 + r13 + FIB_SIZE]
     call    vm_arena_new
     test    rax, rax
     jz      .done
-    mov     rbp, [rax + ARENA_BASE]         ; struct fiber nằm đầu arena
+    mov     rbp, [rax + ARENA_BASE]         ; the fiber struct sits at the start of the arena
     lea     rdx, [rbp + FIB_SIZE]
     mov     [rbp + FIB_FRAME_BASE], rdx
     mov     [rbp + FIB_FP], rdx
@@ -35,7 +35,7 @@ vm_fiber_new:
 
 align 16
 op_fiber_switch:
-    movzx   eax, byte [VM_IP + 3]           ; chế độ
+    movzx   eax, byte [VM_IP + 3]           ; mode
     cmp     eax, AXP_FIBER_SWAP
     je      .swap
     cmp     eax, AXP_FIBER_SPAWN
@@ -77,7 +77,7 @@ op_fiber_switch:
     OPERAND edx, 2
     movups  xmm0, [VM_REGS + rdx]
     mov     rdx, [rax + FIB_REGS]
-    movups  [rdx], xmm0                     ; R0 của fiber mới
+    movups  [rdx], xmm0                     ; R0 of the new fiber
     OPERAND edx, 1
     mov     [VM_REGS + rdx], rax
     mov     qword [VM_REGS + rdx + ZVAL_TYPE], AXP_T_FIBER
@@ -87,14 +87,14 @@ op_fiber_switch:
     OPERAND eax, 2
     cmp     dword [VM_REGS + rax + ZVAL_TYPE], AXP_T_FIBER
     jne     vm_err_type
-    mov     rdx, [VM_REGS + rax]            ; đích
+    mov     rdx, [VM_REGS + rax]            ; target
     cmp     qword [rdx + FIB_STATE], 0
     jne     vm_err_fiber
     mov     rsi, [VM_CTX + CTX_CUR]
     cmp     rdx, rsi
     je      .same
     OPERAND eax, 1
-    movups  xmm0, [VM_REGS + rax]           ; giá trị gửi đi
+    movups  xmm0, [VM_REGS + rax]           ; value being sent
     add     rax, VM_REGS
     mov     [rsi + FIB_RESUME], rax
     lea     rax, [VM_IP + AXP_INS_SIZE]
@@ -105,7 +105,7 @@ op_fiber_switch:
 .same:
     NEXT
 
-; rdx = fiber đích, xmm0 = giá trị gửi
+; rdx = target fiber, xmm0 = value being sent
 vm_resume:
     mov     [VM_CTX + CTX_CUR], rdx
     mov     VM_IP, [rdx + FIB_IP]

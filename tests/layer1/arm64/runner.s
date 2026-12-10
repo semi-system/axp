@@ -1,7 +1,7 @@
 // =============================================================================
-// axp-runner (ARM64): mmap file .axbc rồi giao cho libaxp.so
-//   Mã thoát: do bytecode quyết định; 64 = sai cú pháp; 66 = không mở được file;
-//             70 = VM từ chối / lỗi
+// axp-runner (ARM64): mmap an .axbc file and hand it to libaxp.so
+//   Exit code: chosen by the bytecode; 64 = bad usage; 66 = cannot open file;
+//             70 = rejected by the VM / VM error
 // =============================================================================
 .include "sys_ids.inc"
 
@@ -10,7 +10,7 @@
 .equ SEEK_END,    2
 .equ PROT_READ,   1
 .equ MAP_PRIVATE, 2
-.equ SYS_LSEEK,   62            // chỉ runner cần, không thuộc AXP_SYS_*
+.equ SYS_LSEEK,   62            // only the runner needs this, not part of AXP_SYS_*
 
 .text
 .global _start
@@ -33,7 +33,7 @@ _start:
     mov     x8, #SYS_LSEEK
     svc     #0
     cmp     x0, #0
-    b.le    .Lnoinput                       // lỗi hoặc file rỗng
+    b.le    .Lnoinput                       // error or empty file
     mov     x20, x0                         // len
 
     mov     x0, #AXP_SYS_MMAP

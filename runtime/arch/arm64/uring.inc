@@ -1,7 +1,7 @@
 // =============================================================================
-// Hybrid Adaptive I/O trên io_uring
-// ARM64 có mô hình bộ nhớ yếu: đọc chỉ số do kernel ghi bằng LDAR, công bố
-// chỉ số của mình bằng STLR.
+// Hybrid adaptive I/O on io_uring
+// ARM64 is weakly ordered: read kernel-written indices with LDAR and publish
+// our own indices with STLR.
 // =============================================================================
 
 .equ IORING_SETUP_SQPOLL,     2
@@ -17,7 +17,7 @@
 .equ URING_PARAMS_SIZE,       120
 .equ SQE_SIZE,                64
 
-// x0 = mmap(len = x1) của ring fd tại offset x2. x19 = ring
+// x0 = mmap(len = x1) of the ring fd at offset x2. x19 = ring
 uring_map:
     mov     x6, x2                          // a6 = offset
     mov     x2, x1                          // a2 = len
@@ -28,7 +28,7 @@ uring_map:
     ldr     x5, [x19, #URING_FD]
     b       axp_sys
 
-// x9 = base + u32 params[off]; lưu vào ring[field]
+// x9 = base + u32 params[off]; store into ring[field]
 .macro RING_PTR off, field
     ldr     w9, [sp, #\off]
     add     x9, x0, x9
@@ -142,7 +142,7 @@ FUNC axp_uring_submit
     cmp     w11, w12
     b.hs    .Lsubmit_full
     ldr     w11, [x8, #URING_SQ_MASK]
-    and     w11, w10, w11                   // chỉ số slot
+    and     w11, w10, w11                   // slot index
     ldr     x12, [x8, #URING_SQ_ARRAY]
     str     w11, [x12, x11, lsl #2]
     ldr     x12, [x8, #URING_SQES]
@@ -156,7 +156,7 @@ FUNC axp_uring_submit
     ldp     x13, x14, [x1, #48]
     stp     x13, x14, [x12, #48]
     add     w10, w10, #1
-    stlr    w10, [x9]                       // công bố
+    stlr    w10, [x9]                       // publish
 
     ldr     x9, [x8, #URING_FLAGS]
     tbz     x9, #1, .Lsubmit_enter          // bit SQPOLL
@@ -226,7 +226,7 @@ FUNC axp_uring_wait
     ldp     x13, x14, [x12]
     stp     x13, x14, [x20]
     add     w10, w10, #1
-    stlr    w10, [x9]                       // trả slot cho kernel
+    stlr    w10, [x9]                       // give the slot back to the kernel
     mov     x0, #0
 .Lwait_out:
     ldp     x19, x20, [sp, #16]
@@ -234,7 +234,7 @@ FUNC axp_uring_wait
     ldp     x29, x30, [sp], #48
     ret
 
-// Unmap vùng ring[ptr_off] nếu đã map
+// Unmap ring[ptr_off] if it was mapped
 .macro URING_UNMAP ptr_off, len_off
     ldr     x1, [x19, #\ptr_off]
     cbz     x1, .Lunmap\@
@@ -245,7 +245,7 @@ FUNC axp_uring_wait
 .Lunmap\@:
 .endm
 
-// void axp_uring_close(ring*)   chỉ gọi cho ring đã setup thành công
+// void axp_uring_close(ring*)   only for a successfully set up ring
 FUNC axp_uring_close
     stp     x29, x30, [sp, #-32]!
     str     x19, [sp, #16]

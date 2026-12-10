@@ -1,5 +1,5 @@
 ; =============================================================================
-; ffitest.dll: cùng hàm với tests/layer1/ffitest.asm, theo quy ước Microsoft x64
+; ffitest.dll: same functions as tests/layer1/ffitest.asm, Microsoft x64 convention
 ; =============================================================================
 format PE64 console DLL
 
@@ -7,7 +7,7 @@ include '../../../runtime/arch/x86_64/pe.inc'
 
 section '.text' code readable executable
 
-; i64 sum8(a..h): a-d trong thanh ghi, còn lại sau 32 byte shadow space
+; i64 sum8(a..h): a-d in registers, the rest after 32 bytes of shadow space
 ffi_sum8:
     imul    rdx, 2
     imul    r8, 3
@@ -34,7 +34,7 @@ repeat 6
 end repeat
     ret
 
-; double mix(i64 a, double x, i64 b, double y) = a*x + b*y  (theo vị trí)
+; double mix(i64 a, double x, i64 b, double y) = a*x + b*y  (positional)
 ffi_mix:
     cvtsi2sd xmm0, rcx
     cvtsi2sd xmm2, r8
@@ -47,7 +47,7 @@ ffi_neg32:
     mov     eax, -5
     ret
 
-; 1 nếu RSP đúng chuẩn lúc vào hàm
+; 1 if RSP at entry is correct
 ffi_aligned:
     lea     rax, [rsp + 8]
     and     eax, 15
@@ -66,4 +66,4 @@ section '.edata' export data readable
         'ffi_sum8', ffi_sum8
 
 section '.reloc' fixups data readable discardable
-    dd 0, 8                                 ; bảng fixup rỗng hợp lệ
+    dd 0, 8                                 ; a valid empty fixup table

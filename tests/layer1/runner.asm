@@ -1,8 +1,8 @@
 ; =============================================================================
-; axp-runner: mmap file .axbc rồi giao cho libaxp.so
+; axp-runner: mmap an .axbc file and hand it to libaxp.so
 ;   axp-runner <file.axbc>
-;   Mã thoát: do bytecode quyết định; 64 = sai cú pháp; 66 = không mở được file;
-;             70 = VM từ chối / lỗi
+;   Exit code: chosen by the bytecode; 64 = bad usage; 66 = cannot open file;
+;             70 = rejected by the VM / VM error
 ; =============================================================================
 format ELF64
 
@@ -16,7 +16,7 @@ AT_FDCWD    = -100
 SEEK_END    = 2
 PROT_READ   = 1
 MAP_PRIVATE = 2
-SYS_LSEEK   = 8             ; chỉ runner cần, không thuộc AXP_SYS_*
+SYS_LSEEK   = 8             ; only the runner needs this, not part of AXP_SYS_*
 
 section '.text' executable align 16
 
@@ -41,7 +41,7 @@ _start:
     mov     edx, SEEK_END
     syscall
     test    rax, rax
-    jle     .noinput                        ; lỗi hoặc file rỗng
+    jle     .noinput                        ; error or empty file
     mov     r13, rax                        ; len
 
     sub     rsp, 16

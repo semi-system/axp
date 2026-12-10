@@ -1,7 +1,7 @@
 ; =============================================================================
-; axp_fiber_switch / axp_fiber_make (macOS x86-64): 1.000.000 vòng.
+; axp_fiber_switch / axp_fiber_make (macOS x86-64): 1,000,000 rounds.
 ; =============================================================================
-format ELF64                                ; chuyển sang Mach-O bằng elf2macho.py
+format ELF64                                ; converted to Mach-O by elf2macho.py
 
 extrn _exit
 extrn axp_fiber_make

@@ -1,5 +1,5 @@
 ; =============================================================================
-; Arena opcode và truy cập bộ nhớ thô
+; Arena opcodes and raw memory access
 ; =============================================================================
 
 align 16
@@ -57,8 +57,8 @@ op_mem_load:
     OPERAND edx, 2
     mov     rdx, [VM_REGS + rdx]
     movsxd  rsi, dword [VM_IP + 4]
-    add     rdx, rsi                        ; địa chỉ
-    movzx   ecx, byte [VM_IP + 3]           ; độ rộng
+    add     rdx, rsi                        ; address
+    movzx   ecx, byte [VM_IP + 3]           ; width
     mov     edi, AXP_T_INT
     cmp     ecx, AXP_W64
     je      .w64
@@ -97,7 +97,7 @@ op_mem_store:
     OPERAND edx, 2
     mov     rax, [VM_REGS + rax]
     movsxd  rsi, dword [VM_IP + 4]
-    add     rax, rsi                        ; địa chỉ
+    add     rax, rsi                        ; address
     movzx   ecx, byte [VM_IP + 3]
     mov     rsi, [VM_REGS + rdx]
     cmp     ecx, AXP_W64

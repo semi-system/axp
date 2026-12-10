@@ -1,8 +1,8 @@
 ; =============================================================================
-; Khai báo chung theo hệ điều hành. AXP_OS do file core_*.asm đặt.
-;   Linux:   gọi syscall kernel.
-;   macOS:   gọi libSystem.
-;   Windows: gọi kernel32, xuất qua thunk (boundary_win64.inc).
+; Per-OS declarations. AXP_OS is set by each core_*.asm file.
+;   Linux:   raw kernel syscalls.
+;   macOS:   calls libSystem.
+;   Windows: calls kernel32, exports through thunks (boundary_win64.inc).
 ; =============================================================================
 AXP_OS_LINUX    = 1
 AXP_OS_WINDOWS  = 2

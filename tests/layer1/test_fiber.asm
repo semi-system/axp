@@ -1,6 +1,6 @@
 ; =============================================================================
-; fiber.axbc: 1.000.000 vòng qua lại giữa 2 fiber (2.000.000 lần switch)
-; Thoát 0 nếu fiber kia đếm đủ số vòng.
+; fiber.axbc: 1,000,000 round trips between 2 fibers (2,000,000 switches)
+; Exits 0 if the other fiber counted every round.
 ; =============================================================================
 format binary as 'axbc'
 
@@ -22,7 +22,7 @@ code_start:
     axp_ins  OP_LOADI,        2, 0, 0, ROUNDS
     axp_ins  OP_LOADI,        3, 0, 0, 1
 ping:
-    axp_ins  OP_FIBER_SWITCH, 4, 1, AXP_FIBER_SWAP, 0       ; r4 = số đếm
+    axp_ins  OP_FIBER_SWITCH, 4, 1, AXP_FIBER_SWAP, 0       ; r4 = counter
     axp_ins  OP_SUB_I64,      2, 2, 3, 0
     axp_jump OP_JMP_IF_FALSE, 2, 0, 0, finished
     axp_jump OP_JMP,          0, 0, 0, ping
@@ -41,6 +41,6 @@ pong:                                                       ; r0 = main
 pong_loop:
     axp_ins  OP_ADD_I64,      1, 1, 2, 0
     axp_ins  OP_MOV,          3, 1, 0, 0
-    axp_ins  OP_FIBER_SWITCH, 3, 0, AXP_FIBER_SWAP, 0       ; gửi số đếm
+    axp_ins  OP_FIBER_SWITCH, 3, 0, AXP_FIBER_SWAP, 0       ; send the counter
     axp_jump OP_JMP,          0, 0, 0, pong_loop
 code_end:

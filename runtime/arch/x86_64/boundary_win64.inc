@@ -1,7 +1,7 @@
 ; =============================================================================
-; Ranh giới host -> lõi: Microsoft x64 sang System V.
-; Lõi chỉ phá RDI, RSI trong số thanh ghi callee-saved của Microsoft (XMM6-15
-; không bị đụng tới; hàm FFI và API Windows tự giữ chúng).
+; Host -> core boundary: Microsoft x64 to System V.
+; The core only clobbers RDI and RSI among Microsoft's callee-saved registers
+; (XMM6-15 are untouched; FFI callees and Windows APIs preserve them).
 ; =============================================================================
 
 macro WIN_THUNK name, target
@@ -10,7 +10,7 @@ align 16
 name:
     push    rdi
     push    rsi
-    sub     rsp, 24                         ; [rsp] = tham số thứ 7, căn 16
+    sub     rsp, 24                         ; [rsp] = 7th argument, 16-byte aligned
     mov     rax, [rsp + 96]                 ; a7
     mov     [rsp], rax
     mov     rdi, rcx

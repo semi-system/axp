@@ -1,20 +1,20 @@
 // =============================================================================
-// Bộ điều phối Logical Syscall cho Linux ARM64
+// Logical syscall dispatcher for Linux ARM64
 //
-// ARM64 không giữ I-cache đồng bộ với D-cache. Khi một vùng được đổi sang
-// thực thi qua AXP_SYS_MPROTECT, bộ điều phối tự flush, nhờ đó cùng một
-// bytecode JIT chạy đúng trên mọi kiến trúc.
+// ARM64 does not keep the I-cache coherent with the D-cache. When a region is
+// made executable through AXP_SYS_MPROTECT the dispatcher flushes it, so the
+// same JIT bytecode works on every architecture.
 // =============================================================================
 
 .equ LINUX_ENOSYS, 38
 
 // int64 axp_sys(u64 id, a1, a2, a3, a4, a5, a6)   (AAPCS64)
-// Trả kết quả kernel; lỗi là -errno.
+// Returns the kernel result; errors are -errno.
 FUNC axp_sys
     cmp     x0, #AXP_SYS_COUNT
     b.hs    .Lsys_nosys
     ADDR    x8, axp_sys_table
-    ldr     w8, [x8, x0, lsl #2]            // số syscall native
+    ldr     w8, [x8, x0, lsl #2]            // native syscall number
     mov     x9, x0                          // id
     mov     x0, x1
     mov     x1, x2
@@ -30,20 +30,20 @@ FUNC axp_sys
     mov     x0, #-LINUX_ENOSYS
     ret
 
-.Lsys_mprotect:                             // kernel giữ nguyên x2, x10, x11
+.Lsys_mprotect:                             // the kernel preserves x2, x10, x11
     mov     x10, x0                         // addr
     mov     x11, x1                         // len
     svc     #0
     cbnz    x0, .Lsys_done
-    tbz     w2, #2, .Lsys_done              // không có PROT_EXEC
-    tbz     w2, #0, .Lsys_done              // không đọc được thì không flush được
-    add     x11, x10, x11                   // cuối vùng
+    tbz     w2, #2, .Lsys_done              // no PROT_EXEC
+    tbz     w2, #0, .Lsys_done              // cannot flush what cannot be read
+    add     x11, x10, x11                   // end of the region
     mrs     x12, ctr_el0
     mov     x13, #4
     ubfx    x14, x12, #16, #4
-    lsl     x14, x13, x14                   // dòng D-cache
+    lsl     x14, x13, x14                   // D-cache line
     and     x15, x12, #15
-    lsl     x15, x13, x15                   // dòng I-cache
+    lsl     x15, x13, x15                   // I-cache line
     mov     x16, x10
 .Lsys_clean:
     cmp     x16, x11
@@ -66,7 +66,7 @@ FUNC axp_sys
 .Lsys_done:
     ret
 
-// Thứ tự PHẢI khớp spec/sys_ids.inc
+// Order MUST match spec/sys_ids.inc
 .balign 4
 axp_sys_table:
     .word 63        // READ
@@ -84,6 +84,6 @@ axp_sys_table:
     .word 95        // WAITID
     .word 129       // KILL
 .if (. - axp_sys_table) / 4 != AXP_SYS_COUNT
-    .error "bảng syscall lệch spec/sys_ids.inc"
+    .error "syscall table does not match spec/sys_ids.inc"
 .endif
 .balign 4

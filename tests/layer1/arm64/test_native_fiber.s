@@ -1,6 +1,6 @@
 // =============================================================================
-// axp_fiber_switch / axp_fiber_make (ARM64): 1.000.000 vòng giữa 2 stack.
-// Thoát 0 nếu fiber kia đếm đủ và thanh ghi callee-saved (x, d) giữ nguyên.
+// axp_fiber_switch / axp_fiber_make (ARM64): 1,000,000 rounds between 2 stacks.
+// Exits 0 if the other fiber counted them all and callee-saved (x, d) survived.
 // =============================================================================
 .include "sys_ids.inc"
 
@@ -49,7 +49,7 @@ _start:
 
 co_entry:                                   // x0 = &counter
     mov     x19, x0
-    mov     x20, #0                         // cố tình phá thanh ghi của main
+    mov     x20, #0                         // deliberately clobber main's registers
     fmov    d8, xzr
 3:  ldr     x9, [x19]
     add     x9, x9, #1

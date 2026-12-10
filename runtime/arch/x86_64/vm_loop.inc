@@ -1,6 +1,6 @@
 ; =============================================================================
-; Register-based VM: direct dispatch qua Jump Table. Handler cơ bản.
-; Bytecode đã được verify (verify.inc) nên handler không kiểm tra lại biên.
+; Register-based VM: direct dispatch through a jump table. Basic handlers.
+; Bytecode has been verified (verify.inc), so handlers do not re-check bounds.
 ; =============================================================================
 
 align 16
@@ -36,10 +36,10 @@ op_mov:
 align 16
 op_syscall:
     mov     eax, dword [VM_IP + 4]          ; AXP_SYS id
-    movzx   ecx, byte [VM_IP + 3]           ; số tham số
+    movzx   ecx, byte [VM_IP + 3]           ; argument count
     OPERAND edx, 2
     add     rdx, VM_REGS                    ; &R[B]
-    ; Đẩy đủ 6 ô (thiếu thì = 0). Chỉ đọc các thanh ghi trong [B, B+C).
+    ; Push all 6 slots (missing = 0). Only registers in [B, B+C) are read.
     sub     rsp, AXP_SYS_MAX_ARGS * 8
     xor     esi, esi
 .collect:
@@ -59,7 +59,7 @@ op_syscall:
     pop     rdx                             ; a2
     pop     rcx                             ; a3
     pop     r8                              ; a4
-    pop     r9                              ; a5   (a6 còn lại ở [rsp])
+    pop     r9                              ; a5   (a6 stays at [rsp])
     call    axp_sys
     add     rsp, 8
 
@@ -90,7 +90,7 @@ vm_err_fiber:
     mov     rax, AXP_ERR_FIBER
     jmp     vm_leave
 
-; Jump Table: thứ tự PHẢI khớp spec/isa.inc
+; Jump table: order MUST match spec/isa.inc
 DATA_SECTION
 vm_jump_table:
     dq op_halt, op_nop, op_loadi, op_loadk, op_mov

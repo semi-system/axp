@@ -1,8 +1,8 @@
 ; =============================================================================
-; Code Cache theo W^X: cấp trang RW, ghi mã, rồi đổi sang RX.
+; W^X code cache: allocate RW pages, write the code, then switch to RX.
 ; =============================================================================
 
-; void* axp_code_alloc(u64 len)   -> trang RW, 0 nếu thất bại
+; void* axp_code_alloc(u64 len)   -> RW pages, 0 on failure
 axp_code_alloc:
     mov     rdx, rdi                        ; a2 = len
     mov     rdi, AXP_SYS_MMAP

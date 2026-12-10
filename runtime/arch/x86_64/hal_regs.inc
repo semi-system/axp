@@ -1,30 +1,30 @@
 ; =============================================================================
-; HAL x86-64: phân bổ thanh ghi VM
-; Tất cả đều là callee-saved (System V), sống sót qua syscall và FFI
+; x86-64 HAL: VM register allocation
+; All are callee-saved (System V) and survive syscalls and FFI
 ; =============================================================================
 
 VM_JT       equ r12         ; Jump Table
-VM_IP       equ r13         ; con trỏ lệnh bytecode
-VM_REGS     equ r14         ; cửa sổ thanh ghi hiện tại
-VM_ARENA    equ r15         ; arena gốc của VM
+VM_IP       equ r13         ; bytecode instruction pointer
+VM_REGS     equ r14         ; current register window
+VM_ARENA    equ r15         ; root arena of the VM
 VM_CTX      equ rbx         ; VM context
-VM_FP       equ rbp         ; ô call frame trống kế tiếp
+VM_FP       equ rbp         ; next free call-frame slot
 
-; Nhảy tới handler của lệnh tại VM_IP
+; Jump to the handler of the instruction at VM_IP
 macro DISPATCH
 {
     movzx   ecx, byte [VM_IP]
     jmp     qword [VM_JT + rcx*8]
 }
 
-; Sang lệnh kế tiếp
+; Advance to the next instruction
 macro NEXT
 {
     add     VM_IP, AXP_INS_SIZE
     DISPATCH
 }
 
-; reg = offset (byte) của zval ứng với toán hạng tại [VM_IP + pos]
+; reg = byte offset of the operand zval at [VM_IP + pos]
 macro OPERAND reg32, pos
 {
     movzx   reg32, byte [VM_IP + pos]

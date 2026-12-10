@@ -1,6 +1,6 @@
 ; =============================================================================
-; axp_fiber_switch / axp_fiber_make: 1.000.000 vòng giữa 2 stack native.
-; Thoát 0 nếu đếm đủ và RBX, RSI, XMM6 (callee-saved) giữ nguyên.
+; axp_fiber_switch / axp_fiber_make: 1,000,000 rounds between 2 native stacks.
+; Exits 0 if all rounds were counted and RBX, RSI, XMM6 (callee-saved) survived.
 ; =============================================================================
 format PE64 console
 entry start
@@ -49,7 +49,7 @@ start:
 co_entry:                                   ; rcx = &counter
     sub     rsp, 40
     mov     r12, rcx
-    xor     ebx, ebx                        ; cố tình phá thanh ghi của main
+    xor     ebx, ebx                        ; deliberately clobber main's registers
     xor     esi, esi
     pxor    xmm6, xmm6
 .again:

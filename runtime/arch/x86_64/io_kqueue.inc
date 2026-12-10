@@ -1,14 +1,14 @@
 ; =============================================================================
-; axp_uring_* trên macOS: chờ sẵn sàng bằng kqueue rồi read/write.
-; Cùng API và layout SQE/CQE với io_uring. Fd seek được (file thường) làm ngay
-; khi submit.
+; axp_uring_* on macOS: wait for readiness with kqueue, then read/write.
+; Same API and SQE/CQE layout as io_uring. Seekable fds (regular files) complete
+; at submit time.
 ; =============================================================================
 
 KQ_FD           = 0
 KQ_CAP          = 8
 KQ_NPENDING     = 16
 KQ_NDONE        = 24
-KQ_PENDING      = 32        ; cap bản sao SQE (64 byte), theo thứ tự submit
+KQ_PENDING      = 32        ; cap SQE copies (64 bytes each), in submit order
 KQ_DONE         = 40        ; cap CQE
 
 SQE_FD          = 4
@@ -24,7 +24,7 @@ EVFILT_WRITE    = -2
 EV_ADD_ONESHOT  = 0x11
 KEVENT_SIZE     = 32
 
-; Khung: giữ rbx, r12-r14, căn 16, `locals` byte tại [rsp]
+; Frame: saves rbx, r12-r14, aligns to 16, `locals` bytes at [rsp]
 macro KQ_ENTER locals
 {
     push    rbp
@@ -48,7 +48,7 @@ macro KQ_LEAVE
     ret
 }
 
-; int64 axp_uring_init(ring*, u32 entries, u32 flags)   flags bị bỏ qua
+; int64 axp_uring_init(ring*, u32 entries, u32 flags)   flags are ignored
 axp_uring_init:
     KQ_ENTER 16
     mov     rbx, rdi
@@ -90,8 +90,8 @@ axp_uring_init:
 .done:
     KQ_LEAVE
 
-; Thực hiện SQE tại r12 rồi ghi CQE. rbx = ring, esi != 0 nếu seek được.
-; Gọi khi stack căn 16.
+; Execute the SQE at r12 and record a CQE. rbx = ring, esi != 0 if seekable.
+; Call with a 16-byte aligned stack.
 kq_execute:
     sub     rsp, 8
     mov     edi, dword [r12 + SQE_FD]
@@ -174,7 +174,7 @@ axp_uring_submit:
 .done:
     KQ_LEAVE
 
-; eax = bộ lọc kqueue của SQE tại r12. Lá.
+; eax = kqueue filter of the SQE at r12. Leaf.
 kq_filter:
     mov     eax, EVFILT_READ
     cmp     byte [r12], OP_RING_READ
@@ -196,9 +196,9 @@ axp_uring_wait:
     cmp     qword [rbx + KQ_NDONE], 0
     jne     .ready
     cmp     qword [rbx + KQ_NPENDING], 0
-    je      .invalid                        ; không có gì để chờ
+    je      .invalid                        ; nothing to wait for
 
-    xor     r14d, r14d                      ; đăng ký mọi SQE đang chờ
+    xor     r14d, r14d                      ; register every pending SQE
 .arm:
     mov     r12, r14
     shl     r12, 6
@@ -231,10 +231,10 @@ axp_uring_wait:
     xor     edx, edx
     lea     rcx, [rsp + KQ_EVENT]
     mov     r8d, 1
-    xor     r9d, r9d                        ; NULL = chờ vô hạn (ngủ)
+    xor     r9d, r9d                        ; NULL = wait forever (sleep)
     lea     rax, [rsp + KQ_ZERO]
     test    r13, r13
-    cmovnz  r9, rax                         ; còn spin: không chặn
+    cmovnz  r9, rax                         ; spins left: do not block
     call    kevent
     test    eax, eax
     jg      .event
@@ -250,7 +250,7 @@ axp_uring_wait:
     pause
     jmp     .check
 
-.event:                                     ; tìm SQE cũ nhất khớp (fd, filter)
+.event:                                     ; find the oldest pending SQE matching (fd, filter)
     xor     r14d, r14d
 .find:
     cmp     r14, [rbx + KQ_NPENDING]
@@ -270,11 +270,11 @@ axp_uring_wait:
 .matched:
     xor     esi, esi
     call    kq_execute
-    mov     rcx, [rbx + KQ_NPENDING]        ; xóa khỏi hàng chờ
+    mov     rcx, [rbx + KQ_NPENDING]        ; remove it from the pending queue
     dec     rcx
     mov     [rbx + KQ_NPENDING], rcx
     sub     rcx, r14
-    shl     rcx, 3                          ; số qword phía sau
+    shl     rcx, 3                          ; qwords behind it
     mov     rdi, r12
     lea     rsi, [r12 + 64]
     rep     movsq

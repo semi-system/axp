@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
-"""Kiểm thử libaxp.so qua ctypes: từng opcode, lỗi, rò rỉ, FFI, I/O bất đồng bộ, tốc độ.
+"""Test libaxp through ctypes: every opcode, errors, leaks, FFI, async I/O, speed.
 
-Dùng: test_vm.py <thư mục build> <thư mục bytecode>
+Usage: test_vm.py <build dir> <bytecode dir>
 """
 import ctypes as C
 import math
@@ -15,7 +15,7 @@ import tempfile
 import threading
 import time
 
-sys.stdout.reconfigure(encoding="utf-8")  # console Windows mặc định cp1252
+sys.stdout.reconfigure(encoding="utf-8")  # the Windows console defaults to cp1252
 
 BUILD = pathlib.Path(sys.argv[1]).resolve()
 BYTECODE = pathlib.Path(sys.argv[2]).resolve()
@@ -25,7 +25,7 @@ MACOS = sys.platform == "darwin"
 LIB, FFILIB, LIBM = (("libaxp.dll", "ffitest.dll", "ucrtbase") if WINDOWS else
                      ("libaxp.dylib", "libffitest.dylib", "libm.dylib") if MACOS else
                      ("libaxp.so", "libffitest.so", "libm.so.6"))
-# mã máy của add(a, b) cho test code cache
+# machine code of add(a, b) for the code cache test
 NATIVE_ADD = (struct.pack("<II", 0x8B010000, 0xD65F03C0) if ARM64
               else bytes.fromhex("488d0411c3" if WINDOWS else "488d0437c3"))
 
@@ -88,7 +88,7 @@ def ins(op, a=0, b=0, c=0, imm=0):
 
 
 def image(code, consts=()):
-    """consts: int, float hoặc bytes."""
+    """consts: int, float or bytes."""
     pool, data = b"", b""
     for k in consts:
         if isinstance(k, bytes):
@@ -125,7 +125,7 @@ def test_math():
                  ins(MUL, 5, 1, 2), ins(DIV, 6, 1, 2), END])
     check("i64 add/sub/mul/div", [rc] + [r[n].i for n in (3, 4, 5, 6)], [0, 14, 26, -120, -3])
     rc, r = run([ins(LOADK, 1, imm=0), li(2, -1), ins(DIV, 3, 1, 2), END], [-2**63])
-    check("INT64_MIN / -1 không sập", (rc, r[3].i), (0, -2**63))
+    check("INT64_MIN / -1 does not crash", (rc, r[3].i), (0, -2**63))
     check("chia 0", run([li(1, 1), li(2, 0), ins(DIV, 3, 1, 2), END])[0], ERR_DIV0)
     rc, r = run([ins(LOADK, 1, imm=0), ins(LOADK, 2, imm=1), ins(FADD, 3, 1, 2),
                  ins(FSUB, 4, 1, 2), ins(FMUL, 5, 1, 2), ins(FDIV, 6, 1, 2), END], [7.5, 2.5])
@@ -157,11 +157,11 @@ def test_branch_truthiness():
 
 
 def test_calls():
-    # hàm tự gọi mãi -> hết frame
-    for step, what in [(1, "hết call frame"), (255, "hết stack thanh ghi")]:
+    # a function that recurses forever -> out of frames
+    for step, what in [(1, "out of call frames"), (255, "out of register stack")]:
         code = [ins(CALL, 1, imm=2), END, ins(CALL, step, imm=0), ins(RET)]
-        check(f"đệ quy vô hạn: {what}", run(code)[0], ERR_STACK)
-    check("RET ở đáy = HALT", run([li(1, 9), ins(RET, 1)])[0], 9)
+        check(f"infinite recursion: {what}", run(code)[0], ERR_STACK)
+    check("RET at the bottom = HALT", run([li(1, 9), ins(RET, 1)])[0], 9)
 
 
 def test_memory():
@@ -177,28 +177,28 @@ def test_memory():
     check("MEM_LOAD 8/16/32/64", [r[n].v for n in (10, 11, 12, 13)],
           [0x88, 0x7788, 0x55667788, 0x1122334455667788])
     check("zval store/load", (r[14].v, r[14].t), (0x1122334455667788, T_INT))
-    check("ARENA_RESET dùng lại chỗ", (rc, r[15].v), (0, 1))
-    check("ALLOC quá cỡ -> null", r[7].t, T_NULL)
-    check("RESET hủy -> handle null", r[2].t, T_NULL)
-    check("ALLOC trên không phải arena", run([li(2, 5), li(3, 8), ins(AALLOC, 4, 2, 3), END])[0],
+    check("ARENA_RESET reuses space", (rc, r[15].v), (0, 1))
+    check("oversized ALLOC -> null", r[7].t, T_NULL)
+    check("destroying RESET -> null handle", r[2].t, T_NULL)
+    check("ALLOC on a non-arena", run([li(2, 5), li(3, 8), ins(AALLOC, 4, 2, 3), END])[0],
           ERR_TYPE)
 
 
 def test_fibers():
-    # fiber con kết thúc bằng RET: giá trị về fiber gốc; chuyển lại thì lỗi
+    # a child fiber ends with RET: the value reaches the root fiber; switching back fails
     code = [li(1, 40), ins(FIBER, 2, 1, SPAWN, 4), ins(FIBER, 3, 2, SWAP),
             ins(FIBER, 0, 2, FREE), ins(HALT, 3),
             li(1, 2), ins(ADD, 2, 0, 1), ins(RET, 2)]
-    check("fiber RET trả giá trị", run(code)[0], 42)
+    check("fiber RET returns a value", run(code)[0], 42)
     code = [li(1, 0), ins(FIBER, 2, 1, SPAWN, 3), ins(FIBER, 3, 2, SWAP),
             ins(FIBER, 3, 2, SWAP), ins(RET, 1)]
-    check("chuyển tới fiber đã xong", run(code)[0], ERR_FIBER)
+    check("switch to a finished fiber", run(code)[0], ERR_FIBER)
     code = [ins(FIBER, 1, 0, SELF), ins(FIBER, 0, 1, FREE), END]
-    check("hủy fiber đang chạy", run(code)[0], ERR_FIBER)
+    check("free the running fiber", run(code)[0], ERR_FIBER)
 
 
 def memory_use():
-    """Số byte bộ nhớ ảo / commit của process."""
+    """Virtual / committed memory of this process, in bytes."""
     if WINDOWS:
         class Counters(C.Structure):
             _fields_ = [("cb", C.c_uint32), ("faults", C.c_uint32)] + [
@@ -214,12 +214,12 @@ def memory_use():
         return int(f.read().split()[0]) * os.sysconf("SC_PAGE_SIZE")
 
 
-# mỗi lần chạy rò rỉ sẽ mất hơn 1 MiB, nên 500 lần vượt xa các ngưỡng này
+# each leaking run would lose more than 1 MiB, so 500 runs far exceed these limits
 LEAK_LIMIT = (64 if MACOS else 16 if WINDOWS else 1) << 20
 
 
 def test_no_leak():
-    # arena và fiber không giải phóng trong bytecode: VM phải tự dọn
+    # arenas and fibers not freed by the bytecode: the VM must clean them up
     code = [li(1, 1 << 20), ins(ANEW, 2, 1), ins(FIBER, 3, 1, SPAWN, 2), END, ins(RET, 0)]
     for _ in range(20):
         run(code)
@@ -230,24 +230,24 @@ def test_no_leak():
     for _ in range(1000):
         run(code)
     total = memory_use() - before
-    print(f"     bộ nhớ tăng: {first} byte sau 500 lần, {total} byte sau 1500 lần")
-    # rò rỉ thật tăng ở cả hai đợt; bộ cấp phát của Python chỉ nhảy một lần
-    check("không rò rỉ sau 1500 lần chạy", min(first, total - first) < LEAK_LIMIT, True)
+    print(f"     memory growth: {first} bytes after 500 runs, {total} bytes after 1500 runs")
+    # a real leak grows in both windows; Python's allocator only jumps once
+    check("no leak after 1500 runs", min(first, total - first) < LEAK_LIMIT, True)
 
 
 def test_verifier():
     cases = {
-        "opcode ngoài bảng": [ins(28), END],
-        "LOADK ngoài pool": [ins(LOADK), END],
-        "nhảy ra sau": [ins(JMP, imm=2), END],
-        "nhảy ra trước": [ins(JMP, imm=-1), END],
-        "spawn ra ngoài": [ins(FIBER, 1, 0, SPAWN, 99), END],
-        "chế độ fiber lạ": [ins(FIBER, 0, 0, 4), END],
-        "độ rộng lạ": [ins(LOAD, 0, 0, 3), END],
+        "unknown opcode": [ins(28), END],
+        "LOADK out of pool": [ins(LOADK), END],
+        "jump past the end": [ins(JMP, imm=2), END],
+        "jump before the start": [ins(JMP, imm=-1), END],
+        "spawn out of range": [ins(FIBER, 1, 0, SPAWN, 99), END],
+        "unknown fiber mode": [ins(FIBER, 0, 0, 4), END],
+        "unknown width": [ins(LOAD, 0, 0, 3), END],
         "store f64": [ins(STORE, 0, 0, 9), END],
-        "syscall tràn thanh ghi": [ins(SYSCALL, 0, 255, 2, 1), END],
-        "ffi quá tham số": [ins(FFI, 0, 0, 13), END],
-        "thiếu lệnh kết thúc": [ins(NOP)],
+        "syscall register overflow": [ins(SYSCALL, 0, 255, 2, 1), END],
+        "too many ffi arguments": [ins(FFI, 0, 0, 13), END],
+        "missing terminator": [ins(NOP)],
     }
     for name, code in cases.items():
         check(f"verifier: {name}", run(code)[0], ERR_VERIFY)
@@ -262,17 +262,17 @@ def test_ffi():
 
     code = [li(n, n) for n in range(1, 9)] + [ins(FFI, 0, 1, 8), END]
     rc, r = run(code, regs=[ptr(ext, "ffi_sum8")], out=9)
-    check("FFI 8 tham số", r[0].i, sum(n * n for n in range(1, 9)))
+    check("FFI 8 arguments", r[0].i, sum(n * n for n in range(1, 9)))
     code = [li(n, n) for n in range(1, 11)] + [ins(FFI, 0, 1, 10), END]
     rc, r = run(code, regs=[ptr(ext, "ffi_sum10")], out=11)
-    check("FFI 10 tham số (tràn stack)", r[0].i, sum(n * n for n in range(1, 11)))
+    check("FFI 10 arguments (stack spill)", r[0].i, sum(n * n for n in range(1, 11)))
     rc, r = run([li(1, 3), ins(LOADK, 2, imm=0), li(3, 4), ins(LOADK, 4, imm=1),
                  ins(FFI, 0, 1, 4, 1), END], [1.5, 0.25], [ptr(ext, "ffi_mix")])
-    check("FFI int + double xen kẽ", (r[0].f, r[0].t), (5.5, T_FLOAT))
+    check("FFI interleaved int + double", (r[0].f, r[0].t), (5.5, T_FLOAT))
     rc, r = run([ins(FFI, 0, 0, 0, 2), END], regs=[ptr(ext, "ffi_neg32")])
-    check("FFI trả int32", r[0].i, -5)
+    check("FFI int32 return", r[0].i, -5)
     rc, r = run([ins(FFI, 0, 0, 0), END], regs=[ptr(ext, "ffi_aligned")])
-    check("FFI stack căn 16", r[0].v, 1)
+    check("FFI 16-byte stack alignment", r[0].v, 1)
     rc, r = run([ins(LOADK, 1, imm=0), ins(FFI, 0, 1, 1, 1), END], [2.0], [ptr(libm, "sqrt")])
     check("FFI libm sqrt(2.0)", r[0].f, math.sqrt(2.0))
 
@@ -282,7 +282,7 @@ def test_code_cache_api():
     C.memmove(page, NATIVE_ADD, len(NATIVE_ADD))
     check("code_seal", code_seal(page, 4096), 0)
     add = C.CFUNCTYPE(I, I, I)(page)
-    check("gọi mã trong code cache", add(40, 2), 42)
+    check("call code in the code cache", add(40, 2), 42)
     if WINDOWS:
         class Region(C.Structure):
             _fields_ = [("base", C.c_void_p), ("alloc", C.c_void_p), ("aprot", C.c_uint32),
@@ -292,17 +292,17 @@ def test_code_cache_api():
         query = C.WinDLL("kernel32").VirtualQuery
         query.argtypes = [C.c_void_p, C.c_void_p, C.c_size_t]
         query(page, C.byref(region), C.sizeof(region))
-        check("W^X: trang đã seal chỉ đọc + chạy", region.protect, 0x20)
+        check("W^X: sealed page is read + execute only", region.protect, 0x20)
     elif not MACOS:
         perms = next((line.split()[1] for line in open("/proc/self/maps")
                       if int(line.split("-")[0], 16) <= page
                       < int(line.split()[0].split("-")[1], 16)), "")
-        check("W^X: trang đã seal không ghi được", perms[:3], "r-x")
+        check("W^X: sealed page is not writable", perms[:3], "r-x")
     code_free(page, 4096)
 
 
 def test_syscalls():
-    # ID, cờ và errno theo chuẩn AXP: một đoạn mã đúng cho mọi OS
+    # IDs, flags and errno follow the AXP convention: one script is right on every OS
     READ, WRITE, OPENAT, CLOSE, SOCKET, KILL = 0, 1, 2, 3, 8, 13
     AT_FDCWD, CREATE_TRUNC_WRITE = -100, 1 | 0x40 | 0x200
     call = api("axp_sys", I, U, I, I, I, I, I, I)
@@ -311,36 +311,36 @@ def test_syscalls():
         return call(number, *args, *[0] * (6 - len(args)))
 
     with tempfile.TemporaryDirectory() as tmp:
-        path = C.create_string_buffer(os.path.join(tmp, "dữ liệu.txt").encode())
+        path = C.create_string_buffer(os.path.join(tmp, "unicode-ü.txt").encode())
         text = C.create_string_buffer(b"axp syscall", 11)
         got = C.create_string_buffer(64)
         fd = sys_(OPENAT, AT_FDCWD, C.addressof(path), CREATE_TRUNC_WRITE, 0o644)
-        check("sys openat tạo file", fd > 2, True)
+        check("sys openat creates a file", fd > 2, True)
         check("sys write file", sys_(WRITE, fd, C.addressof(text), 11), 11)
         check("sys close", sys_(CLOSE, fd), 0)
         fd = sys_(OPENAT, AT_FDCWD, C.addressof(path), 0)
         check("sys read file", (sys_(READ, fd, C.addressof(got), 64), got.value),
               (11, b"axp syscall"))
-        check("sys read cuối file", sys_(READ, fd, C.addressof(got), 64), 0)
+        check("sys read at end of file", sys_(READ, fd, C.addressof(got), 64), 0)
         sys_(CLOSE, fd)
         missing = C.create_string_buffer(os.path.join(tmp, "khong-co").encode())
-        check("sys openat thiếu file -> -ENOENT",
+        check("sys openat missing file -> -ENOENT",
               sys_(OPENAT, AT_FDCWD, C.addressof(missing), 0), -2)
     sock = sys_(SOCKET, 2, 1, 0)
     check("sys socket", sock > 2, True)
     check("sys close socket", sys_(CLOSE, sock), 0)
-    check("sys kill 0 (process còn sống)", sys_(KILL, os.getpid(), 0), 0)
-    check("sys id không tồn tại -> -ENOSYS", sys_(99), -38)
+    check("sys kill 0 (process is alive)", sys_(KILL, os.getpid(), 0), 0)
+    check("sys unknown id -> -ENOSYS", sys_(99), -38)
 
 
 def test_arena_api():
     a = arena_create(8192)
     p = arena_alloc(a, 100)
     q = arena_alloc(a, 1)
-    check("arena căn 16", (p % 16, q - p), (0, 112))
+    check("arena 16-byte alignment", (p % 16, q - p), (0, 112))
     arena_reset(a)
     check("arena reset", arena_alloc(a, 1), p)
-    check("arena quá cỡ", arena_alloc(a, 2**63), None)
+    check("oversized arena allocation", arena_alloc(a, 2**63), None)
     arena_destroy(a)
 
 
@@ -350,7 +350,7 @@ def sqe(opcode, fd, addr, length, user_data):
 
 
 class Pipe:
-    """Ống dẫn: `ring` là đầu giao cho axp_uring, còn lại là đầu của test."""
+    """A pipe: `ring` is the end given to axp_uring, the other belongs to the test."""
 
     count = 0
 
@@ -391,27 +391,27 @@ def test_uring():
     check("uring submit", uring_submit(ring, sqe(IORING_OP_WRITE, out.ring, C.addressof(msg), 5, 7)), 1)
     check("uring wait (poll)", uring_wait(ring, cqe, 1_000_000), 0)
     check("uring cqe", struct.unpack("<QiI", cqe.raw)[:2], (7, 5))
-    check("uring dữ liệu", out.recv(16), b"ring!")
+    check("uring data", out.recv(16), b"ring!")
 
-    # nhàn rỗi: hết spin thì phải ngủ trong kernel, không đốt CPU
+    # idle: once the spins run out it must sleep in the kernel without burning CPU
     got = C.create_string_buffer(4)
     uring_submit(ring, sqe(IORING_OP_READ, inp.ring, C.addressof(got), 4, 8))
     timer = threading.Timer(0.3, inp.send, (b"late",))
     cpu, wall = time.process_time(), time.monotonic()
     timer.start()
-    check("uring wait (ngủ)", uring_wait(ring, cqe, 100), 0)
+    check("uring wait (sleep)", uring_wait(ring, cqe, 100), 0)
     cpu, wall = time.process_time() - cpu, time.monotonic() - wall
-    check("ngủ không tốn CPU", (wall >= 0.25, cpu < 0.1), (True, True))
-    check("dữ liệu đến muộn", got.raw, b"late")
+    check("sleeping costs no CPU", (wall >= 0.25, cpu < 0.1), (True, True))
+    check("late data", got.raw, b"late")
 
-    # nhiều vòng hơn số slot để chỉ số ring quay vòng
+    # more rounds than slots, so the ring indices wrap around
     bad = 0
     for n in range(40):
         uring_submit(ring, sqe(IORING_OP_WRITE, out.ring, C.addressof(msg), 1, n))
         uring_wait(ring, cqe, 1000)
         bad += struct.unpack("<QiI", cqe.raw)[:2] != (n, 1)
         out.recv(1)
-    check("uring quay vòng 40 lần", bad, 0)
+    check("uring wraps around 40 times", bad, 0)
     uring_close(ring)
     out.close()
     inp.close()
@@ -425,14 +425,14 @@ def test_fiber_speed():
         t = time.perf_counter()
         rc = run_ex(buf, len(blob), None, 0)
         best = min(best, (time.perf_counter() - t) * 1000)
-    # tiêu chí: 1.000.000 lần switch < 20 ms; bài này chạy 2.000.000 lần
+    # criterion: 1,000,000 switches < 20 ms; this benchmark performs 2,000,000
     limit = float(os.environ.get("AXP_FIBER_MAX_MS", "40"))
-    print(f"     2.000.000 switch: {best:.2f} ms (giới hạn {limit:g} ms)")
-    check("fiber ping-pong đúng", rc, 0)
-    check("fiber ping-pong đủ nhanh", best < limit, True)
+    print(f"     2,000,000 switches: {best:.2f} ms (limit {limit:g} ms)")
+    check("fiber ping-pong is correct", rc, 0)
+    check("fiber ping-pong is fast enough", best < limit, True)
 
 
 for test in [v for k, v in list(globals().items()) if k.startswith("test_")]:
     test()
-print(f"\n{len(failures)} lỗi")
+print(f"\n{len(failures)} failures")
 sys.exit(1 if failures else 0)

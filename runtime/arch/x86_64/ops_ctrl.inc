@@ -1,8 +1,8 @@
 ; =============================================================================
-; Rẽ nhánh và call frame (register window)
+; Branches and call frames (register window)
 ; =============================================================================
 
-; VM_IP += imm32 lệnh
+; VM_IP += imm32 instructions
 macro JUMP_IMM
 {
     movsxd  rax, dword [VM_IP + 4]
@@ -30,7 +30,7 @@ op_jmp_if_false:
     NEXT
 .float:
     mov     rdx, [VM_REGS + rax]
-    add     rdx, rdx                        ; bỏ bit dấu: +0.0 và -0.0
+    add     rdx, rdx                        ; drop the sign bit: +0.0 and -0.0
     jnz     .true
     jmp     .false
 .string:
@@ -45,7 +45,7 @@ op_call:
     cmp     VM_FP, [rdx + FIB_FRAME_END]
     jae     vm_err_stack
     OPERAND eax, 1
-    add     rax, VM_REGS                    ; cửa sổ mới
+    add     rax, VM_REGS                    ; new window
     lea     rcx, [rax + AXP_REG_COUNT * ZVAL_SIZE]
     cmp     rcx, [rdx + FIB_REG_END]
     ja      vm_err_stack
@@ -63,7 +63,7 @@ op_ret:
     mov     rdx, [VM_CTX + CTX_CUR]
     cmp     VM_FP, [rdx + FIB_FRAME_BASE]
     je      .bottom
-    movups  [VM_REGS], xmm0                 ; R0 của callee = R[A] của caller
+    movups  [VM_REGS], xmm0                 ; callee R0 = caller R[A]
     sub     VM_FP, FRAME_SIZE
     mov     VM_REGS, [VM_FP + FRAME_REGS]
     mov     VM_IP, [VM_FP + FRAME_RET_IP]
@@ -71,9 +71,9 @@ op_ret:
 .bottom:
     cmp     rdx, [VM_CTX + CTX_MAIN]
     jne     .fiber_done
-    movzx   eax, byte [VM_REGS + rax]       ; RET ở đáy fiber gốc = HALT
+    movzx   eax, byte [VM_REGS + rax]       ; RET at the bottom of the root fiber = HALT
     jmp     vm_finish
-.fiber_done:                                ; fiber con kết thúc: về fiber gốc
+.fiber_done:                                ; child fiber finished: return to the root fiber
     mov     qword [rdx + FIB_STATE], 1
     mov     rdx, [VM_CTX + CTX_MAIN]
     jmp     vm_resume

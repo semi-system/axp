@@ -1,5 +1,5 @@
 ; =============================================================================
-; fib.axbc: fib(30) đệ quy (CALL/RET) và vòng lặp, so với 832040
+; fib.axbc: fib(30) recursive (CALL/RET) and iterative, compared with 832040
 ; =============================================================================
 format binary as 'axbc'
 
@@ -57,11 +57,11 @@ recurse:
     axp_jump OP_CALL,         3, 0, 0, fib_rec
     axp_ins  OP_LOADI,        1, 0, 0, 2
     axp_ins  OP_SUB_I64,      4, 0, 1, 0                ; r4 = n - 2
-    axp_jump OP_CALL,         4, 0, 0, fib_rec          ; cửa sổ từ r4, giữ r3
+    axp_jump OP_CALL,         4, 0, 0, fib_rec          ; window starts at r4, keeping r3
     axp_ins  OP_ADD_I64,      5, 3, 4, 0
     axp_ins  OP_RET,          5, 0, 0, 0
 
-; fib_loop(r0 = n): a, b = 0, 1; lặp n lần
+; fib_loop(r0 = n): a, b = 0, 1; iterate n times
 fib_loop:
     axp_ins  OP_LOADI,        1, 0, 0, 0                ; a
     axp_ins  OP_LOADI,        2, 0, 0, 1                ; b

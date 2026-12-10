@@ -1,13 +1,13 @@
-; __axp_ffi theo System V AMD64 (Linux, macOS)
+; __axp_ffi for System V AMD64 (Linux, macOS)
 
-FFI_INT_AREA    = AXP_FFI_MAX_ARGS * 8      ; [0 .. FFI_INT_AREA) = tham số tràn
-FFI_SSE_AREA    = FFI_INT_AREA + 6 * 8      ; 6 ô thanh ghi nguyên
-FFI_FRAME       = FFI_SSE_AREA + 8 * 8      ; 8 ô XMM
+FFI_INT_AREA    = AXP_FFI_MAX_ARGS * 8      ; [0 .. FFI_INT_AREA) = spilled arguments
+FFI_SSE_AREA    = FFI_INT_AREA + 6 * 8      ; 6 integer register slots
+FFI_FRAME       = FFI_SSE_AREA + 8 * 8      ; 8 XMM slots
 assert FFI_FRAME mod 16 = 0
 
 ; u64 __axp_ffi(void* fn, const zval* args, u64 nargs, u64 ret_kind)
-;   FLOAT -> XMM, còn lại -> thanh ghi nguyên (payload), dư thì lên stack.
-;   Trả bit pattern của giá trị trả về.
+;   FLOAT -> XMM, everything else -> integer registers (payload), overflow goes on the stack.
+;   Returns the bit pattern of the return value.
 __axp_ffi:
     push    rbp
     mov     rbp, rsp
@@ -18,7 +18,7 @@ __axp_ffi:
     mov     r12, rdi                        ; fn
     mov     rbx, rcx                        ; ret_kind
     mov     r13, rsi                        ; args
-    mov     r14, rdx                        ; số tham số
+    mov     r14, rdx                        ; argument count
     and     rsp, -16
     sub     rsp, FFI_FRAME
     cmp     r14, AXP_FFI_MAX_ARGS
@@ -30,9 +30,9 @@ __axp_ffi:
     lea     rdi, [rsp + FFI_INT_AREA]
     rep     stosq
 
-    xor     r8d, r8d                        ; số nguyên đã dùng
-    xor     r9d, r9d                        ; số XMM đã dùng
-    xor     r10d, r10d                      ; số ô stack
+    xor     r8d, r8d                        ; integer registers used
+    xor     r9d, r9d                        ; XMM registers used
+    xor     r10d, r10d                      ; stack slots used
 .classify:
     test    r14, r14
     jz      .load
@@ -67,7 +67,7 @@ __axp_ffi:
     movsd   xmm5, qword [rsp + FFI_SSE_AREA + 40]
     movsd   xmm6, qword [rsp + FFI_SSE_AREA + 48]
     movsd   xmm7, qword [rsp + FFI_SSE_AREA + 56]
-    mov     eax, r9d                        ; AL = số XMM (hàm variadic)
+    mov     eax, r9d                        ; AL = number of XMM registers (variadic functions)
     mov     rdi, [rsp + FFI_INT_AREA + 0]
     mov     rsi, [rsp + FFI_INT_AREA + 8]
     mov     rdx, [rsp + FFI_INT_AREA + 16]

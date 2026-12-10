@@ -1,5 +1,5 @@
 // =============================================================================
-// Số học unboxed và so sánh
+// Unboxed arithmetic and comparisons
 // =============================================================================
 
 // x0 = &R[A], x1 = &R[B], x2 = &R[C]
@@ -31,7 +31,7 @@ op_div_i64:
     ldr     x3, [x1]
     ldr     x4, [x2]
     cbz     x4, vm_err_div0
-    sdiv    x3, x3, x4                      // INT64_MIN / -1 = INT64_MIN, không trap
+    sdiv    x3, x3, x4                      // INT64_MIN / -1 = INT64_MIN, no trap
     str     x3, [x0]
     SETTYPE x0, AXP_T_INT
     NEXT
@@ -53,7 +53,7 @@ F64_OP op_sub_f64, fsub
 F64_OP op_mul_f64, fmul
 F64_OP op_div_f64, fdiv
 
-// d<d> = giá trị f64 của zval tại x<src> (INT được đổi sang f64)
+// d<d> = f64 value of the zval at x<src> (INT is converted)
 .macro LOAD_AS_F64 d, src
     ldr     w9, [x\src, #ZVAL_TYPE]
     ldr     x10, [x\src]
@@ -64,7 +64,7 @@ F64_OP op_div_f64, fdiv
 .Lisfloat\@:
 .endm
 
-// Điều kiện sau fcmp được chọn sao cho NaN cho kết quả false
+// Conditions after fcmp are chosen so that NaN yields false
 .macro CMP_OP name, cond_int, cond_flt
 .balign 16
 \name:
@@ -72,7 +72,7 @@ F64_OP op_div_f64, fdiv
     ldr     w3, [x1, #ZVAL_TYPE]
     ldr     w4, [x2, #ZVAL_TYPE]
     cmp     w3, #AXP_T_FLOAT
-    ccmp    w4, #AXP_T_FLOAT, #4, ne        // Z=1 nếu một trong hai là FLOAT
+    ccmp    w4, #AXP_T_FLOAT, #4, ne        // Z=1 if either side is FLOAT
     b.eq    .Lfloat\@
     ldr     x3, [x1]
     ldr     x4, [x2]

@@ -1,5 +1,5 @@
 ; =============================================================================
-; Số học unboxed và so sánh
+; Unboxed arithmetic and comparisons
 ; =============================================================================
 
 macro I64_OP name, instr
@@ -27,7 +27,7 @@ op_div_i64:
     mov     rcx, [VM_REGS + r9]
     test    rcx, rcx
     jz      vm_err_div0
-    cmp     rcx, -1                         ; INT64_MIN / -1 làm CPU báo #DE
+    cmp     rcx, -1                         ; INT64_MIN / -1 makes the CPU raise #DE
     jne     .divide
     neg     rax
     jmp     .store
@@ -56,7 +56,7 @@ F64_OP op_sub_f64, subsd
 F64_OP op_mul_f64, mulsd
 F64_OP op_div_f64, divsd
 
-; xmm = giá trị f64 của zval tại offset (INT được đổi sang f64)
+; xmm = f64 value of the zval at offset (INT is converted)
 macro LOAD_AS_F64 xmm, off
 {
     local isfloat, done
@@ -69,8 +69,8 @@ isfloat:
 done:
 }
 
-; set_int: setcc cho số nguyên có dấu; set_flt: setcc sau ucomisd lhs, rhs
-; ordered = 1: kết quả phải false khi có NaN (ucomisd đặt PF)
+; set_int: setcc for signed integers; set_flt: setcc after ucomisd lhs, rhs
+; ordered = 1: the result must be false with NaN (ucomisd sets PF)
 macro CMP_OP name, set_int, set_flt, lhs, rhs, ordered
 {
 local float_path, store

@@ -1,12 +1,12 @@
 ; --- Fiber native (Windows x64) ----------------------------------------------
-; Phải giữ RBP, RBX, R12-R15, XMM6-15 và giới hạn stack trong TEB.
-; (RDI, RSI do thunk ở boundary_win64.inc đẩy lên stack của chính fiber đó.)
+; Must preserve RBP, RBX, R12-R15, XMM6-15 and the stack limits in the TEB.
+; (RDI and RSI are pushed on the fiber's own stack by the thunks in boundary_win64.inc.)
 
 TEB_STACK_BASE  = 0x8
 TEB_STACK_LIMIT = 0x10
 TEB_DEALLOC     = 0x1478
 XMM_AREA        = 10 * 16
-NATIVE_FRAME    = XMM_AREA + 80             ; 3 ô TEB, 6 thanh ghi, địa chỉ về
+NATIVE_FRAME    = XMM_AREA + 80             ; 3 TEB slots, 6 registers, return address
 
 ; void axp_fiber_switch(void** save_sp, void* load_sp)
 axp_fiber_switch:
@@ -60,7 +60,7 @@ axp_fiber_make:
     lea     rax, [rdi - NATIVE_FRAME]
     xor     ecx, ecx
 .clear:
-    mov     qword [rax + rcx], 0            ; dealloc, limit = 0: không probe
+    mov     qword [rax + rcx], 0            ; dealloc, limit = 0: never probe
     add     rcx, 8
     cmp     rcx, NATIVE_FRAME
     jb      .clear
@@ -71,7 +71,7 @@ axp_fiber_make:
     mov     [rax + XMM_AREA + 72], rcx
     ret
 
-axp_fiber_trampoline:                       ; entry theo quy ước Microsoft
+axp_fiber_trampoline:                       ; entry follows the Microsoft convention
     mov     rcx, r13
     sub     rsp, 32
     call    r12

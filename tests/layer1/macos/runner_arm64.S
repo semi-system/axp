@@ -1,6 +1,6 @@
 // =============================================================================
-// axp-runner (macOS ARM64): đọc file .axbc rồi giao cho libaxp.dylib
-//   Mã thoát: 64 = sai cú pháp; 66 = không đọc được file; 70 = VM lỗi
+// axp-runner (macOS ARM64): read an .axbc file and hand it to libaxp.dylib
+//   Exit code: 64 = bad usage; 66 = cannot read file; 70 = VM error
 // =============================================================================
 #include "../arm64/compat.h"
 

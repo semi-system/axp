@@ -1,14 +1,14 @@
 // =============================================================================
 // Fiber
-//   1. Fiber của VM: chỉ tráo IP / cửa sổ thanh ghi / FP (OP_FIBER_SWITCH).
-//   2. Fiber native: tráo thanh ghi callee-saved và stack (cho code JIT/host).
+//   1. VM fibers: only swap IP / register window / FP (OP_FIBER_SWITCH).
+//   2. Native fibers: swap callee-saved registers and the stack (for JIT code / hosts).
 // =============================================================================
 
-// fiber* vm_fiber_new(u64 frames, u64 regs)   -> 0 nếu thất bại
+// fiber* vm_fiber_new(u64 frames, u64 regs)   -> 0 on failure
 vm_fiber_new:
     stp     x29, x30, [sp, #-32]!
-    lsl     x9, x0, #4                      // byte cho frame (FRAME_SIZE = 16)
-    lsl     x10, x1, #ZVAL_SHIFT            // byte cho thanh ghi
+    lsl     x9, x0, #4                      // bytes for frames (FRAME_SIZE = 16)
+    lsl     x10, x1, #ZVAL_SHIFT            // bytes for registers
     stp     x9, x10, [sp, #16]
     add     x0, x9, x10
     add     x0, x0, #FIB_SIZE
@@ -16,7 +16,7 @@ vm_fiber_new:
     ldp     x9, x10, [sp, #16]
     ldp     x29, x30, [sp], #32
     cbz     x0, 1f
-    ldr     x0, [x0, #ARENA_BASE]           // struct fiber nằm đầu arena
+    ldr     x0, [x0, #ARENA_BASE]           // the fiber struct sits at the start of the arena
     add     x11, x0, #FIB_SIZE
     str     x11, [x0, #FIB_FRAME_BASE]
     str     x11, [x0, #FIB_FP]
@@ -29,7 +29,7 @@ vm_fiber_new:
 
 .balign 16
 op_fiber_switch:
-    ldrb    w0, [VIP, #3]                   // chế độ
+    ldrb    w0, [VIP, #3]                   // mode
     cmp     w0, #AXP_FIBER_SWAP
     b.eq    .Lfib_swap
     cmp     w0, #AXP_FIBER_SPAWN
@@ -72,7 +72,7 @@ op_fiber_switch:
     RADDR   1, 2
     ldp     x2, x3, [x1]
     ldr     x4, [x0, #FIB_REGS]
-    stp     x2, x3, [x4]                    // R0 của fiber mới
+    stp     x2, x3, [x4]                    // R0 of the new fiber
     RADDR   1, 1
     str     x0, [x1]
     SETTYPE x1, AXP_T_FIBER
@@ -83,14 +83,14 @@ op_fiber_switch:
     ldr     w2, [x0, #ZVAL_TYPE]
     cmp     w2, #AXP_T_FIBER
     b.ne    vm_err_type
-    ldr     x1, [x0]                        // đích
+    ldr     x1, [x0]                        // target
     ldr     x2, [x1, #FIB_STATE]
     cbnz    x2, vm_err_fiber
     ldr     x4, [VCTX, #CTX_CUR]
     cmp     x1, x4
     b.eq    .Lfib_same
     RADDR   0, 1
-    ldp     x2, x3, [x0]                    // giá trị gửi đi
+    ldp     x2, x3, [x0]                    // value being sent
     str     x0, [x4, #FIB_RESUME]
     add     x0, VIP, #AXP_INS_SIZE
     stp     x0, VREGS, [x4, #FIB_IP]        // FIB_IP, FIB_REGS
@@ -99,7 +99,7 @@ op_fiber_switch:
 .Lfib_same:
     NEXT
 
-// x1 = fiber đích, x2:x3 = giá trị gửi
+// x1 = target fiber, x2:x3 = value being sent
 vm_resume:
     str     x1, [VCTX, #CTX_CUR]
     ldp     VIP, VREGS, [x1, #FIB_IP]
@@ -159,10 +159,10 @@ FUNC axp_fiber_switch
     ret
 
 // void* axp_fiber_make(void* stack_top, void (*entry)(void*), void* arg)
-//   Trả sp để đưa vào axp_fiber_switch. entry không được return.
+//   Returns the sp to pass to axp_fiber_switch. entry must not return.
 FUNC axp_fiber_make
     and     x0, x0, #-16
-    mov     x10, x0                         // đỉnh stack
+    mov     x10, x0                         // stack top
     sub     x0, x0, #NATIVE_FRAME
     mov     x9, #0
 1:  str     xzr, [x0, x9]

@@ -1,20 +1,20 @@
 ; =============================================================================
-; axp_uring_* trên Windows: I/O Completion Port. Cùng layout SQE/CQE với
-; io_uring. Handle muốn chạy bất đồng bộ phải mở overlapped (OPENAT với
-; O_NONBLOCK, socket, named pipe); handle thường được làm đồng bộ khi submit.
+; axp_uring_* on Windows: I/O Completion Port. Same SQE/CQE layout as
+; io_uring. Handles meant to run asynchronously must be overlapped (OPENAT with
+; O_NONBLOCK, sockets, named pipes); other handles complete during submit.
 ; =============================================================================
 
-; Trạng thái trong vùng ring AXP_URING_SIZE byte của caller
+; State kept in the caller's AXP_URING_SIZE-byte ring area
 IO_PORT         = 0
 IO_CAP          = 8
 IO_INFLIGHT     = 16
 IO_NDONE        = 24
 IO_NASSOC       = 32
-IO_OPS          = 40        ; cap ô thao tác
+IO_OPS          = 40        ; cap operation slots
 IO_DONE         = 48        ; cap CQE
-IO_ASSOC        = 56        ; cap HANDLE đã gắn vào port
+IO_ASSOC        = 56        ; cap HANDLEs attached to the port
 
-; Một thao tác đang chờ kernel (OVERLAPPED đứng đầu)
+; An operation pending in the kernel (OVERLAPPED comes first)
 OPS_HANDLE      = 32
 OPS_DATA        = 40
 OPS_BUSY        = 48
@@ -29,7 +29,7 @@ OP_RING_READ    = 22
 OP_RING_WRITE   = 23
 ERROR_IO_PENDING = 997
 
-; int64 axp_uring_init(ring*, u32 entries, u32 flags)   flags bị bỏ qua
+; int64 axp_uring_init(ring*, u32 entries, u32 flags)   flags are ignored
 axp_uring_init:
     WIN_ENTER 0
     mov     rbx, rdi
@@ -59,7 +59,7 @@ axp_uring_init:
     add     rax, rcx
     mov     [rbx + IO_ASSOC], rax
 
-    mov     rcx, -1                         ; port mới
+    mov     rcx, -1                         ; new port
     xor     edx, edx
     xor     r8d, r8d
     mov     r9d, 1
@@ -77,7 +77,7 @@ axp_uring_init:
 .done:
     WIN_LEAVE
 
-; Thêm CQE(user_data = rdi, res = esi) vào ring rbx. Lá.
+; Append CQE(user_data = rdi, res = esi) to ring rbx. Leaf.
 io_push:
     mov     rax, [rbx + IO_NDONE]
     shl     rax, 4
@@ -88,7 +88,7 @@ io_push:
     inc     qword [rbx + IO_NDONE]
     ret
 
-; eax = lỗi Windows -> esi = res. Lá.
+; eax = Windows error -> esi = res. Leaf.
 io_error:
     xor     esi, esi
     cmp     eax, ERROR_BROKEN_PIPE
@@ -124,7 +124,7 @@ axp_uring_submit:
 .valid:
     movsxd  r13, dword [r12 + SQE_FD]       ; HANDLE
 
-    ; đã gắn vào port chưa?
+    ; already attached to the port?
     mov     rdx, [rbx + IO_ASSOC]
     xor     ecx, ecx
 .lookup:
@@ -143,14 +143,14 @@ axp_uring_submit:
     xor     r9d, r9d
     call    [CreateIoCompletionPort]
     test    rax, rax
-    jz      .sync                           ; handle không overlapped
+    jz      .sync                           ; handle is not overlapped
     mov     rax, [rbx + IO_NASSOC]
     mov     rdx, [rbx + IO_ASSOC]
     mov     [rdx + rax*8], r13
     inc     qword [rbx + IO_NASSOC]
 
 .async:
-    mov     r14, [rbx + IO_OPS]             ; tìm ô trống (chắc chắn còn)
+    mov     r14, [rbx + IO_OPS]             ; find a free slot (one is guaranteed)
 .slot:
     cmp     qword [r14 + OPS_BUSY], 0
     je      .fill
@@ -182,11 +182,11 @@ axp_uring_submit:
     call    [WriteFile]
 .issued:
     test    eax, eax
-    jnz     .accepted                       ; packet vẫn sẽ vào port
+    jnz     .accepted                       ; a packet will still arrive on the port
     call    [GetLastError]
     cmp     eax, ERROR_IO_PENDING
     je      .accepted
-    call    io_error                        ; lỗi ngay: không có packet
+    call    io_error                        ; immediate failure: no packet
     mov     rdi, [r14 + OPS_DATA]
     call    io_push
     mov     qword [r14 + OPS_BUSY], 0
@@ -226,7 +226,7 @@ axp_uring_submit:
 .done:
     WIN_LEAVE
 
-; Lấy tối đa một packet với timeout = edi (ms). rax = 1 nếu có. rbx = ring.
+; Reap at most one packet with timeout = edi (ms). rax = 1 if one arrived. rbx = ring.
 IO_BYTES        = WIN_LOCALS
 IO_KEY          = WIN_LOCALS + 8
 IO_OVERLAPPED   = WIN_LOCALS + 16
@@ -277,7 +277,7 @@ axp_uring_wait:
     cmp     qword [rbx + IO_NDONE], 0
     jne     .ready
     cmp     qword [rbx + IO_INFLIGHT], 0
-    je      .invalid                        ; không có gì để chờ
+    je      .invalid                        ; nothing to wait for
     test    r13, r13
     jz      .sleep
     dec     r13
@@ -296,7 +296,7 @@ axp_uring_wait:
     movups  xmm0, [rsi]
     movups  [r12], xmm0
     dec     qword [rbx + IO_NDONE]
-    mov     rcx, [rbx + IO_NDONE]           ; dồn phần còn lại lên đầu
+    mov     rcx, [rbx + IO_NDONE]           ; move the remaining entries to the front
     mov     rdi, rsi
     add     rsi, 16
     add     rcx, rcx
@@ -326,7 +326,7 @@ axp_uring_close:
     add     r12, 1 shl OPS_SHIFT
     dec     r13
     jnz     .cancel
-.drain:                                     ; chờ kernel trả lại mọi OVERLAPPED
+.drain:                                     ; wait for the kernel to hand back every OVERLAPPED
     cmp     qword [rbx + IO_INFLIGHT], 0
     je      .release
     mov     qword [rbx + IO_NDONE], 0

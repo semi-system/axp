@@ -1,8 +1,8 @@
 // =============================================================================
-// Rẽ nhánh và call frame (register window)
+// Branches and call frames (register window)
 // =============================================================================
 
-// VIP += imm32 lệnh
+// VIP += imm32 instructions
 .macro JUMP_IMM
     ldrsw   x9, [VIP, #4]
     add     VIP, VIP, x9, lsl #3
@@ -28,7 +28,7 @@ op_jmp_if_false:
 .Ljif_true:
     NEXT
 .Ljif_float:
-    lsl     x2, x2, #1                      // bỏ bit dấu: +0.0 và -0.0
+    lsl     x2, x2, #1                      // drop the sign bit: +0.0 and -0.0
     cbnz    x2, .Ljif_true
     b       .Ljif_false
 .Ljif_string:
@@ -43,7 +43,7 @@ op_call:
     ldr     x2, [x1, #FIB_FRAME_END]
     cmp     VFP, x2
     b.hs    vm_err_stack
-    RADDR   0, 1                            // cửa sổ mới
+    RADDR   0, 1                            // new window
     add     x3, x0, #(AXP_REG_COUNT * ZVAL_SIZE)
     ldr     x2, [x1, #FIB_REG_END]
     cmp     x3, x2
@@ -61,16 +61,16 @@ op_ret:
     ldr     x4, [x1, #FIB_FRAME_BASE]
     cmp     VFP, x4
     b.eq    .Lret_bottom
-    stp     x2, x3, [VREGS]                 // R0 của callee = R[A] của caller
+    stp     x2, x3, [VREGS]                 // callee R0 = caller R[A]
     ldp     VIP, VREGS, [VFP, #-FRAME_SIZE]!
     DISPATCH
 .Lret_bottom:
     ldr     x4, [VCTX, #CTX_MAIN]
     cmp     x1, x4
     b.ne    .Lret_fiber_done
-    ldrb    w0, [x0]                        // RET ở đáy fiber gốc = HALT
+    ldrb    w0, [x0]                        // RET at the bottom of the root fiber = HALT
     b       vm_finish
-.Lret_fiber_done:                           // fiber con kết thúc: về fiber gốc
+.Lret_fiber_done:                           // child fiber finished: return to the root fiber
     mov     x9, #1
     str     x9, [x1, #FIB_STATE]
     mov     x1, x4

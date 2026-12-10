@@ -1,5 +1,5 @@
 // =============================================================================
-// libffitest (ARM64, mọi OS): cùng hàm với tests/layer1/ffitest.asm
+// libffitest (ARM64, every OS): same functions as tests/layer1/ffitest.asm
 // =============================================================================
 #include "compat.h"
 
@@ -11,7 +11,7 @@
 #define EXPORT(name) .global C(name)
 #endif
 
-// i64 sum8(a..h): trọng số 1..8 để phát hiện sai thứ tự
+// i64 sum8(a..h): weights 1..8 detect wrong argument order
 EXPORT(ffi_sum8)
 C(ffi_sum8):
 .irp n, 1, 2, 3, 4, 5, 6, 7
@@ -20,7 +20,7 @@ C(ffi_sum8):
 .endr
     ret
 
-// i64 sum10(a..j): i, j nằm trên stack
+// i64 sum10(a..j): i and j are on the stack
 EXPORT(ffi_sum10)
 C(ffi_sum10):
 .irp n, 1, 2, 3, 4, 5, 6, 7
@@ -43,13 +43,13 @@ C(ffi_mix):
     fmadd   d0, d1, d3, d0
     ret
 
-// int neg32(void): trả -5 trong w0, 32 bit cao là 0
+// int neg32(void): returns -5 in w0, upper 32 bits are 0
 EXPORT(ffi_neg32)
 C(ffi_neg32):
     mov     w0, #-5
     ret
 
-// i64 aligned(void): 1 nếu SP đúng chuẩn AAPCS64
+// i64 aligned(void): 1 if SP is correct for AAPCS64
 EXPORT(ffi_aligned)
 C(ffi_aligned):
     mov     x9, sp

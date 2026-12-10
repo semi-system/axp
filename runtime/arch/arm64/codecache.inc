@@ -1,9 +1,9 @@
 // =============================================================================
-// Code Cache theo W^X: cấp trang RW, ghi mã, rồi đổi sang RX.
-// Flush I-cache nằm trong axp_sys(MPROTECT), xem sys_linux.inc.
+// W^X code cache: allocate RW pages, write the code, then switch to RX.
+// The I-cache flush lives in axp_sys(MPROTECT), see sys_linux.inc.
 // =============================================================================
 
-// void* axp_code_alloc(u64 len)   -> trang RW, 0 nếu thất bại
+// void* axp_code_alloc(u64 len)   -> RW pages, 0 on failure
 FUNC axp_code_alloc
     stp     x29, x30, [sp, #-16]!
     mov     x2, x0                          // a2 = len

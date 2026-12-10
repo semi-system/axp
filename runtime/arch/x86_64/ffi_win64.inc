@@ -1,8 +1,8 @@
 ; =============================================================================
-; __axp_ffi theo quy ước Microsoft x64: tham số theo VỊ TRÍ (RCX/XMM0,
-; RDX/XMM1, R8/XMM2, R9/XMM3, còn lại trên stack sau 32 byte shadow space).
-; Nạp cả thanh ghi nguyên lẫn XMM nên hàm variadic cũng đúng.
-; Phía gọi (VM) vẫn theo System V: rdi = fn, rsi = args, rdx = n, rcx = ret.
+; __axp_ffi for the Microsoft x64 convention: arguments are POSITIONAL (RCX/XMM0,
+; RDX/XMM1, R8/XMM2, R9/XMM3, the rest on the stack after 32 bytes of shadow space).
+; Both integer and XMM registers are loaded, so variadic functions work too.
+; The caller (VM) side is still System V: rdi = fn, rsi = args, rdx = n, rcx = ret.
 ; =============================================================================
 
 FFI_FRAME = AXP_FFI_MAX_ARGS * 8

@@ -1,15 +1,15 @@
 ; =============================================================================
-; libaxp.dll: AXP Runtime Kernel, Windows x64. Assembly thuần, không C runtime.
-; Bên trong dùng quy ước System V như bản Linux; ranh giới được chuyển đổi ở:
-;   - boundary_win64.inc : host (Microsoft x64) -> lõi
-;   - sys_win64.inc, io_iocp.inc : lõi -> kernel32 / ws2_32
+; libaxp.dll: AXP Runtime Kernel, Windows x64. Pure assembly, no C runtime.
+; Internally uses System V like the Linux build; the boundaries convert at:
+;   - boundary_win64.inc : host (Microsoft x64) -> core
+;   - sys_win64.inc, io_iocp.inc : core -> kernel32 / ws2_32
 ; =============================================================================
 format PE64 console DLL
 
 include 'targets.inc'
 AXP_OS = AXP_OS_WINDOWS
 
-; Jump table nằm trong .text; trình nạp tự áp fixup
+; The jump table lives in .text; the loader applies the fixups
 macro TEXT_SECTION { align 16 }
 macro DATA_SECTION { align 8 }
 

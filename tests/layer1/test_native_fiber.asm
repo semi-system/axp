@@ -1,6 +1,6 @@
 ; =============================================================================
-; axp_fiber_switch / axp_fiber_make: 1.000.000 vòng giữa 2 stack native.
-; Thoát 0 nếu fiber kia đếm đủ và thanh ghi callee-saved giữ nguyên.
+; axp_fiber_switch / axp_fiber_make: 1,000,000 rounds between 2 native stacks.
+; Exits 0 if the other fiber counted them all and callee-saved registers survived.
 ; =============================================================================
 format ELF64
 
@@ -45,7 +45,7 @@ _start:
 
 co_entry:                                   ; rdi = &counter
     mov     r12, rdi
-    xor     ebx, ebx                        ; cố tình phá thanh ghi của main
+    xor     ebx, ebx                        ; deliberately clobber main's registers
 .again:
     inc     qword [r12]
     lea     rdi, [co_sp]

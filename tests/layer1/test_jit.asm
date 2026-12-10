@@ -1,5 +1,5 @@
 ; =============================================================================
-; jit.axbc: nạp mã máy thô vào Code Cache (RW -> RX) rồi gọi từ VM
+; jit.axbc: load raw machine code into the code cache (RW -> RX) and call it from the VM
 ;   x86-64: lea rax, [rdi + rsi] ; ret
 ;   ARM64:  add x0, x0, x1       ; ret     (build ra jit_arm64.axbc)
 ; =============================================================================
@@ -31,7 +31,7 @@ code_start:
     axp_ins  OP_LOADI,        15, 0, 0, 0
     axp_ins  OP_SYSCALL,      1, 10, 6, AXP_SYS_MMAP
     axp_ins  OP_LOADI,        2, 0, 0, 0
-    axp_ins  OP_CMP_LT,       3, 1, 2, 0                    ; lỗi nếu < 0
+    axp_ins  OP_CMP_LT,       3, 1, 2, 0                    ; error if < 0
     axp_jump OP_JMP_IF_FALSE, 3, 0, 0, mapped
     axp_jump OP_JMP,          0, 0, 0, failed
 mapped:
@@ -58,7 +58,7 @@ end if
     axp_jump OP_JMP_IF_FALSE, 5, 0, 0, sealed
     axp_jump OP_JMP,          0, 0, 0, failed
 sealed:
-    axp_ins  OP_MOV,          6, 1, 0, 0                    ; địa chỉ hàm
+    axp_ins  OP_MOV,          6, 1, 0, 0                    ; function address
     axp_ins  OP_LOADI,        7, 0, 0, 40
     axp_ins  OP_LOADI,        8, 0, 0, 2
     axp_ins  OP_FFI_CALL,     6, 7, 2, AXP_FFI_RET_I64      ; r6 = 40 + 2

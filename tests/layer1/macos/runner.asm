@@ -1,8 +1,8 @@
 ; =============================================================================
-; axp-runner (macOS x86-64): đọc file .axbc rồi giao cho libaxp.dylib
-;   Mã thoát: 64 = sai cú pháp; 66 = không đọc được file; 70 = VM lỗi
+; axp-runner (macOS x86-64): read an .axbc file and hand it to libaxp.dylib
+;   Exit code: 64 = bad usage; 66 = cannot read file; 70 = VM error
 ; =============================================================================
-format ELF64                                ; chuyển sang Mach-O bằng elf2macho.py
+format ELF64                                ; converted to Mach-O by elf2macho.py
 
 extrn open
 extrn read
@@ -24,7 +24,7 @@ main:                                       ; edi = argc, rsi = argv
 
     mov     rdi, [rsi + 8]
     xor     esi, esi                        ; O_RDONLY
-    xor     eax, eax                        ; open là variadic
+    xor     eax, eax                        ; open is variadic
     call    open
     test    eax, eax
     js      .noinput

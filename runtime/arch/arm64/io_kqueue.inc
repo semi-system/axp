@@ -1,13 +1,13 @@
 // =============================================================================
-// axp_uring_* trên macOS: chờ sẵn sàng bằng kqueue rồi read/write.
-// Cùng API và layout SQE/CQE với io_uring. Fd seek được làm ngay khi submit.
+// axp_uring_* on macOS: wait for readiness with kqueue, then read/write.
+// Same API and SQE/CQE layout as io_uring. Seekable fds complete at submit time.
 // =============================================================================
 
 .equ KQ_FD,       0
 .equ KQ_CAP,      8
 .equ KQ_NPENDING, 16
 .equ KQ_NDONE,    24
-.equ KQ_PENDING,  32        // cap bản sao SQE (64 byte)
+.equ KQ_PENDING,  32        // cap SQE copies (64 bytes each)
 .equ KQ_DONE,     40        // cap CQE
 
 .equ SQE_FD,        4
@@ -78,7 +78,7 @@ FUNC axp_uring_init
 .Lkq_init_done:
     KQ_LEAVE
 
-// Thực hiện SQE tại x20 rồi ghi CQE. x19 = ring, w0 != 0 nếu seek được.
+// Execute the SQE at x20 and record a CQE. x19 = ring, w0 != 0 if seekable.
 kq_execute:
     stp     x29, x30, [sp, #-16]!
     mov     w9, w0
@@ -159,7 +159,7 @@ FUNC axp_uring_submit
 .Lkq_submit_done:
     KQ_LEAVE
 
-// w9 = bộ lọc kqueue của SQE tại x20 (EVFILT_READ = -1, WRITE = -2)
+// w9 = kqueue filter of the SQE at x20 (EVFILT_READ = -1, WRITE = -2)
 .macro KQ_FILTER
     ldrb    w9, [x20]
     cmp     w9, #OP_RING_READ
@@ -180,7 +180,7 @@ FUNC axp_uring_wait
     ldr     x9, [x19, #KQ_NPENDING]
     cbz     x9, .Lkq_none
 
-    mov     x23, #0                         // đăng ký mọi SQE đang chờ
+    mov     x23, #0                         // register every pending SQE
 .Lkq_arm:
     ldr     x20, [x19, #KQ_PENDING]
     add     x20, x20, x23, lsl #6
@@ -213,7 +213,7 @@ FUNC axp_uring_wait
     mov     w4, #1
     add     x5, sp, #96
     cmp     x22, #0
-    csel    x5, x5, xzr, ne                 // còn spin: không chặn; hết: ngủ
+    csel    x5, x5, xzr, ne                 // spins left: do not block; none left: sleep
     bl      _kevent
     cmp     w0, #0
     b.gt    .Lkq_event
@@ -229,7 +229,7 @@ FUNC axp_uring_wait
     yield
     b       .Lkq_check
 
-.Lkq_event:                                 // tìm SQE cũ nhất khớp (fd, filter)
+.Lkq_event:                                 // find the oldest pending SQE matching (fd, filter)
     mov     x23, #0
 .Lkq_find:
     ldr     x9, [x19, #KQ_NPENDING]
@@ -250,11 +250,11 @@ FUNC axp_uring_wait
 .Lkq_matched:
     mov     w0, #0
     bl      kq_execute
-    ldr     x9, [x19, #KQ_NPENDING]         // xóa khỏi hàng chờ
+    ldr     x9, [x19, #KQ_NPENDING]         // remove it from the pending queue
     sub     x9, x9, #1
     str     x9, [x19, #KQ_NPENDING]
     sub     x9, x9, x23
-    lsl     x9, x9, #3                      // số qword phía sau
+    lsl     x9, x9, #3                      // qwords behind it
 2:  cbz     x9, .Lkq_check
     ldr     x10, [x20, #64]
     str     x10, [x20], #8
@@ -267,7 +267,7 @@ FUNC axp_uring_wait
     stp     x11, x12, [x21]
     sub     x9, x9, #1
     str     x9, [x19, #KQ_NDONE]
-    lsl     x9, x9, #1                      // số qword còn lại
+    lsl     x9, x9, #1                      // remaining qwords
 3:  cbz     x9, 4f
     ldr     x11, [x10, #16]
     str     x11, [x10], #8

@@ -1,17 +1,17 @@
 // =============================================================================
-// Cổng FFI AAPCS64. Không dùng biến toàn cục nên gọi được từ mọi thread.
+// AAPCS64 FFI gate. No global state, so it is callable from any thread.
 // =============================================================================
 
-.equ FFI_INT_AREA, AXP_FFI_MAX_ARGS * 8     // [0 .. FFI_INT_AREA) = tham số tràn
-.equ FFI_FP_AREA,  FFI_INT_AREA + 8 * 8     // 8 ô x0-x7
-.equ FFI_FRAME,    FFI_FP_AREA + 8 * 8      // 8 ô d0-d7
+.equ FFI_INT_AREA, AXP_FFI_MAX_ARGS * 8     // [0 .. FFI_INT_AREA) = spilled arguments
+.equ FFI_FP_AREA,  FFI_INT_AREA + 8 * 8     // 8 slots for x0-x7
+.equ FFI_FRAME,    FFI_FP_AREA + 8 * 8      // 8 slots for d0-d7
 .if FFI_FRAME % 16
-    .error "FFI_FRAME phải căn 16"
+    .error "FFI_FRAME must be 16-byte aligned"
 .endif
 
 // u64 __axp_ffi(void* fn, const zval* args, u64 nargs, u64 ret_kind)
-//   FLOAT -> d0-d7, còn lại -> x0-x7 (payload), dư thì lên stack.
-//   Trả bit pattern của giá trị trả về.
+//   FLOAT -> d0-d7, everything else -> x0-x7 (payload), overflow goes on the stack.
+//   Returns the bit pattern of the return value.
 FUNC __axp_ffi
     stp     x29, x30, [sp, #-48]!
     mov     x29, sp
@@ -29,9 +29,9 @@ FUNC __axp_ffi
     b.lo    1b
 
     mov     x16, x0                         // fn
-    mov     x20, #0                         // số nguyên đã dùng
-    mov     x21, #0                         // số FP đã dùng
-    mov     x10, #0                         // số ô stack
+    mov     x20, #0                         // integer registers used
+    mov     x21, #0                         // FP registers used
+    mov     x10, #0                         // stack slots used
     add     x11, sp, #FFI_INT_AREA
     add     x12, sp, #FFI_FP_AREA
 2:  cbz     x2, 6f
@@ -81,7 +81,7 @@ FUNC __axp_ffi
 .balign 16
 op_ffi_call:
     RADDR   0, 1
-    ldr     x0, [x0]                        // địa chỉ hàm
+    ldr     x0, [x0]                        // function address
     cbz     x0, vm_err_type
     RADDR   1, 2
     ldrb    w2, [VIP, #3]

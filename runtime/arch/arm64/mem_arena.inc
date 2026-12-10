@@ -1,13 +1,13 @@
 // =============================================================================
-// Bump Arena Allocator trên AXP_SYS_MMAP. Header nằm ngay đầu mapping.
+// Bump arena allocator on AXP_SYS_MMAP. The header sits at the start of the mapping.
 // =============================================================================
 
 .equ PROT_RW, 3                     // PROT_READ | PROT_WRITE
 .equ PROT_RX, 5                     // PROT_READ | PROT_EXEC
 .equ MAP_PRIVATE_ANON, 0x22         // MAP_PRIVATE | MAP_ANONYMOUS
-.equ ARENA_MAX_REQUEST, 1 << 40     // chặn tràn số khi làm tròn
+.equ ARENA_MAX_REQUEST, 1 << 40     // prevents overflow while rounding
 
-// arena* axp_arena_create(u64 bytes)   -> 0 nếu thất bại
+// arena* axp_arena_create(u64 bytes)   -> 0 on failure
 FUNC axp_arena_create
     mov     x9, #ARENA_MAX_REQUEST
     cmp     x0, x9
@@ -15,7 +15,7 @@ FUNC axp_arena_create
     stp     x29, x30, [sp, #-32]!
     mov     x2, #(ARENA_HEADER_SIZE + 4095)
     add     x2, x0, x2
-    and     x2, x2, #-4096                  // làm tròn lên trang
+    and     x2, x2, #-4096                  // round up to a page
     str     x2, [sp, #16]
     mov     x0, #AXP_SYS_MMAP
     mov     x1, #0
@@ -26,7 +26,7 @@ FUNC axp_arena_create
     bl      axp_sys
     ldr     x2, [sp, #16]
     ldp     x29, x30, [sp], #32
-    cmn     x0, #4095                       // x0 >= -4095 là lỗi
+    cmn     x0, #4095                       // x0 >= -4095 is an error
     b.hs    .Lcreate_fail
     add     x9, x0, #ARENA_HEADER_SIZE
     str     x9, [x0, #ARENA_BASE]
@@ -34,12 +34,12 @@ FUNC axp_arena_create
     add     x9, x0, x2
     str     x9, [x0, #ARENA_END]
     str     x2, [x0, #ARENA_MAP_LEN]
-    ret                                     // NEXT/PREV = 0 (trang mới)
+    ret                                     // NEXT/PREV = 0 (fresh page)
 .Lcreate_fail:
     mov     x0, #0
     ret
 
-// void* axp_arena_alloc(arena*, u64 bytes)   -> căn 16 byte, 0 nếu hết chỗ
+// void* axp_arena_alloc(arena*, u64 bytes)   -> 16-byte aligned, 0 when full
 FUNC axp_arena_alloc
     mov     x9, #ARENA_MAX_REQUEST
     cmp     x1, x9
@@ -71,7 +71,7 @@ FUNC axp_arena_destroy
     mov     x0, #AXP_SYS_MUNMAP
     b       axp_sys
 
-// --- Arena thuộc sở hữu của VM (tự hủy khi axp_vm_run trả về) ----------------
+// --- VM-owned arenas (destroyed when axp_vm_run returns) ----------------------
 
 // arena* vm_arena_new(u64 bytes)
 vm_arena_new:

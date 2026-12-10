@@ -14,10 +14,10 @@ include 'mem_arena.inc'
 ; -----------------------------------------------------------------------------
 ; int64 axp_vm_run(const void* image, u64 len)
 ; int64 axp_vm_run_ex(const void* image, u64 len, zval* io, u64 n)
-;   image phải căn 8 byte và còn sống trong suốt lúc chạy.
-;   io[0..n) được chép vào R0.. trước khi chạy và chép ngược khi HALT
-;   (cách host đưa con trỏ hàm FFI vào VM). n <= 256.
-;   Trả >= 0: mã thoát từ OP_HALT. Trả < 0: AXP_ERR_*.
+;   image must be 8-byte aligned and stay alive for the whole run.
+;   io[0..n) is copied into R0.. before running and copied back on HALT
+;   (this is how a host hands FFI function pointers to the VM). n <= 256.
+;   Returns >= 0: exit code from OP_HALT. Returns < 0: AXP_ERR_*.
 ; -----------------------------------------------------------------------------
 axp_vm_run:
     xor     edx, edx
@@ -32,20 +32,20 @@ axp_vm_run_ex.entry:
 
     mov     r12, rdi                        ; image
     mov     r13, rsi                        ; len
-    xor     r15d, r15d                      ; chưa có arena
+    xor     r15d, r15d                      ; no arena yet
     mov     rax, AXP_ERR_FORMAT
     cmp     rcx, AXP_REG_COUNT
     ja      vm_leave
 
     push    rdx                             ; io
     push    rcx                             ; n
-    call    axbc_verify                     ; rax = 0 hoặc AXP_ERR_*
+    call    axbc_verify                     ; rax = 0 or AXP_ERR_*
     pop     r14                             ; n
     pop     rbp                             ; io
     test    rax, rax
     jnz     vm_leave
 
-    ; arena gốc: ctx + constant pool
+    ; root arena: ctx + constant pool
     mov     edi, dword [r12 + AXBC_H_CONST_COUNT]
     shl     rdi, ZVAL_SHIFT
     add     rdi, VM_ROOT_ARENA
@@ -54,7 +54,7 @@ axp_vm_run_ex.entry:
     jz      vm_err_nomem
     mov     VM_ARENA, rax
 
-    mov     rdi, VM_ARENA                   ; trang mới: ctx toàn 0
+    mov     rdi, VM_ARENA                   ; fresh pages: ctx is all zero
     mov     esi, CTX_SIZE
     call    axp_arena_alloc
     mov     VM_CTX, rax
@@ -68,10 +68,10 @@ axp_vm_run_ex.entry:
     call    axp_arena_alloc
     mov     [VM_CTX + CTX_CONSTS], rax
 
-    ; Chép constant pool, đổi offset chuỗi thành con trỏ thật
-    mov     rdi, rax                        ; đích
+    ; Copy the constant pool, turning string offsets into real pointers
+    mov     rdi, rax                        ; destination
     mov     esi, dword [r12 + AXBC_H_CONST_OFF]
-    add     rsi, r12                        ; nguồn
+    add     rsi, r12                        ; source
     mov     edx, dword [r12 + AXBC_H_DATA_OFF]
     add     rdx, r12                        ; data base
 .const_loop:
@@ -89,7 +89,7 @@ axp_vm_run_ex.entry:
     jmp     .const_loop
 .consts_done:
 
-    mov     edi, MAIN_FRAMES                ; mmap lười: chỉ tốn trang đã chạm
+    mov     edi, MAIN_FRAMES                ; lazy mmap: only touched pages cost memory
     mov     esi, MAIN_REGS
     call    vm_fiber_new
     test    rax, rax
@@ -102,7 +102,7 @@ axp_vm_run_ex.entry:
     mov     rsi, [VM_CTX + CTX_IO]
     mov     rdi, VM_REGS
     mov     rcx, [VM_CTX + CTX_IO_COUNT]
-    shl     rcx, 1                          ; số qword
+    shl     rcx, 1                          ; number of qwords
     rep     movsq
 
     mov     VM_IP, r12
@@ -111,7 +111,7 @@ axp_vm_run_ex.entry:
     lea     VM_JT, [vm_jump_table]
     DISPATCH
 
-; HALT: rax = mã thoát. Chép thanh ghi về cho host rồi dọn.
+; HALT: rax = exit code. Copy registers back to the host, then clean up.
 vm_finish:
     mov     rdi, [VM_CTX + CTX_IO]
     mov     rsi, VM_REGS
@@ -119,7 +119,7 @@ vm_finish:
     shl     rcx, 1
     rep     movsq
 
-; Lối ra chung: rax = giá trị trả về. Hủy mọi arena VM sở hữu.
+; Common exit: rax = return value. Destroys every arena the VM owns.
 vm_leave:
     test    VM_ARENA, VM_ARENA
     jz      .restore

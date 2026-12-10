@@ -19,7 +19,7 @@ axp_fiber_switch:
     ret
 
 ; void* axp_fiber_make(void* stack_top, void (*entry)(void*), void* arg)
-;   Trả sp để đưa vào axp_fiber_switch. entry không được return.
+;   Returns the sp to pass to axp_fiber_switch. entry must not return.
 axp_fiber_make:
     and     rdi, -16
     lea     rax, [rdi - 56]

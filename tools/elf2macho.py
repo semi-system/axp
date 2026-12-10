@@ -1,11 +1,11 @@
 #!/usr/bin/env python3
-"""Chuyển object ELF64 x86-64 (do FASM sinh) thành assembly cho clang trên macOS.
+"""Convert an x86-64 ELF64 object (from FASM) into clang assembly for macOS.
 
-FASM không xuất được Mach-O. Công cụ build này phát lại từng section dưới dạng
-byte, còn mỗi relocation được viết lại thành biểu thức symbol để trình
-assembler của clang tự tạo relocation Mach-O tương ứng. Symbol thêm "_".
+FASM cannot emit Mach-O. This build tool re-emits each section as bytes and
+rewrites every relocation as a symbol expression, so clang's assembler
+creates the corresponding Mach-O relocation. Symbols get a "_" prefix.
 
-Dùng: elf2macho.py <vào.o> <ra.s>
+Usage: elf2macho.py <in.o> <out.s>
 """
 import struct
 import sys
@@ -18,7 +18,7 @@ SECTIONS = {".text": ".section __TEXT,__text,regular,pure_instructions",
 
 def parse(blob):
     if blob[:6] != b"\x7fELF\x02\x01":
-        raise SystemExit("không phải ELF64 little-endian")
+        raise SystemExit("not a little-endian ELF64 file")
     shoff, = struct.unpack_from("<Q", blob, 40)
     shentsize, shnum, shstrndx = struct.unpack_from("<HHH", blob, 58)
     headers = [struct.unpack_from("<IIQQQQIIQQ", blob, shoff + i * shentsize)
@@ -46,11 +46,11 @@ def parse(blob):
 
 def convert(blob):
     headers, names, symbols, relocs = parse(blob)
-    # FASM tạo một section mới mỗi lần khai báo, nên có thể trùng tên
+    # FASM creates a new section on every declaration, so names can repeat
     wanted = [(i, n) for i, n in enumerate(names) if n in SECTIONS]
 
     def target(symbol):
-        """(biểu thức, là symbol bên ngoài?)"""
+        """(expression, is it an external symbol?)"""
         name, _, kind, shndx, value = symbols[symbol]
         if shndx == 0:
             return "_" + name, True
@@ -80,7 +80,7 @@ def convert(blob):
                 flush()
                 for label in labels[pos]:
                     out += [".globl " + label, label + ":"]
-            # call/jmp ra ngoài: phát thành lệnh thật để có relocation BRANCH
+            # call/jmp to an external: emit a real instruction to get a BRANCH relocation
             follow = entries.get(pos + 1)
             if follow and data[pos] in (0xE8, 0xE9) and target(follow[0])[1]:
                 flush()
@@ -93,7 +93,7 @@ def convert(blob):
                 symbol, kind, addend = entries[pos]
                 expr, external = target(symbol)
                 if external:
-                    raise SystemExit("relocation dữ liệu ra ngoài chưa hỗ trợ tại %#x" % pos)
+                    raise SystemExit("unsupported external data relocation at %#x" % pos)
                 if kind == R_64:
                     out.append(".quad %s + %d" % (expr, addend))
                     pos += 8
@@ -101,7 +101,7 @@ def convert(blob):
                     out.append(".long %s + %d - ." % (expr, addend))
                     pos += 4
                 else:
-                    raise SystemExit("kiểu relocation %d chưa hỗ trợ" % kind)
+                    raise SystemExit("unsupported relocation type %d" % kind)
                 continue
             pending.append(data[pos])
             pos += 1

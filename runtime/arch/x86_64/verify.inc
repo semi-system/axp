@@ -1,9 +1,9 @@
 ; =============================================================================
-; Verifier: chặn bytecode hỏng trước khi chạy. KHÔNG phải sandbox: MEM_*,
-; SYSCALL, FFI_CALL vẫn cho bytecode toàn quyền trong process.
+; Verifier: rejects malformed bytecode before running it. NOT a sandbox: MEM_*,
+; SYSCALL and FFI_CALL still give bytecode full control of the process.
 ;
-; Vào: r12 = image, r13 = len. Ra: rax = 0 / AXP_ERR_*.
-; Phá rcx, rdx, rsi, rdi, r8..r11. Mọi phép cộng biên làm trên 64 bit.
+; In: r12 = image, r13 = len. Out: rax = 0 / AXP_ERR_*.
+; Clobbers rcx, rdx, rsi, rdi, r8..r11. All bounds arithmetic is 64-bit.
 ; =============================================================================
 axbc_verify:
     cmp     r13, AXBC_HEADER_SIZE
@@ -41,7 +41,7 @@ axbc_verify:
     cmp     rdx, r13
     ja      .format
 
-    ; hằng: chỉ cho NULL/BOOL/INT/FLOAT/STR (file không được nhét con trỏ)
+    ; constants: only NULL/BOOL/INT/FLOAT/STR (a file must not smuggle pointers)
     mov     esi, dword [r12 + AXBC_H_CONST_OFF]
     add     rsi, r12
     mov     ecx, dword [r12 + AXBC_H_CONST_COUNT]
@@ -57,7 +57,7 @@ axbc_verify:
     cmp     rax, rdi
     ja      .bad
     mov     rdx, rdi
-    sub     rdx, rax                        ; số byte còn lại
+    sub     rdx, rax                        ; remaining bytes
     mov     eax, dword [rsi + ZVAL_AUX]
     cmp     rax, rdx
     ja      .bad
@@ -71,7 +71,7 @@ axbc_verify:
     add     rsi, r12
     mov     r8d, dword [r12 + AXBC_H_CONST_COUNT]
     mov     r10d, dword [r12 + AXBC_H_CODE_COUNT]
-    xor     r11d, r11d                      ; chỉ số lệnh
+    xor     r11d, r11d                      ; instruction index
 .code_loop:
     movzx   eax, byte [rsi]
     movzx   ecx, byte [rsi + 3]             ; C
@@ -111,7 +111,7 @@ axbc_verify:
 .target:                                    ; 0 <= i + imm < count
     movsxd  rdx, dword [rsi + 4]
     add     rdx, r11
-    cmp     rdx, r10                        ; so không dấu: bắt cả số âm
+    cmp     rdx, r10                        ; unsigned compare: also catches negatives
     jae     .bad
     jmp     .next
 .reset:
@@ -155,7 +155,7 @@ axbc_verify:
     cmp     r11, r10
     jb      .code_loop
 
-    ; lệnh cuối phải kết thúc luồng, để IP không chạy ra ngoài
+    ; the last instruction must end control flow so IP cannot run off the end
     movzx   eax, byte [rsi - AXP_INS_SIZE]
     cmp     eax, OP_HALT
     je      .ok

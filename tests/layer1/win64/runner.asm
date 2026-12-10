@@ -1,7 +1,7 @@
 ; =============================================================================
-; axp-runner.exe: đọc file .axbc rồi giao cho libaxp.dll
-;   Mã thoát: do bytecode quyết định; 64 = sai cú pháp; 66 = không đọc được
-;   file; 70 = VM từ chối / lỗi
+; axp-runner.exe: read an .axbc file and hand it to libaxp.dll
+;   Exit code: chosen by the bytecode; 64 = bad usage; 66 = cannot read
+;   file; 70 = rejected by the VM / VM error
 ; =============================================================================
 format PE64 console
 entry start
@@ -11,9 +11,9 @@ include '../../../runtime/arch/x86_64/pe.inc'
 section '.text' code readable executable
 
 start:
-    sub     rsp, 72                         ; shadow + 3 tham số, căn 16
+    sub     rsp, 72                         ; shadow space + 3 arguments, 16-byte aligned
 
-    ; argv[1] từ command line: bỏ tên chương trình (có thể trong ngoặc kép)
+    ; argv[1] from the command line: skip the program name (may be quoted)
     call    [GetCommandLineA]
     mov     rsi, rax
     mov     bl, ' '
@@ -79,7 +79,7 @@ start:
     test    r13, r13
     jz      noinput
 
-    xor     ecx, ecx                        ; căn trang, thỏa yêu cầu căn 8
+    xor     ecx, ecx                        ; page aligned, which satisfies the 8-byte requirement
     mov     rdx, r13
     mov     r8d, 0x3000
     mov     r9d, 4

@@ -1,14 +1,14 @@
 ; =============================================================================
-; Bảng import / export PE64 viết tay (FASM xuất thẳng .dll / .exe, không linker)
+; Hand-written PE64 import / export tables (FASM emits .dll / .exe directly, no linker)
 ; =============================================================================
 
-; Một mục trong import directory
+; One entry of the import directory
 macro PE_IMPORT_ENTRY dllname, table
 {
     dd 0, 0, 0, rva dllname, rva table
 }
 
-; Bảng địa chỉ (IAT) và tên hàm của một DLL; gọi bằng call [tên_hàm]
+; Address table (IAT) and function names of one DLL; call with call [function_name]
 macro PE_IMPORT_TABLE table, [fn]
 {
 common
@@ -26,7 +26,7 @@ hint:
     db `fn, 0
 }
 
-; Export directory. Các cặp (tên xuất, nhãn) PHẢI xếp theo thứ tự byte của tên.
+; Export directory. The (export name, label) pairs MUST be sorted by name bytes.
 macro PE_EXPORTS dllname, [name, target]
 {
 common

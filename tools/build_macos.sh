@@ -1,7 +1,7 @@
 #!/bin/sh
-# Build Tầng 1 trên macOS. Dùng: tools/build_macos.sh <arm64|x86_64>
-#   arm64:  assemble thẳng bằng clang
-#   x86_64: cần build/macos-x86_64/obj/*.o do `make macos-obj` sinh bằng fasm
+# Build Layer 1 on macOS. Usage: tools/build_macos.sh <arm64|x86_64>
+#   arm64:  assembled directly with clang
+#   x86_64: needs build/macos-x86_64/obj/*.o produced with fasm by `make macos-obj`
 set -eu
 cd "$(dirname "$0")/.."
 arch=$1
@@ -22,7 +22,7 @@ if [ "$arch" = arm64 ]; then
 else
     for n in core ffitest runner native_fiber; do
         if [ "$n" = ffitest ]; then
-            # System V giống Linux: dùng chung nguồn FASM
+            # System V as on Linux: shares the FASM source
             src=$out/obj/ffitest.o
         else
             src=$out/obj/$n.o

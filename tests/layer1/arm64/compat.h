@@ -1,11 +1,11 @@
-// Khác biệt giữa ELF (Linux), Mach-O (macOS) và COFF (Windows) cho test ARM64
+// Differences between ELF (Linux), Mach-O (macOS) and COFF (Windows) for ARM64 tests
 #ifdef __APPLE__
 #define C(name) _##name
 #else
 #define C(name) name
 #endif
 
-// reg = địa chỉ của symbol
+// reg = address of a symbol
 .macro ADDR reg, sym
 #ifdef __APPLE__
     adrp    \reg, \sym\()@PAGE
@@ -16,7 +16,7 @@
 #endif
 .endm
 
-// reg = hằng 64 bit
+// reg = 64-bit constant
 .macro MOV64 reg, value
     movz    \reg, #((\value) & 0xFFFF)
     movk    \reg, #(((\value) >> 16) & 0xFFFF), lsl #16
