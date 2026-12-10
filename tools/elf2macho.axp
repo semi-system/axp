@@ -141,7 +141,7 @@ function convert(string $blob, buf $out) {
                 emit_bytes($out, $blob, $start + $pending, $start + $position);
                 $entry = $entries[$position];
                 $expression = target($symbols, $entry[0]);
-                if ($expression[1]) { stop("unsupported external data relocation"); }
+                if ($expression[1] && $entry[1] != 1) { stop("unsupported external data relocation"); }
                 if ($entry[1] == 1) {
                     buf_append($out, ".quad " . $expression[0] . " + " . $entry[2] . "\n");
                     $position += 8;

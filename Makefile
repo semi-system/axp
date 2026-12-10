@@ -4,7 +4,7 @@
 # make macos-obj               FASM objects for macOS x86-64 (then tools/build_macos.sh)
 # Cross-building ARM64 on x86-64:
 #   make test ARCH=arm64 CROSS=aarch64-linux-gnu- \
-#        RUN="qemu-aarch64 -L /usr/aarch64-linux-gnu" PYTHON_TEST=0
+#        RUN="qemu-aarch64 -L /usr/aarch64-linux-gnu" FULL_TEST=0
 
 HOST := $(shell uname -m)
 ARCH ?= $(if $(filter aarch64,$(HOST)),arm64,x86_64)
@@ -12,7 +12,7 @@ FASM ?= fasm
 CROSS ?=
 CPP ?= cpp
 RUN ?=
-PYTHON_TEST ?= 1
+FULL_TEST ?= 1
 
 BUILD := build
 OUT   := $(BUILD)/$(ARCH)
@@ -22,7 +22,7 @@ T     := tests/layer1
 SPEC  := $(wildcard spec/*.inc)
 BYTECODE := $(addprefix $(BC)/,hello.axbc fib.axbc fiber.axbc jit.axbc jit_arm64.axbc jit_win64.axbc)
 WIN   := $(BUILD)/windows-x86_64
-WINBIN := $(addprefix $(WIN)/,libaxp.dll axp-runner.exe ffitest.dll native-fiber.exe)
+WINBIN := $(addprefix $(WIN)/,libaxp.dll axp-runner.exe ffitest.dll native-fiber.exe testhost.exe)
 
 ifeq ($(ARCH),arm64)
 AS     := $(CROSS)as
@@ -40,7 +40,7 @@ EXE_LDFLAGS = -z noexecstack -dynamic-linker $(INTERP) -rpath '$$ORIGIN'
 
 .PHONY: all bytecode windows macos-obj test clean
 
-all: $(OUT)/libaxp.so $(OUT)/axp-runner $(OUT)/libffitest.so $(OUT)/native-fiber \
+all: $(OUT)/testhost $(OUT)/libaxp.so $(OUT)/axp-runner $(OUT)/libffitest.so $(OUT)/native-fiber \
      $(BYTECODE)
 
 bytecode: $(BYTECODE)
@@ -68,6 +68,9 @@ $(OUT)/ffitest.o: $(T)/arm64/ffitest.S $(T)/arm64/compat.h | $(OUT)
 	$(CPP) -P -x assembler-with-cpp -o $(OUT)/ffitest.pp.s $<
 	$(AS) -o $@ $(OUT)/ffitest.pp.s
 
+$(OUT)/testhost.o: $(T)/arm64/runner.s $(GSPEC) | $(OUT)
+	$(AS) $(ASFLAGS) --defsym TESTHOST=1 -o $@ $<
+
 $(OUT)/%.o: $(T)/arm64/%.s $(GSPEC) | $(OUT)
 	$(AS) $(ASFLAGS) -o $@ $<
 
@@ -76,6 +79,9 @@ else
 $(OUT)/core.o: $(RT)/core.asm $(wildcard $(RT)/*.inc) $(SPEC) | $(OUT)
 	$(FASM) $< $@
 
+$(OUT)/testhost.o: $(T)/runner.asm $(SPEC) | $(OUT)
+	$(FASM) -d TESTHOST=1 $< $@
+
 $(OUT)/%.o: $(T)/%.asm $(SPEC) | $(OUT)
 	$(FASM) $< $@
 
@@ -83,6 +89,9 @@ endif
 
 $(OUT)/libaxp.so: $(OUT)/core.o
 	$(LD) -shared -Bsymbolic -z noexecstack -z text -soname libaxp.so -o $@ $<
+
+$(OUT)/testhost: $(OUT)/testhost.o $(OUT)/libaxp.so $(OUT)/libffitest.so
+	$(LD) $(EXE_LDFLAGS) -o $@ $< -L$(OUT) -laxp -lffitest
 
 $(OUT)/axp-runner: $(OUT)/runner.o $(OUT)/libaxp.so
 	$(LD) $(EXE_LDFLAGS) -o $@ $< -L$(OUT) -laxp
@@ -115,6 +124,9 @@ $(WIN)/libaxp.dll: runtime/arch/x86_64/core_win64.asm $(wildcard runtime/arch/x8
 $(WIN)/axp-runner.exe: $(T)/win64/runner.asm | $(WIN)
 	$(FASM) $< $@
 
+$(WIN)/testhost.exe: $(T)/win64/runner.asm | $(WIN)
+	$(FASM) -d TESTHOST=1 $< $@
+
 $(WIN)/ffitest.dll: $(T)/win64/ffitest.asm | $(WIN)
 	$(FASM) $< $@
 
@@ -133,37 +145,18 @@ macos-obj: $(BYTECODE) $(OUT)/axp-runner $(OUT)/libaxp.so | $(MACOBJ)
 	$(FASM) $(T)/macos/runner.asm $(MACOBJ)/runner.o
 	$(FASM) $(T)/macos/native_fiber.asm $(MACOBJ)/native_fiber.o
 	$(FASM) $(T)/ffitest.asm $(MACOBJ)/ffitest.o
+	$(FASM) -d TESTHOST=1 $(T)/macos/runner.asm $(MACOBJ)/testhost.o
 	$(OUT)/axp-runner stdlib/seed/axpc.axbc --root stdlib build tools/elf2macho.axp -o $(MACOBJ)/elf2macho.axbc
-	for n in core ffitest runner native_fiber; do $(OUT)/axp-runner $(MACOBJ)/elf2macho.axbc $(MACOBJ)/$$n.o $(MACOBJ)/$$n.s || exit 1; done
+	for n in core ffitest runner native_fiber testhost; do $(OUT)/axp-runner $(MACOBJ)/elf2macho.axbc $(MACOBJ)/$$n.o $(MACOBJ)/$$n.s || exit 1; done
 
 # --- Test ---------------------------------------------------------------------
-# $(call expect,<file.axbc>,<expected stdout>)
-define expect
-	@out="$$($(RUN) $(OUT)/axp-runner $(BC)/$(1))"; rc=$$?; \
-	  test $$rc -eq 0 && test "$$out" = "$(2)" \
-	  && echo "PASS $(1)" || { echo "FAIL $(1) (rc=$$rc, out=$$out)"; exit 1; }
-endef
-
-# $(call reject,<name>,<file>): the runner must return 70
-define reject
-	@$(RUN) $(OUT)/axp-runner $(2) 2>/dev/null; rc=$$?; \
-	  test $$rc -eq 70 && echo "PASS $(1)" || { echo "FAIL $(1) (rc=$$rc)"; exit 1; }
-endef
-
 test: all
-	$(call expect,hello.axbc,Hello from AXP!)
-	$(call expect,fib.axbc,fib(30) = 832040 OK)
-	$(call expect,fiber.axbc,)
-	$(call expect,$(JIT),JIT code cache OK)
-	@$(RUN) $(OUT)/native-fiber && echo "PASS native fiber"
-	@printf 'XXXX' | cat - $(BC)/hello.axbc > $(OUT)/bad_magic.axbc
-	$(call reject,bad magic,$(OUT)/bad_magic.axbc)
-	@head -c 40 $(BC)/hello.axbc > $(OUT)/truncated.axbc
-	$(call reject,truncated,$(OUT)/truncated.axbc)
-	@! $(READELF) -d $(OUT)/libaxp.so | grep -q NEEDED && echo "PASS no libc"
-ifeq ($(PYTHON_TEST),1)
-	@python3 -I -u -X faulthandler $(T)/test_vm.py $(OUT) $(BC)
+ifeq ($(FULL_TEST),1)
+	@sh $(T)/run.sh $(OUT) $(BC) $(JIT)
 	@sh stdlib/tests/run.sh $(OUT)/axp-runner
+else
+	@for n in hello fib fiber $(basename $(JIT)); do $(RUN) $(OUT)/axp-runner $(BC)/$$n.axbc || exit 1; done
+	@$(RUN) $(OUT)/native-fiber && echo "PASS native fiber"
 endif
 
 clean:

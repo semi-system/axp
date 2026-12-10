@@ -120,6 +120,49 @@ start:
     mov     rdx, r13
     lea     r8, [values]
     mov     r9d, 2
+if defined TESTHOST
+    mov     rax, [axp_vm_run_ex]
+    mov     [table + 0 * 8], rax
+    mov     rax, [axp_sys]
+    mov     [table + 1 * 8], rax
+    mov     rax, [axp_uring_init]
+    mov     [table + 2 * 8], rax
+    mov     rax, [axp_uring_submit]
+    mov     [table + 3 * 8], rax
+    mov     rax, [axp_uring_wait]
+    mov     [table + 4 * 8], rax
+    mov     rax, [axp_uring_close]
+    mov     [table + 5 * 8], rax
+    mov     rax, [axp_code_alloc]
+    mov     [table + 6 * 8], rax
+    mov     rax, [axp_code_seal]
+    mov     [table + 7 * 8], rax
+    mov     rax, [axp_code_free]
+    mov     [table + 8 * 8], rax
+    mov     rax, [axp_arena_create]
+    mov     [table + 9 * 8], rax
+    mov     rax, [axp_arena_alloc]
+    mov     [table + 10 * 8], rax
+    mov     rax, [axp_arena_reset]
+    mov     [table + 11 * 8], rax
+    mov     rax, [axp_arena_destroy]
+    mov     [table + 12 * 8], rax
+    mov     rax, [ffi_sum8]
+    mov     [table + 13 * 8], rax
+    mov     rax, [ffi_sum10]
+    mov     [table + 14 * 8], rax
+    mov     rax, [ffi_mix]
+    mov     [table + 15 * 8], rax
+    mov     rax, [ffi_neg32]
+    mov     [table + 16 * 8], rax
+    mov     rax, [ffi_aligned]
+    mov     [table + 17 * 8], rax
+    mov     qword [table + 18 * 8], 2       ; platform
+    lea     rax, [table]
+    mov     [values + 32], rax
+    mov     qword [values + 40], 2
+    mov     r9d, 3
+end if
     call    [axp_vm_run_ex]
     test    rax, rax
     js      vmerr
@@ -164,7 +207,8 @@ msg_vm          db 'axp-runner: invalid bytecode or VM error', 10
 msg_vm_len      = $ - msg_vm
 align 8
 size            dq 0
-values          rq 4
+values          rq 6
+table           rq 19
 path            rb 1024
 command         rb COMMAND_MAX
 
@@ -172,10 +216,21 @@ section '.idata' import data readable writeable
 
     PE_IMPORT_ENTRY kernel32_name, kernel32_table
     PE_IMPORT_ENTRY axp_name, axp_table
+if defined TESTHOST
+    PE_IMPORT_ENTRY ffi_name, ffi_table
+end if
     dd 0, 0, 0, 0, 0
     PE_IMPORT_TABLE kernel32_table, GetCommandLineA, CreateFileA, GetFileSizeEx, \
         VirtualAlloc, ReadFile, WriteFile, GetStdHandle, ExitProcess, \
         GetCommandLineW, WideCharToMultiByte
+if defined TESTHOST
+    PE_IMPORT_TABLE axp_table, axp_vm_run_ex, axp_sys, axp_uring_init, axp_uring_submit, \
+        axp_uring_wait, axp_uring_close, axp_code_alloc, axp_code_seal, axp_code_free, \
+        axp_arena_create, axp_arena_alloc, axp_arena_reset, axp_arena_destroy
+    PE_IMPORT_TABLE ffi_table, ffi_sum8, ffi_sum10, ffi_mix, ffi_neg32, ffi_aligned
+ffi_name        db 'ffitest.dll', 0
+else
     PE_IMPORT_TABLE axp_table, axp_vm_run_ex
+end if
 kernel32_name   db 'KERNEL32.dll', 0
 axp_name        db 'libaxp.dll', 0

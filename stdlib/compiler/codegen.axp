@@ -244,6 +244,7 @@ function g_compile(array $f) {
     if ($f["main"]) {
         g_emit($f, "GLOBAL", 0, 0, 1, 1);       // argc from the host
         g_emit($f, "GLOBAL", 0, 1, 1, 2);       // argv
+        g_emit($f, "GLOBAL", 0, 2, 1, 3);       // host table (test host only)
         int $heap = g_allocate($f, 2);
         g_load($f, $heap + 1, g_heap_bytes());
         g_emit($f, "ARENA_NEW", $heap, $heap + 1, 0, 0);
@@ -824,6 +825,7 @@ function g_intrinsics() {
 
 function g_intrinsic(array $f, string $name, array $arguments, int $destination) {
     if ($name == "__axp_sys") { return g_system_call($f, $arguments, $destination); }
+    if ($name == "__axp_ffi") { return g_ffi($f, $arguments, $destination); }
     $table = g_intrinsics();
     if (!has($table, $name)) { g_fail($f, "unknown intrinsic " . $name); }
     $entry = $table[$name];
@@ -858,8 +860,14 @@ function g_intrinsic(array $f, string $name, array $arguments, int $destination)
         g_emit($f, "TAG", $destination, $registers[0], 0, 0);
     } elseif ($name == "__axp_len") {
         g_emit($f, "TAG", $destination, $registers[0], 1, 0);
-    } elseif ($name == "__axp_as_int" || $name == "__axp_as_float") {
-        g_emit($f, "MOV", $destination, $registers[0], 0, 0);
+    } elseif ($name == "__axp_as_int") {   // x + 0: same bits, tagged INT
+        int $zero = g_reg($f);
+        g_load($f, $zero, 0);
+        g_emit($f, "ADD_I64", $destination, $registers[0], $zero, 0);
+    } elseif ($name == "__axp_as_float") { // x - 0.0: same bits (also -0.0), tagged FLOAT
+        int $nothing = g_reg($f);
+        g_load($f, $nothing, 0.0);
+        g_emit($f, "SUB_F64", $destination, $registers[0], $nothing, 0);
     } elseif ($name == "__axp_i2f") {
         g_emit($f, "I2F", $destination, $registers[0], 0, 0);
     } elseif ($name == "__axp_f2i") {
@@ -878,6 +886,28 @@ function g_intrinsic(array $f, string $name, array $arguments, int $destination)
         g_load($f, $destination, null);
     }
     return $result;
+}
+
+// __axp_ffi(function, AXP_FFI_RET_*, argument...): call a native function
+function g_ffi(array $f, array $arguments, int $destination) {
+    int $given = count($arguments);
+    if ($given < 2 || $given > 2 + k($f, "AXP_FFI_MAX_ARGS")) {
+        g_fail($f, "__axp_ffi takes a function, a return kind and up to 12 arguments");
+    }
+    int $kind = g_constant_argument($f, $arguments[1], "__axp_ffi");
+    int $function = g_reg($f);
+    g_expression($f, $arguments[0], $function);
+    int $first = g_allocate($f, $given - 2);
+    for (int $i = 2; $i < $given; $i++) {
+        $f["top"] = $first + $i - 1;
+        g_expression($f, $arguments[$i], $first + $i - 2);
+    }
+    int $base = 0;
+    if ($given > 2) { $base = $first; }
+    g_emit($f, "FFI_CALL", $function, $base, $given - 2, $kind);
+    g_emit($f, "MOV", $destination, $function, 0, 0);
+    if ($kind == k($f, "AXP_FFI_RET_F64")) { return "float"; }
+    return "int";
 }
 
 function g_system_call(array $f, array $arguments, int $destination) {

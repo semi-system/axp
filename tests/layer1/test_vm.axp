@@ -1,0 +1,950 @@
+// Layer 1 test suite: builds bytecode images and drives libaxp through the
+// table of function addresses that the test host (the runner assembled with
+// TESTHOST) puts into global slot 3.
+//
+//   testhost test_vm.axbc BYTECODE_DIR FIBER_LIMIT_MS
+//   testhost test_vm.axbc child MODE [ARG]      used by the process tests
+
+// --- the host ----------------------------------------------------------------
+// table: 0 vm_run_ex, 1 sys, 2-5 uring init/submit/wait/close, 6-8 code
+// alloc/seal/free, 9-12 arena create/alloc/reset/destroy, 13-17 ffi_sum8,
+// sum10, mix, neg32, aligned, 18 platform
+function_raw host(int $index): int {
+    $table = __axp_global_get(3);
+    return __axp_mem_load(__axp_as_int($table) + $index * 8, AXP_W64);
+}
+
+// 0 linux x64, 1 linux arm64, 2 windows x64, 3 windows arm64, 4 mac x64, 5 mac arm64
+function platform(): int { return host(18); }
+function is_linux(): bool { return platform() < 2; }
+
+// --- reporting ---------------------------------------------------------------
+function_raw global_get() { return __axp_global_get(12); }
+function_raw global_set($value) { __axp_global_set(12, $value); }
+
+function join(array $values): string {
+    $out = "";
+    for (int $i = 0; $i < count($values); $i++) { $out .= $values[$i] . " "; }
+    return $out;
+}
+
+function check(string $name, $got, $expected) {
+    $a = $got;
+    $b = $expected;
+    if (is_array($got)) {
+        $a = join($got);
+        $b = join($expected);
+    }
+    if ($a == $b) {
+        echo "PASS ", $name, "\n";
+    } else {
+        echo "FAIL ", $name, ": got ", $a, ", expected ", $b, "\n";
+        global_set(global_get() + 1);
+    }
+}
+
+// --- raw memory --------------------------------------------------------------
+function_raw memory(int $bytes): int {
+    int $at = __alloc($bytes);
+    for (int $i = 0; $i < $bytes; $i++) { __axp_mem_store($at + $i, AXP_W8, 0); }
+    return $at;
+}
+function_raw peek8(int $at): int { return __axp_mem_load($at, AXP_W8); }
+function_raw peek16(int $at): int { return __axp_mem_load($at, AXP_W16); }
+function_raw peek32(int $at): int { return __axp_mem_load($at, AXP_W32); }
+function_raw peek64(int $at): int { return __axp_mem_load($at, AXP_W64); }
+function_raw poke8(int $at, int $v) { __axp_mem_store($at, AXP_W8, $v); }
+function_raw poke16(int $at, int $v) { __axp_mem_store($at, AXP_W16, $v); }
+function_raw poke32(int $at, int $v) { __axp_mem_store($at, AXP_W32, $v); }
+function_raw poke64(int $at, int $v) { __axp_mem_store($at, AXP_W64, $v); }
+function_raw address(string $text): int { return __axp_as_int($text); }
+function_raw bits($value): int { return __axp_as_int($value); }
+function_raw float_of(int $value): float { return __axp_as_float($value); }
+function_raw bytes_at(int $at, int $count): string {
+    int $copy = __alloc($count + 1);
+    __copy($copy, $at, $count);
+    return __make_string($copy, $count);
+}
+function_raw c_string(string $text): int {
+    int $length = strlen($text);
+    int $at = __alloc($length + 1);
+    __copy($at, __axp_as_int($text), $length);
+    __axp_mem_store($at + $length, AXP_W8, 0);
+    return $at;
+}
+
+// --- calls into libaxp -------------------------------------------------------
+function_raw run_ex(int $image, int $length, int $io, int $count): int {
+    int $fn = host(0);
+    return __axp_ffi($fn, AXP_FFI_RET_I64, $image, $length, $io, $count);
+}
+function_raw call0(int $index): int {
+    int $fn = host($index);
+    return __axp_ffi($fn, AXP_FFI_RET_I64);
+}
+function_raw call1(int $index, int $a): int {
+    int $fn = host($index);
+    return __axp_ffi($fn, AXP_FFI_RET_I64, $a);
+}
+function_raw call2(int $index, int $a, int $b): int {
+    int $fn = host($index);
+    return __axp_ffi($fn, AXP_FFI_RET_I64, $a, $b);
+}
+function_raw call3(int $index, int $a, int $b, int $c): int {
+    int $fn = host($index);
+    return __axp_ffi($fn, AXP_FFI_RET_I64, $a, $b, $c);
+}
+
+// --- bytecode images ---------------------------------------------------------
+function opcodes(): array {
+    $names = ["HALT", "NOP", "LOADI", "LOADK", "MOV", "ADD", "SUB", "MUL", "DIV", "FADD",
+              "FSUB", "FMUL", "FDIV", "EQ", "LT", "LE", "JMP", "JF", "CALL", "RET", "ANEW",
+              "AALLOC", "ARESET", "LOAD", "STORE", "FIBER", "SYSCALL", "FFI", "MOD", "AND",
+              "OR", "XOR", "SHL", "SHR", "SAR", "I2F", "F2I", "ALOAD", "ASTORE", "CAS",
+              "TAG", "GLOBAL"];
+    $map = [];
+    for (int $i = 0; $i < count($names); $i++) { $map[$names[$i]] = $i; }
+    return $map;
+}
+
+function ins4(string $op, int $a, int $b, int $c, int $imm): array {
+    $map = opcodes();
+    return [$map[$op], $a, $b, $c, $imm];
+}
+function ins(string $op, int $a, int $b, int $c): array { return ins4($op, $a, $b, $c, 0); }
+function li(int $r, int $v): array { return ins4("LOADI", $r, 0, 0, $v); }
+function lk(int $r, int $k): array { return ins4("LOADK", $r, 0, 0, $k); }
+function end(): array { return ins("HALT", 0, 0, 0); }
+
+// [pointer, length]; constants are ints, floats or strings
+function image(array $code, array $constants): array {
+    int $data = 0;
+    for (int $i = 0; $i < count($constants); $i++) {
+        if (is_string($constants[$i])) { $data += strlen($constants[$i]); }
+    }
+    int $code_offset = 32 + count($constants) * 16;
+    int $data_offset = $code_offset + count($code) * 8;
+    int $length = $data_offset + $data;
+    int $at = memory($length);
+    poke32($at, 0x43425841);
+    poke16($at + 4, 1);
+    poke32($at + 8, count($constants));
+    poke32($at + 12, count($code));
+    poke32($at + 16, 32);
+    poke32($at + 20, $code_offset);
+    poke32($at + 24, $data_offset);
+    poke32($at + 28, $data);
+    int $used = 0;
+    for (int $k = 0; $k < count($constants); $k++) {
+        $value = $constants[$k];
+        int $slot = $at + 32 + $k * 16;
+        if (is_string($value)) {
+            poke64($slot, $used);
+            poke32($slot + 8, 4);
+            poke32($slot + 12, strlen($value));
+            for (int $j = 0; $j < strlen($value); $j++) {
+                poke8($at + $data_offset + $used + $j, byte_at($value, $j));
+            }
+            $used += strlen($value);
+        } else {
+            poke64($slot, bits($value));
+            if (is_float($value)) { poke32($slot + 8, 3); }
+            else { poke32($slot + 8, 2); }
+        }
+    }
+    for (int $n = 0; $n < count($code); $n++) {
+        $one = $code[$n];
+        int $slot2 = $at + $code_offset + $n * 8;
+        poke8($slot2, $one[0]);
+        poke8($slot2 + 1, $one[1]);
+        poke8($slot2 + 2, $one[2]);
+        poke8($slot2 + 3, $one[3]);
+        poke32($slot2 + 4, $one[4]);
+    }
+    return [$at, $length];
+}
+
+// run with the given registers preloaded ([type, payload]); 16 registers come back
+// returns ["rc" => ..., "io" => address]
+function run_with(array $code, array $constants, array $registers): array {
+    $img = image($code, $constants);
+    int $io = memory(16 * 16);
+    for (int $i = 0; $i < count($registers); $i++) {
+        $register = $registers[$i];
+        poke64($io + $i * 16, $register[1]);
+        poke32($io + $i * 16 + 8, $register[0]);
+    }
+    int $rc = run_ex($img[0], $img[1], $io, 16);
+    return ["rc" => $rc, "io" => $io];
+}
+function run_k(array $code, array $constants): array { return run_with($code, $constants, []); }
+function run(array $code): array { return run_with($code, [], []); }
+function rc_of(array $code): int {
+    $r = run($code);
+    return $r["rc"];
+}
+function value(array $r, int $n): int { return peek64($r["io"] + $n * 16); }
+function tag(array $r, int $n): int { return peek32($r["io"] + $n * 16 + 8); }
+function float_value(array $r, int $n): float { return float_of(value($r, $n)); }
+
+function min_int(): int { return -9223372036854775807 - 1; }
+function max_int(): int { return 9223372036854775807; }
+
+// --- opcodes -----------------------------------------------------------------
+function test_math() {
+    $r = run([li(1, 20), li(2, -6), ins("ADD", 3, 1, 2), ins("SUB", 4, 1, 2),
+              ins("MUL", 5, 1, 2), ins("DIV", 6, 1, 2), end()]);
+    check("i64 add/sub/mul/div", [$r["rc"], value($r, 3), value($r, 4), value($r, 5), value($r, 6)],
+          [0, 14, 26, -120, -3]);
+    $m = run_k([lk(1, 0), li(2, -1), ins("DIV", 3, 1, 2), end()], [min_int()]);
+    check("INT64_MIN / -1 does not crash", [$m["rc"], value($m, 3)], [0, min_int()]);
+    check("division by zero", rc_of([li(1, 1), li(2, 0), ins("DIV", 3, 1, 2), end()]), -4);
+    $f = run_k([lk(1, 0), lk(2, 1), ins("FADD", 3, 1, 2), ins("FSUB", 4, 1, 2),
+                ins("FMUL", 5, 1, 2), ins("FDIV", 6, 1, 2), end()], [7.5, 2.5]);
+    check("f64 add/sub/mul/div",
+          [float_value($f, 3), float_value($f, 4), float_value($f, 5), float_value($f, 6)],
+          [10.0, 5.0, 18.75, 3.0]);
+}
+
+// x, y, and, or, xor, shl, shr, sar, mod (computed by hand)
+function bit_case(array $c) {
+    $code = [lk(1, 0), lk(2, 1), ins("AND", 3, 1, 2), ins("OR", 4, 1, 2), ins("XOR", 5, 1, 2),
+             ins("SHL", 6, 1, 2), ins("SHR", 7, 1, 2), ins("SAR", 8, 1, 2)];
+    if ($c[1] != 0) { $code[] = ins("MOD", 9, 1, 2); }
+    $code[] = end();
+    $r = run_k($code, [$c[0], $c[1]]);
+    $got = [];
+    $want = [];
+    int $n = 7;
+    if ($c[1] == 0) { $n = 6; }
+    for (int $i = 0; $i < $n; $i++) {
+        $got[] = value($r, 3 + $i);
+        $want[] = $c[2 + $i];
+    }
+    check("bit operations on " . $c[0] . ", " . $c[1], $got, $want);
+}
+
+function test_integer_extensions() {
+    bit_case([7, -7, 1, -1, -2, 1008806316530991104, 0, 0, 0]);
+    bit_case([-7, 7, 1, -1, -2, -896, 144115188075855871, -1, 0]);
+    bit_case([-1, 63, 63, -1, -64, min_int(), 1, -1, -1]);
+    bit_case([1, 64, 0, 65, 65, 1, 1, 1, 1]);
+    bit_case([min_int(), -1, min_int(), -1, max_int(), 0, 1, -1, 0]);
+    bit_case([max_int(), 4611686018427387904, 4611686018427387904, max_int(), 4611686018427387903,
+              max_int(), max_int(), max_int(), 4611686018427387903]);
+    bit_case([63, 7, 7, 63, 56, 8064, 0, 0, 0]);
+    bit_case([0, 0, 0, 0, 0, 0, 0, 0, 0]);
+    check("mod by zero", rc_of([li(1, 1), li(2, 0), ins("MOD", 3, 1, 2), end()]), -4);
+}
+
+function f2i_case($number, int $expected) {
+    $r = run_k([lk(1, 0), ins("F2I", 2, 1, 0), end()], [$number]);
+    check("F2I " . $number . " -> " . $expected, [value($r, 2), tag($r, 2)], [$expected, 2]);
+}
+
+function test_conversions() {
+    $r = run([li(1, -5), ins("I2F", 2, 1, 0), end()]);
+    check("I2F", [float_value($r, 2), tag($r, 2)], [-5.0, 3]);
+    float $zero = 0.0;
+    float $one = 1.0;
+    f2i_case(2.9, 2);
+    f2i_case(-2.9, -2);
+    f2i_case($zero / $zero, 0);
+    f2i_case($one / $zero, max_int());
+    f2i_case(-$one / $zero, min_int());
+    f2i_case(1.0e300, max_int());
+    f2i_case(-1.0e300, min_int());
+    f2i_case(float_of(-4332462841530417152), min_int());     // -2^63
+}
+
+function test_atomics() {
+    $prefix = [li(1, 4096), ins("ANEW", 2, 1, 0), li(3, 16), ins("AALLOC", 4, 2, 3)];
+    $code = [li(1, 4096), ins("ANEW", 2, 1, 0), li(3, 16), ins("AALLOC", 4, 2, 3),
+             li(5, 10), ins4("ASTORE", 4, 5, 0, 8), ins4("ALOAD", 10, 4, 0, 8),
+             li(11, 10), li(6, 20), ins4("CAS", 11, 4, 6, 8),
+             li(12, 10), li(7, 30), ins4("CAS", 12, 4, 7, 8),
+             ins4("ALOAD", 13, 4, 0, 8), end()];
+    $r = run($code);
+    check("atomic load/store/CAS", [$r["rc"], value($r, 10), value($r, 11), value($r, 12), value($r, 13)],
+          [0, 10, 10, 20, 20]);
+    $bad = [ins4("ALOAD", 5, 4, 0, 4), ins4("ASTORE", 4, 5, 0, 4), ins4("CAS", 5, 4, 5, 4)];
+    for (int $i = 0; $i < 3; $i++) {
+        $trap = [$prefix[0], $prefix[1], $prefix[2], $prefix[3], $bad[$i], end()];
+        check("unaligned atomic " . $i . " traps", rc_of($trap), -8);
+    }
+}
+
+function test_tag_and_globals() {
+    $r = run_k([lk(1, 0), ins("TAG", 2, 1, 0), ins("TAG", 3, 1, 1),
+                ins4("GLOBAL", 0, 1, 1, 255), ins4("CALL", 5, 0, 0, 2), end(),
+                ins4("GLOBAL", 4, 0, 0, 255), ins("TAG", 0, 4, 1), ins("RET", 0, 0, 0)], ["hello"]);
+    check("TAG type and length", [value($r, 2), value($r, 3)], [4, 5]);
+    check("GLOBAL is visible in a callee", [$r["rc"], value($r, 5)], [0, 5]);
+}
+
+function test_compare() {
+    // values and their order keys (twice the number); NaN compares false
+    float $zero = 0.0;
+    $values = [-2, 0, 3, -1.5, 0.0, 3.0, $zero / $zero];
+    $order = [-4, 0, 6, -3, 0, 6, 0];
+    $wrong = [];
+    for (int $i = 0; $i < 7; $i++) {
+        for (int $j = 0; $j < 7; $j++) {
+            $r = run_k([lk(1, 0), lk(2, 1), ins("EQ", 3, 1, 2), ins("LT", 4, 1, 2),
+                        ins("LE", 5, 1, 2), end()], [$values[$i], $values[$j]]);
+            int $x = $order[$i];
+            int $y = $order[$j];
+            int $eq = 0;
+            int $lt = 0;
+            int $le = 0;
+            if ($i != 6 && $j != 6) {
+                if ($x == $y) { $eq = 1; }
+                if ($x < $y) { $lt = 1; }
+                if ($x <= $y) { $le = 1; }
+            }
+            if (value($r, 3) != $eq || value($r, 4) != $lt || value($r, 5) != $le || tag($r, 3) != 1) {
+                $wrong[] = $i * 10 + $j;
+            }
+        }
+    }
+    check("CMP_* int/float/NaN", $wrong, []);
+}
+
+function test_branch_truthiness() {
+    $values = [0, 5, 0.0, -0.0, 0.5, "", "a"];
+    $truth = [0, 1, 0, 0, 1, 0, 1];
+    $got = [];
+    for (int $i = 0; $i < 7; $i++) {
+        $r = run_k([lk(1, 0), ins4("JF", 1, 0, 0, 3), li(2, 1), ins("HALT", 2, 0, 0),
+                    li(2, 0), ins("HALT", 2, 0, 0)], [$values[$i]]);
+        $got[] = $r["rc"];
+    }
+    check("JMP_IF_FALSE", $got, $truth);
+}
+
+function test_calls() {
+    check("infinite recursion: out of call frames",
+          rc_of([ins4("CALL", 1, 0, 0, 2), end(), ins("CALL", 1, 0, 0), ins("RET", 0, 0, 0)]), -5);
+    check("infinite recursion: out of register stack",
+          rc_of([ins4("CALL", 1, 0, 0, 2), end(), ins("CALL", 255, 0, 0), ins("RET", 0, 0, 0)]), -5);
+    check("RET at the bottom = HALT", rc_of([li(1, 9), ins("RET", 1, 0, 0)]), 9);
+}
+
+function test_memory() {
+    $code = [li(1, 4096), ins("ANEW", 2, 1, 0), li(3, 64), ins("AALLOC", 4, 2, 3), lk(5, 0),
+             ins("STORE", 4, 5, 8), ins("LOAD", 10, 4, 1), ins("LOAD", 11, 4, 2),
+             ins("LOAD", 12, 4, 4), ins("LOAD", 13, 4, 8),
+             ins4("STORE", 4, 5, 16, 16), ins4("LOAD", 14, 4, 16, 16),
+             ins("ARESET", 2, 0, 0), ins("AALLOC", 6, 2, 3), ins("EQ", 15, 4, 6),
+             li(3, 1 << 20), ins("AALLOC", 7, 2, 3), ins("ARESET", 2, 1, 0), end()];
+    $r = run_k($code, [0x1122334455667788]);
+    check("MEM_LOAD 8/16/32/64", [value($r, 10), value($r, 11), value($r, 12), value($r, 13)],
+          [0x88, 0x7788, 0x55667788, 0x1122334455667788]);
+    check("zval store/load", [value($r, 14), tag($r, 14)], [0x1122334455667788, 2]);
+    check("ARENA_RESET reuses space", [$r["rc"], value($r, 15)], [0, 1]);
+    check("oversized ALLOC -> null", tag($r, 7), 0);
+    check("destroying RESET -> null handle", tag($r, 2), 0);
+    check("ALLOC on a non-arena", rc_of([li(2, 5), li(3, 8), ins("AALLOC", 4, 2, 3), end()]), -6);
+}
+
+function test_fibers() {
+    check("fiber RET returns a value",
+          rc_of([li(1, 40), ins4("FIBER", 2, 1, 0, 4), ins("FIBER", 3, 2, 1),
+                 ins("FIBER", 0, 2, 3), ins("HALT", 3, 0, 0),
+                 li(1, 2), ins("ADD", 2, 0, 1), ins("RET", 2, 0, 0)]), 42);
+    check("switch to a finished fiber",
+          rc_of([li(1, 0), ins4("FIBER", 2, 1, 0, 3), ins("FIBER", 3, 2, 1),
+                 ins("FIBER", 3, 2, 1), ins("RET", 1, 0, 0)]), -7);
+    check("free the running fiber", rc_of([ins("FIBER", 1, 0, 2), ins("FIBER", 0, 1, 3), end()]), -7);
+}
+
+// pages mapped by this process (Linux)
+function_raw mapped_pages(): int {
+    int $fd = __axp_sys(AXP_SYS_OPENAT, -100, "/proc/self/statm", 0);
+    int $buffer = __alloc(128);
+    int $got = __axp_sys(AXP_SYS_READ, $fd, $buffer, 127);
+    __axp_sys(AXP_SYS_CLOSE, $fd);
+    int $pages = 0;
+    int $i = 0;
+    while ($i < $got && __axp_mem_load($buffer + $i, AXP_W8) != 32) {
+        $pages = $pages * 10 + __axp_mem_load($buffer + $i, AXP_W8) - 48;
+        $i++;
+    }
+    return $pages;
+}
+
+// arenas and fibers the bytecode never frees: the VM has to
+function test_no_leak() {
+    if (!is_linux()) { return null; }
+    $img = image([li(1, 1 << 20), ins("ANEW", 2, 1, 0), ins4("FIBER", 3, 1, 0, 2), end(),
+                  ins("RET", 0, 0, 0)], []);
+    for (int $i = 0; $i < 20; $i++) { run_ex($img[0], $img[1], 0, 0); }
+    int $before = mapped_pages();
+    for (int $j = 0; $j < 500; $j++) { run_ex($img[0], $img[1], 0, 0); }
+    check("no leak after 500 runs", mapped_pages() - $before < 256, true);
+}
+
+function verify_case(string $name, array $first) {
+    check("verifier: " . $name, rc_of([$first, end()]), -2);
+}
+
+function test_verifier() {
+    verify_case("unknown opcode", [42, 0, 0, 0, 0]);
+    verify_case("tag selector", ins("TAG", 0, 0, 2));
+    verify_case("global slot out of range", ins4("GLOBAL", 0, 0, 0, 256));
+    verify_case("global mode", ins("GLOBAL", 0, 0, 2));
+    verify_case("LOADK out of pool", ins("LOADK", 0, 0, 0));
+    verify_case("jump past the end", ins4("JMP", 0, 0, 0, 2));
+    verify_case("jump before the start", ins4("JMP", 0, 0, 0, -1));
+    verify_case("spawn out of range", ins4("FIBER", 1, 0, 0, 99));
+    verify_case("unknown fiber mode", ins("FIBER", 0, 0, 4));
+    verify_case("unknown width", ins("LOAD", 0, 0, 3));
+    verify_case("store f64", ins("STORE", 0, 0, 9));
+    verify_case("syscall register overflow", ins4("SYSCALL", 0, 255, 2, 1));
+    verify_case("too many ffi arguments", ins("FFI", 0, 0, 13));
+    check("verifier: missing terminator", rc_of([ins("NOP", 0, 0, 0)]), -2);
+    verify_case("reset mode 2", ins("ARESET", 0, 2, 0));
+    verify_case("syscall id out of range", ins4("SYSCALL", 0, 0, 0, 28));
+    verify_case("syscall with 7 arguments", ins4("SYSCALL", 0, 0, 7, 1));
+    verify_case("ffi return kind 3", ins4("FFI", 0, 0, 0, 3));
+    verify_case("ffi register overflow", ins("FFI", 0, 245, 12));
+}
+
+// run a copy of a good image with one field overwritten
+function patched(int $offset, int $width, int $value, int $length_change): int {
+    $img = image([li(0, 0), end()], ["ab"]);
+    int $at = $img[0];
+    if ($width == 2) { poke16($at + $offset, $value); }
+    if ($width == 4) { poke32($at + $offset, $value); }
+    if ($width == 8) { poke64($at + $offset, $value); }
+    return run_ex($at, $img[1] + $length_change, 0, 0);
+}
+
+function test_verifier_boundaries() {
+    check("boundary: unpatched image runs", patched(0, 0, 0, 0), 0);
+    $img = image([li(0, 0), end()], ["ab"]);
+    check("format: shorter than the header", run_ex($img[0], 31, 0, 0), -1);
+    check("format: version", patched(4, 2, 2, 0), -1);
+    check("format: constant count past the end", patched(8, 4, 0xFFFFFFFF, 0), -1);
+    check("format: no instructions", patched(12, 4, 0, 0), -1);
+    check("format: code count past the end", patched(12, 4, 0xFFFFFFFF, 0), -1);
+    check("format: misaligned constant offset", patched(16, 4, 36, 0), -1);
+    check("format: misaligned code offset", patched(20, 4, 52, 0), -1);
+    check("format: data offset past the end", patched(24, 4, 0xFFFFFFFF, 0), -1);
+    check("format: data size past the end", patched(28, 4, 3, 0), -1);
+    check("format: more than 256 host registers", run_ex($img[0], $img[1], memory(16), 257), -1);
+    // constant 0 starts at byte 32: payload (offset), type, aux (length)
+    check("verifier: pointer constant", patched(40, 4, 9, 0), -2);
+    check("verifier: string offset out of data", patched(32, 8, 3, 0), -2);
+    check("verifier: string offset wraps around", patched(32, 8, -1, 0), -2);
+    check("verifier: string length out of data", patched(44, 4, 3, 0), -2);
+    check("verifier: jump to one past the end", rc_of([ins4("JMP", 0, 0, 0, 2), end()]), -2);
+    // the largest legal values, after HALT: verified but not run
+    check("verifier accepts: syscall using the last registers",
+          rc_of([end(), ins4("SYSCALL", 0, 250, 6, 13), end()]), 0);
+    check("verifier accepts: ffi using the last registers",
+          rc_of([end(), ins4("FFI", 0, 244, 12, 2), end()]), 0);
+    check("verifier accepts: jump to the last instruction",
+          rc_of([end(), ins4("JMP", 0, 0, 0, 1), end()]), 0);
+}
+
+// --- FFI and the code cache --------------------------------------------------
+function host_pointer(int $index): array { return [9, host($index)]; }
+
+function sum_case(int $index, int $count) {
+    $code = [];
+    int $expected = 0;
+    for (int $n = 1; $n <= $count; $n++) {
+        $code[] = li($n, $n);
+        $expected += $n * $n;
+    }
+    $code[] = ins("FFI", 0, 1, $count);
+    $code[] = end();
+    $r = run_with($code, [], [host_pointer($index)]);
+    check("FFI " . $count . " arguments", value($r, 0), $expected);
+}
+
+function test_ffi() {
+    sum_case(13, 8);
+    sum_case(14, 10);
+    $mix = run_with([li(1, 3), lk(2, 0), li(3, 4), lk(4, 1), ins4("FFI", 0, 1, 4, 1), end()],
+                    [1.5, 0.25], [host_pointer(15)]);
+    check("FFI interleaved int + double", [float_value($mix, 0), tag($mix, 0)], [5.5, 3]);
+    $neg = run_with([ins4("FFI", 0, 0, 0, 2), end()], [], [host_pointer(16)]);
+    check("FFI int32 return", value($neg, 0), -5);
+    $aligned = run_with([ins("FFI", 0, 0, 0), end()], [], [host_pointer(17)]);
+    check("FFI 16-byte stack alignment", value($aligned, 0), 1);
+}
+
+// machine code of add(a, b)
+function_raw native_add(int $page) {
+    int $kind = platform();
+    if ($kind == 1 || $kind == 3 || $kind == 5) {
+        __axp_mem_store($page, AXP_W32, 0x8B010000);
+        __axp_mem_store($page + 4, AXP_W32, 0xD65F03C0);
+    } elseif ($kind == 2) {
+        __axp_mem_store($page, AXP_W32, 0x11048D48);
+        __axp_mem_store($page + 4, AXP_W8, 0xC3);
+    } else {
+        __axp_mem_store($page, AXP_W32, 0x37048D48);
+        __axp_mem_store($page + 4, AXP_W8, 0xC3);
+    }
+}
+
+function_raw invoke(int $function, int $a, int $b): int {
+    return __axp_ffi($function, AXP_FFI_RET_I64, $a, $b);
+}
+
+function test_code_cache_api() {
+    int $page = call1(6, 4096);
+    native_add($page);
+    check("code_seal", call2(7, $page, 4096), 0);
+    check("call code in the code cache", invoke($page, 40, 2), 42);
+    check("code_free", call2(8, $page, 4096), 0);
+}
+
+function test_arena_api() {
+    int $arena = call1(9, 8192);
+    int $first = call2(10, $arena, 100);
+    int $second = call2(10, $arena, 1);
+    check("arena 16-byte alignment", [$first % 16, $second - $first], [0, 112]);
+    call1(11, $arena);
+    check("arena reset", call2(10, $arena, 1), $first);
+    check("oversized arena allocation", call2(10, $arena, min_int()), 0);
+    call1(12, $arena);
+}
+
+// --- logical syscalls --------------------------------------------------------
+function_raw sys_open(string $path, int $flags): int {
+    return __axp_sys(AXP_SYS_OPENAT, -100, $path, $flags, 0x1A4);
+}
+function_raw sys_read(int $fd, int $at, int $n): int { return __axp_sys(AXP_SYS_READ, $fd, $at, $n); }
+function_raw sys_write(int $fd, string $text): int {
+    return __axp_sys(AXP_SYS_WRITE, $fd, $text, strlen($text));
+}
+function_raw sys_close(int $fd): int { return __axp_sys(AXP_SYS_CLOSE, $fd); }
+function_raw sys_socket(): int { return __axp_sys(AXP_SYS_SOCKET, 2, 1, 0); }
+function_raw sys_bind(int $fd, int $at): int { return __axp_sys(AXP_SYS_BIND, $fd, $at, 16); }
+function_raw sys_listen(int $fd): int { return __axp_sys(AXP_SYS_LISTEN, $fd, 8); }
+function_raw sys_connect(int $fd, int $at): int { return __axp_sys(AXP_SYS_CONNECT, $fd, $at, 16); }
+function_raw sys_accept(int $fd, int $peer, int $length): int {
+    return __axp_sys(AXP_SYS_ACCEPT, $fd, $peer, $length, 0);
+}
+function_raw sys_option(int $fd, int $level, int $name): int {
+    int $one = __alloc(4);
+    __axp_mem_store($one, AXP_W32, 1);
+    return __axp_sys(AXP_SYS_SETSOCKOPT, $fd, $level, $name, $one, 4);
+}
+function_raw sys_shutdown(int $fd): int { return __axp_sys(AXP_SYS_SHUTDOWN, $fd, 1); }
+function_raw sys_clock(): int { return __axp_sys(AXP_SYS_CLOCK_MONOTONIC); }
+function_raw sys_random(int $at, int $n): int { return __axp_sys(AXP_SYS_GETRANDOM, $at, $n, 0); }
+function_raw sys_wait(int $pid, int $flags): int { return __axp_sys(AXP_SYS_WAIT, $pid, $flags); }
+function_raw sys_kill(int $pid, int $signal): int { return __axp_sys(AXP_SYS_KILL, $pid, $signal); }
+function_raw sys_seek(int $fd, int $at, int $whence): int {
+    return __axp_sys(AXP_SYS_LSEEK, $fd, $at, $whence);
+}
+function_raw sys_stat(int $fd, int $at): int { return __axp_sys(AXP_SYS_FSTAT, $fd, $at); }
+function_raw sys_unlink(string $path, int $flags): int {
+    return __axp_sys(AXP_SYS_UNLINK, $path, $flags);
+}
+function_raw sys_mkdir(string $path): int { return __axp_sys(AXP_SYS_MKDIR, $path, 0x1ED); }
+
+function test_syscalls() {
+    string $path = "unicode-ü.txt";
+    int $fd = sys_open($path, 1 | 0x40 | 0x200);
+    check("sys openat creates a file", $fd > 2, true);
+    check("sys write file", sys_write($fd, "axp syscall"), 11);
+    check("sys close", sys_close($fd), 0);
+    $fd = sys_open($path, 0);
+    int $got = memory(64);
+    int $n = sys_read($fd, $got, 64);
+    check("sys read file", [$n, bytes_at($got, 11)], [11, "axp syscall"]);
+    check("sys read at end of file", sys_read($fd, $got, 64), 0);
+    sys_close($fd);
+    sys_unlink($path, 0);
+    check("sys openat missing file -> -ENOENT", sys_open("no-such-file", 0), -2);
+    int $sock = sys_socket();
+    check("sys socket", $sock > 2, true);
+    check("sys close socket", sys_close($sock), 0);
+    check("sys unknown id -> -ENOSYS", unknown_syscall(), -38);
+}
+
+function_raw unknown_syscall(): int {
+    int $fn = host(1);
+    return __axp_ffi($fn, AXP_FFI_RET_I64, 99, 0, 0, 0, 0, 0, 0);
+}
+
+function_raw sleep_ms(int $milliseconds) {
+    int $ring = memory(144);
+    int $time = memory(16);
+    __axp_mem_store($time, AXP_W64, $milliseconds / 1000);
+    __axp_mem_store($time + 8, AXP_W64, $milliseconds % 1000 * 1000000);
+    uring_init($ring, 2);
+    uring_submit($ring, sqe(11, -1, $time, 1, 1, 0));
+    uring_wait($ring, memory(16), 0);
+    uring_close($ring);
+}
+
+function test_time_and_random() {
+    int $first = sys_clock();
+    sleep_ms(50);
+    int $elapsed = sys_clock() - $first;
+    check("sys monotonic clock in nanoseconds", $elapsed > 40000000 && $elapsed < 5000000000, true);
+    int $a = memory(600);
+    int $b = memory(600);
+    check("sys getrandom length", [sys_random($a, 600), sys_random($b, 600)], [600, 600]);
+    check("sys getrandom is random", bytes_at($a, 600) != bytes_at($b, 600), true);
+}
+
+function test_filesystem() {
+    check("sys mkdir", sys_mkdir("dir"), 0);
+    check("sys mkdir existing -> -EEXIST", sys_mkdir("dir"), -17);
+    int $fd = sys_open("dir/f", 2 | 0x40);
+    sys_write($fd, "hello world");
+    check("sys lseek to the end", sys_seek($fd, 0, 2), 11);
+    sys_seek($fd, 6, 0);
+    int $got = memory(16);
+    int $n = sys_read($fd, $got, 16);
+    check("sys read after seek", [$n, bytes_at($got, 5)], [5, "world"]);
+    int $stat = memory(24);
+    check("sys fstat", sys_stat($fd, $stat), 0);
+    check("sys fstat size and type", [peek64($stat), peek64($stat + 8) & 0xF000], [11, 0x8000]);
+    check("sys fstat mtime", peek64($stat + 16) > 1700000000000000000, true);
+    sys_close($fd);
+    check("sys unlink file", sys_unlink("dir/f", 0), 0);
+    check("sys unlink missing -> -ENOENT", sys_unlink("dir/f", 0), -2);
+    check("sys remove directory", sys_unlink("dir", 0x200), 0);
+    check("sys directory is gone", sys_open("dir/f", 0), -2);
+}
+
+// the Linux struct sockaddr_in of 127.0.0.1:port, on every OS
+function sockaddr(int $port): int {
+    int $at = memory(16);
+    poke16($at, 2);
+    poke8($at + 2, $port >> 8);
+    poke8($at + 3, $port & 255);
+    poke8($at + 4, 127);
+    poke8($at + 7, 1);
+    return $at;
+}
+
+// a listening socket on a free port: [socket, port]
+function listener(): array {
+    int $server = sys_socket();
+    sys_option($server, 1, 2);
+    while (true) {
+        int $port = random_int(20000, 60000);
+        if (sys_bind($server, sockaddr($port)) == 0) {
+            sys_listen($server);
+            return [$server, $port];
+        }
+    }
+    return [];
+}
+
+// a connected pair of sockets
+function socket_pair(): array {
+    $server = listener();
+    int $a = sys_socket();
+    sys_connect($a, sockaddr($server[1]));
+    int $b = sys_accept($server[0], 0, 0);
+    sys_close($server[0]);
+    return [$a, $b];
+}
+
+function test_sockets() {
+    int $server = sys_socket();
+    check("sys setsockopt SO_REUSEADDR", sys_option($server, 1, 2), 0);
+    int $port = random_int(20000, 60000);
+    while (sys_bind($server, sockaddr($port)) != 0) { $port = random_int(20000, 60000); }
+    check("sys listen", sys_listen($server), 0);
+    int $client = sys_socket();
+    check("sys connect", sys_connect($client, sockaddr($port)), 0);
+    check("sys setsockopt TCP_NODELAY", sys_option($client, 6, 1), 0);
+    int $peer = memory(16);
+    int $length = memory(4);
+    poke32($length, 16);
+    int $conn = sys_accept($server, $peer, $length);
+    check("sys accept", $conn > 2, true);
+    check("sys accept reports the peer in Linux layout",
+          [peek16($peer), peek8($peer + 4), peek8($peer + 7)], [2, 127, 1]);
+    int $got = memory(16);
+    check("sys write socket", sys_write($client, "ping"), 4);
+    int $n = sys_read($conn, $got, 16);
+    check("sys read socket", [$n, bytes_at($got, 4)], [4, "ping"]);
+    check("sys shutdown", sys_shutdown($client), 0);
+    check("sys read after shutdown = end", sys_read($conn, $got, 16), 0);
+    sys_close($conn);
+    sys_close($client);
+    sys_close($server);
+    $gone = listener();
+    sys_close($gone[0]);
+    int $refused = sys_socket();
+    check("sys connect refused -> -ECONNREFUSED", sys_connect($refused, sockaddr($gone[1])), -111);
+    sys_close($refused);
+}
+
+// --- processes ---------------------------------------------------------------
+function_raw start(string $program, array $arguments): int {
+    int $count = count($arguments);
+    int $argv = __alloc(($count + 1) * 8);
+    for (int $i = 0; $i < $count; $i++) {
+        string $argument = $arguments[$i];
+        __axp_mem_store($argv + $i * 8, AXP_W64, c_string($argument));
+    }
+    __axp_mem_store($argv + $count * 8, AXP_W64, 0);
+    return __axp_sys(AXP_SYS_SPAWN, $program, $argv, 0);
+}
+
+// run this suite again as a child process in the given mode
+function child(array $extra): int {
+    $argv = args();
+    $arguments = [$argv[0], $argv[1], "child"];
+    for (int $i = 0; $i < count($extra); $i++) { $arguments[] = $extra[$i]; }
+    int $pid = start($argv[0], $arguments);
+    if ($pid == -2) {                       // Windows needs the extension
+        $arguments[0] = $argv[0] . ".exe";
+        $pid = start($arguments[0], $arguments);
+    }
+    return $pid;
+}
+
+function tricky(): array { return ["a b", "q\"x", "tail\\", "", "both\\\""]; }
+
+function test_processes() {
+    int $pid = child(["exit"]);
+    check("sys spawn", $pid > 0, true);
+    check("sys kill 0 (process is alive)", sys_kill($pid, 0), 0);
+    check("sys wait returns the exit code", sys_wait($pid, 0), 7);
+    check("sys wait twice -> -ECHILD", sys_wait($pid, 0), -10);
+    $words = tricky();
+    check("sys spawn keeps arguments intact",
+          sys_wait(child(["arguments", $words[0], $words[1], $words[2], $words[3], $words[4]]), 0), 0);
+    int $sleeper = child(["sleep"]);
+    check("sys wait without hanging -> -EAGAIN", sys_wait($sleeper, 1), -11);
+    check("sys kill", sys_kill($sleeper, 9), 0);
+    check("sys wait after kill", sys_wait($sleeper, 0), 137);
+    check("sys spawn missing program -> -ENOENT", start("/no/such/program", ["x"]), -2);
+    int $status = sys_wait(child(["write-sealed"]), 0);
+    check("W^X: writing a sealed page kills the process", $status != 0 && $status != 3, true);
+}
+
+function child_main(array $argv) {
+    string $mode = $argv[3];
+    if ($mode == "exit") { exit(7); }
+    if ($mode == "sleep") { sleep_ms(30000); }
+    if ($mode == "arguments") {
+        $words = tricky();
+        if (count($argv) != 9) { exit(3); }
+        for (int $i = 0; $i < 5; $i++) {
+            if ($argv[4 + $i] != $words[$i]) { exit(3); }
+        }
+        exit(0);
+    }
+    if ($mode == "send") {
+        int $socket = sys_socket();
+        sys_connect($socket, sockaddr(intval($argv[4])));
+        sleep_ms(300);
+        sys_write($socket, "late");
+        exit(0);
+    }
+    if ($mode == "write-sealed") {
+        int $page = call1(6, 4096);
+        call2(7, $page, 4096);
+        poke8($page, 1);
+        exit(3);                            // the write should never get here
+    }
+    exit(4);
+}
+
+// --- asynchronous I/O --------------------------------------------------------
+function_raw uring_init(int $ring, int $entries): int { return call3(2, $ring, $entries, 0); }
+function_raw uring_submit(int $ring, int $entry): int { return call2(3, $ring, $entry); }
+function_raw uring_wait(int $ring, int $cqe, int $spins): int { return call3(4, $ring, $cqe, $spins); }
+function_raw uring_close(int $ring) { call1(5, $ring); }
+
+function sqe(int $opcode, int $fd, int $address, int $length, int $user_data, int $off): int {
+    int $at = memory(64);
+    poke8($at, $opcode);
+    poke32($at + 4, $fd);
+    poke64($at + 8, $off);
+    poke64($at + 16, $address);
+    poke32($at + 24, $length);
+    poke64($at + 32, $user_data);
+    return $at;
+}
+
+function test_uring() {
+    int $ring = memory(144);
+    check("io_uring setup", uring_init($ring, 8), 0);
+    int $cqe = memory(16);
+    $out = socket_pair();
+    int $message = c_string("ring!");
+    check("uring submit", uring_submit($ring, sqe(23, $out[0], $message, 5, 7, 0)), 1);
+    check("uring wait (poll)", uring_wait($ring, $cqe, 1000000), 0);
+    check("uring cqe", [peek64($cqe), peek32($cqe + 8)], [7, 5]);
+    int $got = memory(16);
+    int $n = sys_read($out[1], $got, 16);
+    check("uring data", [$n, bytes_at($got, 5)], [5, "ring!"]);
+
+    // idle: once the spins run out it must sleep in the kernel
+    $server = listener();
+    int $pid = child(["send", strval($server[1])]);
+    int $conn = sys_accept($server[0], 0, 0);
+    int $late = memory(4);
+    uring_submit($ring, sqe(22, $conn, $late, 4, 8, 0));
+    int $begin = sys_clock();
+    check("uring wait (sleep)", uring_wait($ring, $cqe, 100), 0);
+    check("the wait lasted until the data came", sys_clock() - $begin >= 150000000, true);
+    check("late data", bytes_at($late, 4), "late");
+    check("the sender finished", sys_wait($pid, 0), 0);
+    sys_close($conn);
+    sys_close($server[0]);
+
+    // more rounds than slots, so the ring indices wrap around
+    int $bad = 0;
+    for (int $round = 0; $round < 40; $round++) {
+        uring_submit($ring, sqe(23, $out[0], $message, 1, $round, 0));
+        uring_wait($ring, $cqe, 1000);
+        if (peek64($cqe) != $round || peek32($cqe + 8) != 1) { $bad++; }
+        sys_read($out[1], $got, 1);
+    }
+    check("uring wraps around 40 times", $bad, 0);
+    uring_close($ring);
+    sys_close($out[0]);
+    sys_close($out[1]);
+}
+
+// user_data => result of the next `count` completions
+function reap(int $ring, int $how_many): array {
+    $results = [];
+    int $cqe = memory(16);
+    for (int $i = 0; $i < $how_many; $i++) {
+        if (uring_wait($ring, $cqe, 100) != 0) { break; }
+        int $result = peek32($cqe + 8);
+        if ($result >= 2147483648) { $result -= 4294967296; }
+        $results[peek64($cqe)] = $result;
+    }
+    return $results;
+}
+
+function result_of(array $results, int $key): int {
+    if (has($results, $key)) { return $results[$key]; }
+    return -1000;
+}
+
+function timespec(int $milliseconds): int {
+    int $at = memory(16);
+    poke64($at, $milliseconds / 1000);
+    poke64($at + 8, $milliseconds % 1000 * 1000000);
+    return $at;
+}
+
+function test_ring_network() {
+    int $ring = memory(144);
+    check("ring setup for sockets", uring_init($ring, 16), 0);
+    $server = listener();
+    int $client = sys_socket();
+    int $peer = memory(16);
+    int $length = memory(4);
+    poke32($length, 16);
+    uring_submit($ring, sqe(13, $server[0], $peer, 0, 1, $length));
+    check("ring connect submit",
+          uring_submit($ring, sqe(16, $client, sockaddr($server[1]), 0, 2, 16)), 1);
+    $done = reap($ring, 2);
+    int $conn = result_of($done, 1);
+    check("ring accept and connect", [$conn > 2, result_of($done, 2)], [true, 0]);
+    check("ring accept reports the peer", [peek16($peer), peek8($peer + 4), peek8($peer + 7)],
+          [2, 127, 1]);
+
+    int $message = c_string("over the ring");
+    int $got = memory(32);
+    uring_submit($ring, sqe(22, $conn, $got, 32, 3, 0));
+    uring_submit($ring, sqe(23, $client, $message, 13, 4, 0));
+    $both = reap($ring, 2);
+    check("ring read/write on accepted socket",
+          [result_of($both, 3), result_of($both, 4), bytes_at($got, 13)], [13, 13, "over the ring"]);
+
+    int $begin = sys_clock();
+    uring_submit($ring, sqe(11, -1, timespec(150), 1, 5, 0));
+    check("ring timeout expires with -ETIME", result_of(reap($ring, 1), 5), -62);
+    check("ring timeout waits", sys_clock() - $begin >= 120000000, true);
+
+    // a timeout must fire while a read is still pending
+    uring_submit($ring, sqe(22, $conn, $got, 32, 6, 0));
+    uring_submit($ring, sqe(11, -1, timespec(50), 1, 7, 0));
+    check("ring timeout beats an idle read", result_of(reap($ring, 1), 7), -62);
+    sys_write($client, "late");
+    check("ring pending read completes later", result_of(reap($ring, 1), 6), 4);
+
+    $gone = listener();
+    sys_close($gone[0]);
+    int $refused = sys_socket();
+    uring_submit($ring, sqe(16, $refused, sockaddr($gone[1]), 0, 8, 16));
+    check("ring connect refused", result_of(reap($ring, 1), 8), -111);
+
+    // closing with an accept and a timeout still pending must not hang or crash
+    uring_submit($ring, sqe(13, $server[0], 0, 0, 9, 0));
+    uring_submit($ring, sqe(11, -1, timespec(30000), 1, 10, 0));
+    uring_close($ring);
+    check("ring close with pending operations", true, true);
+    sys_close($refused);
+    sys_close($conn);
+    sys_close($client);
+    sys_close($server[0]);
+}
+
+// criterion: 1,000,000 switches < 20 ms; this benchmark performs 2,000,000
+function test_fiber_speed(string $folder, int $limit) {
+    $blob = file_get_contents($folder . "/fiber.axbc");
+    if (is_null($blob)) {
+        check("read fiber.axbc", false, true);
+        return null;
+    }
+    int $best = max_int();
+    int $rc = 0;
+    for (int $i = 0; $i < 5; $i++) {
+        int $begin = sys_clock();
+        $rc = run_ex(address($blob), strlen($blob), 0, 0);
+        int $taken = sys_clock() - $begin;
+        if ($taken < $best) { $best = $taken; }
+    }
+    echo "     2,000,000 switches: ", $best / 1000, " us (limit ", $limit, " ms)\n";
+    check("fiber ping-pong is correct", $rc, 0);
+    check("fiber ping-pong is fast enough", $best < $limit * 1000000, true);
+}
+
+function main() {
+    $argv = args();
+    if (count($argv) < 4) { __panic("usage: test_vm.axbc BYTECODE_DIR FIBER_LIMIT_MS"); }
+    if ($argv[2] == "child") { child_main($argv); }
+    global_set(0);
+    test_math();
+    test_integer_extensions();
+    test_conversions();
+    test_atomics();
+    test_tag_and_globals();
+    test_compare();
+    test_branch_truthiness();
+    test_calls();
+    test_memory();
+    test_fibers();
+    test_no_leak();
+    test_verifier();
+    test_verifier_boundaries();
+    test_ffi();
+    test_code_cache_api();
+    test_arena_api();
+    test_syscalls();
+    test_time_and_random();
+    test_filesystem();
+    test_sockets();
+    test_processes();
+    test_uring();
+    test_ring_network();
+    test_fiber_speed($argv[2], intval($argv[3]));
+    echo "\n", global_get(), " failures\n";
+    if (global_get() != 0) { exit(1); }
+}
+
+main();

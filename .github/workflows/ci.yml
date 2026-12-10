@@ -84,7 +84,8 @@ jobs:
           name: axp-windows-x86_64
           path: build/windows-x86_64
       - name: Test
-        run: python tests/layer1/run_tests.py build/windows-x86_64 build/bytecode jit_win64.axbc
+        shell: bash
+        run: sh tests/layer1/run.sh build/windows-x86_64 build/bytecode jit_win64.axbc
       - name: Layer 2 tests (no Python)
         shell: bash
         run: sh stdlib/tests/run.sh
@@ -119,7 +120,7 @@ jobs:
       - name: Test
         env:
           AXP_FIBER_MAX_MS: ${{ matrix.fiber_ms }}
-        run: python3 tests/layer1/run_tests.py build/macos-${{ matrix.arch }} build/bytecode ${{ matrix.jit }}
+        run: sh tests/layer1/run.sh build/macos-${{ matrix.arch }} build/bytecode ${{ matrix.jit }}
       - name: Layer 2 tests (no Python)
         shell: bash
         run: sh stdlib/tests/run.sh
@@ -133,15 +134,12 @@ jobs:
         with:
           name: axp-bytecode
           path: build/bytecode
-      - uses: actions/setup-python@v6
-        with:
-          python-version: "3.12"
-          architecture: arm64
       - name: Build
         shell: bash
         run: sh tools/build_windows_arm64.sh
       - name: Test
-        run: python tests/layer1/run_tests.py build/windows-arm64 build/bytecode jit_arm64.axbc
+        shell: bash
+        run: sh tests/layer1/run.sh build/windows-arm64 build/bytecode jit_arm64.axbc
       - name: Layer 2 tests (no Python)
         shell: bash
         run: sh stdlib/tests/run.sh

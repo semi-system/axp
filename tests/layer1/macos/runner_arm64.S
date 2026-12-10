@@ -39,12 +39,17 @@ _main:                                      // w0 = argc, x1 = argv
     b.eq    .Lnoinput
 
     mov     x1, x20
-    sub     sp, sp, #32                     // two zvals
+    sub     sp, sp, #48                     // three zvals
     mov     x11, #2                         // INT
     stp     x22, x11, [sp]
     stp     x23, x11, [sp, #16]
-    mov     x2, sp
     mov     x3, #2
+#ifdef TESTHOST
+    ADDR    x12, host_table
+    stp     x12, x11, [sp, #32]
+    mov     x3, #3
+#endif
+    mov     x2, sp
     bl      _axp_vm_run_ex
     tbnz    x0, #63, .Lvmerr
     bl      __exit
@@ -81,3 +86,13 @@ msg_noinput:
 msg_vm:
     .ascii  "axp-runner: invalid bytecode or VM error\n"
 .equ msg_vm_len, . - msg_vm
+
+#ifdef TESTHOST
+.data
+.balign 8
+host_table:
+    .quad _axp_vm_run_ex, _axp_sys, _axp_uring_init, _axp_uring_submit, _axp_uring_wait
+    .quad _axp_uring_close, _axp_code_alloc, _axp_code_seal, _axp_code_free
+    .quad _axp_arena_create, _axp_arena_alloc, _axp_arena_reset, _axp_arena_destroy
+    .quad _ffi_sum8, _ffi_sum10, _ffi_mix, _ffi_neg32, _ffi_aligned, 5
+#endif

@@ -45,7 +45,7 @@ Platform differences: `SPAWN` with `envp` 0 gives an empty environment on Linux 
 On Linux:
 
 ```bash
-sudo apt install fasm make binutils python3   # fasm exists only for x86-64
+sudo apt install fasm make binutils           # fasm exists only for x86-64
 make test
 ./build/x86_64/axp-runner build/bytecode/fib.axbc
 ```
@@ -56,10 +56,12 @@ Other platforms:
 
 | Platform | Build | Test |
 |---|---|---|
-| Windows x64 | `make windows` (on Linux) | `python tests/layer1/run_tests.py build/windows-x86_64 build/bytecode jit_win64.axbc` |
-| Windows ARM64 | `sh tools/build_windows_arm64.sh` | `python tests/layer1/run_tests.py build/windows-arm64 build/bytecode jit_arm64.axbc` |
-| macOS ARM64 | `sh tools/build_macos.sh arm64` | `python3 tests/layer1/run_tests.py build/macos-arm64 build/bytecode jit_arm64.axbc` |
-| macOS x86-64 | `make macos-obj` (on Linux), then `sh tools/build_macos.sh x86_64` | `python3 tests/layer1/run_tests.py build/macos-x86_64 build/bytecode jit.axbc` |
+| Windows x64 | `make windows` (on Linux) | `sh tests/layer1/run.sh build/windows-x86_64 build/bytecode jit_win64.axbc` |
+| Windows ARM64 | `sh tools/build_windows_arm64.sh` | `sh tests/layer1/run.sh build/windows-arm64 build/bytecode jit_arm64.axbc` |
+| macOS ARM64 | `sh tools/build_macos.sh arm64` | `sh tests/layer1/run.sh build/macos-arm64 build/bytecode jit_arm64.axbc` |
+| macOS x86-64 | `make macos-obj` (on Linux), then `sh tools/build_macos.sh x86_64` | `sh tests/layer1/run.sh build/macos-x86_64 build/bytecode jit.axbc` |
+
+The test suite is itself an AXP program (`tests/layer1/test_vm.axp`), run by `testhost`, a build of the runner that hands it the addresses of the `libaxp` functions. No Python is needed anywhere.
 
 The fiber benchmark performs 2,000,000 switches. Its limit can be changed with `AXP_FIBER_MAX_MS` (default 40). On GitHub's Intel macOS runner it takes about 50-65 ms, so CI uses 100 there.
 
@@ -85,5 +87,5 @@ The verifier only rejects structurally invalid bytecode. It is **not a sandbox**
 - `spec/`: ABI layout, the 42 opcodes (with semantics), logical syscall IDs
 - `runtime/arch/x86_64/` (FASM), `runtime/arch/arm64/` (GNU/clang assembler): CPU and OS specific code (`sys_*`, `io_*`, `fiber_*`, `ffi_*`)
 - The two architecture directories are separate implementations of the same behavior (`verify.inc`, `io_iocp.inc`, `io_kqueue.inc`, `uring.inc`, ...). Change both together and add a case to the shared `tests/layer1/test_vm.py`.
-- `tests/layer1/`: runners, hand-written bytecode, ctypes test suite
+- `tests/layer1/`: runners, hand-written bytecode, the test suite in AXP
 - `tools/`: build scripts for macOS and Windows ARM64

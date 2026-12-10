@@ -10,6 +10,28 @@ include '../../spec/sys_ids.inc'
 
 extrn axp_vm_run_ex
 extrn axp_sys
+if defined TESTHOST
+    HOST_VALUES = 3
+    extrn axp_uring_init
+    extrn axp_uring_submit
+    extrn axp_uring_wait
+    extrn axp_uring_close
+    extrn axp_code_alloc
+    extrn axp_code_seal
+    extrn axp_code_free
+    extrn axp_arena_create
+    extrn axp_arena_alloc
+    extrn axp_arena_reset
+    extrn axp_arena_destroy
+    extrn ffi_sum8
+    extrn ffi_sum10
+    extrn ffi_mix
+    extrn ffi_neg32
+    extrn ffi_aligned
+    PLATFORM = 0
+else
+    HOST_VALUES = 2
+end if
 
 O_RDONLY    = 0
 AT_FDCWD    = -100
@@ -61,13 +83,18 @@ _start:
     mov     rsi, r13
     mov     rcx, [rsp]                      ; argc
     lea     rdx, [rsp + 8]                  ; argv
-    sub     rsp, 32                         ; two zvals
+    sub     rsp, 48                         ; three zvals
     mov     [rsp], rcx
     mov     qword [rsp + 8], 2              ; INT
     mov     [rsp + 16], rdx
     mov     qword [rsp + 24], 2
+if defined TESTHOST
+    lea     rax, [table]
+    mov     [rsp + 32], rax
+    mov     qword [rsp + 40], 2
+end if
     mov     rdx, rsp
-    mov     ecx, 2
+    mov     ecx, HOST_VALUES
     call    plt axp_vm_run_ex
     test    rax, rax
     js      .vmerr
@@ -107,3 +134,12 @@ msg_vm          db 'axp-runner: invalid bytecode or VM error', 10
 msg_vm_len      = $ - msg_vm
 
 section '.note.GNU-stack'
+
+if defined TESTHOST
+section '.data' writeable align 8
+table:
+    dq axp_vm_run_ex, axp_sys, axp_uring_init, axp_uring_submit, axp_uring_wait
+    dq axp_uring_close, axp_code_alloc, axp_code_seal, axp_code_free
+    dq axp_arena_create, axp_arena_alloc, axp_arena_reset, axp_arena_destroy
+    dq ffi_sum8, ffi_sum10, ffi_mix, ffi_neg32, ffi_aligned, PLATFORM
+end if

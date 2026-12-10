@@ -138,8 +138,9 @@ Each `arena { }` block maps and unmaps its own memory (two system calls), so avo
 | `__axp_i2f`, `__axp_f2i` | convert |
 | `__axp_iadd` ... `__axp_fdiv`, `__axp_eq`, `__axp_lt`, `__axp_le` | single opcodes |
 | `__axp_arena_alloc($arena, bytes)`, `__axp_global_get(slot)`, `__axp_global_set(slot, $v)` | memory and globals |
+| `__axp_ffi(function, AXP_FFI_RET_*, ...)` | call a native function |
 
-Global slot 0 holds the current arena, slots 1 and 2 the command line; do not reuse them.
+Global slot 0 holds the current arena, slots 1 and 2 the command line, slot 3 the table of a test host; do not reuse them.
 
 ## Not there yet
 

@@ -102,6 +102,13 @@ main:                                       // entry point, no CRT
     mov     x0, x21
     mov     x1, x20
     mov     x3, #2
+#ifdef TESTHOST
+    ADDR    x9, host_table
+    mov     x10, #2
+    ADDR    x11, values
+    stp     x9, x10, [x11, #32]
+    mov     x3, #3
+#endif
     bl      axp_vm_run_ex
     tbnz    x0, #63, .Lvmerr
     bl      ExitProcess
@@ -145,6 +152,16 @@ msg_vm:
 .equ msg_vm_len, . - msg_vm
 .balign 8
 size:   .quad 0
-values: .quad 0, 0, 0, 0
+values: .quad 0, 0, 0, 0, 0, 0
 path:   .skip 1024
 command: .skip COMMAND_MAX
+
+#ifdef TESTHOST
+.data
+.balign 8
+host_table:
+    .quad axp_vm_run_ex, axp_sys, axp_uring_init, axp_uring_submit, axp_uring_wait
+    .quad axp_uring_close, axp_code_alloc, axp_code_seal, axp_code_free
+    .quad axp_arena_create, axp_arena_alloc, axp_arena_reset, axp_arena_destroy
+    .quad ffi_sum8, ffi_sum10, ffi_mix, ffi_neg32, ffi_aligned, 3
+#endif

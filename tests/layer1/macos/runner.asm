@@ -10,6 +10,29 @@ extrn write
 extrn lseek
 extrn mmap
 extrn _exit
+if defined TESTHOST
+    HOST_VALUES = 3
+    extrn axp_sys
+    extrn axp_uring_init
+    extrn axp_uring_submit
+    extrn axp_uring_wait
+    extrn axp_uring_close
+    extrn axp_code_alloc
+    extrn axp_code_seal
+    extrn axp_code_free
+    extrn axp_arena_create
+    extrn axp_arena_alloc
+    extrn axp_arena_reset
+    extrn axp_arena_destroy
+    extrn ffi_sum8
+    extrn ffi_sum10
+    extrn ffi_mix
+    extrn ffi_neg32
+    extrn ffi_aligned
+    PLATFORM = 4
+else
+    HOST_VALUES = 2
+end if
 extrn axp_vm_run_ex
 
 section '.text' executable align 16
@@ -54,13 +77,18 @@ main:                                       ; edi = argc, rsi = argv
 
     mov     rdi, rax
     mov     rsi, r12
-    sub     rsp, 32                         ; two zvals
+    sub     rsp, 48                         ; three zvals
     mov     [rsp], r14
     mov     qword [rsp + 8], 2              ; INT
     mov     [rsp + 16], r15
     mov     qword [rsp + 24], 2
+if defined TESTHOST
+    lea     rax, [table]
+    mov     [rsp + 32], rax
+    mov     qword [rsp + 40], 2
+end if
     mov     rdx, rsp
-    mov     ecx, 2
+    mov     ecx, HOST_VALUES
     call    axp_vm_run_ex
     test    rax, rax
     js      .vmerr
@@ -97,3 +125,12 @@ msg_noinput     db 'axp-runner: cannot read input file', 10
 msg_noinput_len = $ - msg_noinput
 msg_vm          db 'axp-runner: invalid bytecode or VM error', 10
 msg_vm_len      = $ - msg_vm
+
+if defined TESTHOST
+section '.data' writeable align 16
+table:
+    dq axp_vm_run_ex, axp_sys, axp_uring_init, axp_uring_submit, axp_uring_wait
+    dq axp_uring_close, axp_code_alloc, axp_code_seal, axp_code_free
+    dq axp_arena_create, axp_arena_alloc, axp_arena_reset, axp_arena_destroy
+    dq ffi_sum8, ffi_sum10, ffi_mix, ffi_neg32, ffi_aligned, PLATFORM
+end if
