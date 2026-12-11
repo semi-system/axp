@@ -272,11 +272,11 @@ function hmac_sha256(string $data, string $key, bool $binary = false): string {
 }
 
 function_raw random_bytes(int $length): string {
-    if ($length <= 0) { return ""; }
+    if ($length < 0) { __panic("random_bytes length must be non-negative"); }
+    if ($length == 0) { return ""; }
     int $ptr = __alloc($length);
-    int $got = __axp_sys(AXP_SYS_GETRANDOM, $ptr, $length, 0);
-    if ($got <= 0) { return ""; }
-    return __make_string($ptr, $got);
+    if (!__system_random_fill($ptr, $length)) { __panic("system random source failed"); }
+    return __make_string($ptr, $length);
 }
 
 function bin2hex(string $data): string {

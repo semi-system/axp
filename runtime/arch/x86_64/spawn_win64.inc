@@ -10,12 +10,18 @@ SP_MEM          = SP_ARGV + 8
 SP_SLOT         = SP_MEM + 8
 SP_INFO         = SP_SLOT + 8               ; PROCESS_INFORMATION (24)
 SP_STARTUP      = SP_INFO + 24              ; STARTUPINFOW (104)
-SP_LOCALS       = SP_STARTUP + 104 - WIN_LOCALS
+SP_ENV_PTR      = SP_STARTUP + 104
+SP_ENV_CURSOR   = SP_ENV_PTR + 8
+SP_ENV_REMAIN   = SP_ENV_CURSOR + 8
+SP_LOCALS       = SP_ENV_REMAIN + 8 - WIN_LOCALS
 
 ; Offsets inside the scratch allocation
 SP_LINE         = 0                         ; UTF-8 command line
 SP_WIDE_LINE    = SPAWN_LINE_MAX
 SP_WIDE_PATH    = SPAWN_LINE_MAX * 3
+SP_ENV_BLOCK    = SP_WIDE_PATH + PATH_CHARS * 2
+SP_ENV_CAPACITY = 32767
+CREATE_UNICODE_ENVIRONMENT = 0x400
 
 ; append byte `value` at rdi, failing when the line is full (end in r8)
 macro LINE_PUT value
@@ -30,9 +36,11 @@ macro LINE_PUT value
 win_spawn:
     mov     rax, [rsp + 8 + SYS_A1]
     mov     rdx, [rsp + 8 + SYS_A2]
+    mov     r8, [rsp + 8 + SYS_A3]
     WIN_ENTER SP_LOCALS
     mov     [rsp + SP_PATH], rax
     mov     [rsp + SP_ARGV], rdx
+    mov     [rsp + SP_ENV_PTR], r8
 
     lea     r12, [spawn_table]              ; claim a free slot
     mov     ecx, SPAWN_SLOTS
@@ -133,6 +141,36 @@ win_spawn:
     test    eax, eax
     jz      .bad_text
 
+    mov     r13, [rsp + SP_ENV_PTR]
+    test    r13, r13
+    jz      .environment_done
+    mov     qword [rsp + SP_ENV_REMAIN], SP_ENV_CAPACITY
+    mov     rax, [rsp + SP_MEM]
+    lea     rax, [rax + SP_ENV_BLOCK]
+    mov     [rsp + SP_ENV_CURSOR], rax
+.environment_loop:
+    mov     rsi, [r13]
+    test    rsi, rsi
+    jz      .environment_done
+    mov     ecx, CP_UTF8
+    xor     edx, edx
+    mov     r8, rsi
+    mov     r9, -1
+    mov     rax, [rsp + SP_ENV_CURSOR]
+    mov     [rsp + 32], rax
+    mov     rax, [rsp + SP_ENV_REMAIN]
+    mov     [rsp + 40], rax
+    call    [MultiByteToWideChar]
+    test    eax, eax
+    jz      .bad_text
+    mov     edx, eax
+    shl     rdx, 1
+    add     [rsp + SP_ENV_CURSOR], rdx
+    sub     [rsp + SP_ENV_REMAIN], rax
+    add     r13, 8
+    jmp     .environment_loop
+.environment_done:
+
     lea     rdi, [rsp + SP_INFO]            ; zero PROCESS_INFORMATION + STARTUPINFOW
     xor     eax, eax
     mov     ecx, (24 + 104) / 8
@@ -145,6 +183,14 @@ win_spawn:
     mov     qword [rsp + 32], 1             ; inherit handles
     mov     qword [rsp + 40], 0             ; flags
     mov     qword [rsp + 48], 0             ; environment
+    mov     rax, [rsp + SP_ENV_PTR]
+    test    rax, rax
+    jz      .inherit_environment
+    mov     rax, [rsp + SP_MEM]
+    lea     rax, [rax + SP_ENV_BLOCK]
+    mov     [rsp + 48], rax
+    mov     qword [rsp + 40], CREATE_UNICODE_ENVIRONMENT
+.inherit_environment:
     mov     qword [rsp + 56], 0             ; directory
     lea     rax, [rsp + SP_STARTUP]
     mov     [rsp + 64], rax

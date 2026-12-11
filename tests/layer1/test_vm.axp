@@ -8,7 +8,7 @@
 // --- the host ----------------------------------------------------------------
 // table: 0 vm_run_ex, 1 sys, 2-5 uring init/submit/wait/close, 6-8 code
 // alloc/seal/free, 9-12 arena create/alloc/reset/destroy, 13-17 ffi_sum8,
-// sum10, mix, neg32, aligned, 18 platform
+// sum10, mix, neg32, aligned, 18 platform, 19 vm_run_at
 function_raw host(int $index): int {
     $table = __axp_global_get(3);
     return __axp_mem_load(__axp_as_int($table) + $index * 8, AXP_W64);
@@ -78,6 +78,10 @@ function_raw run_ex(int $image, int $length, int $io, int $count): int {
     int $fn = host(0);
     return __axp_ffi($fn, AXP_FFI_RET_I64, $image, $length, $io, $count);
 }
+function_raw run_at(int $image, int $length, int $io, int $count, int $entry): int {
+    int $fn = host(19);
+    return __axp_ffi($fn, AXP_FFI_RET_I64, $image, $length, $io, $count, $entry);
+}
 function_raw call0(int $index): int {
     int $fn = host($index);
     return __axp_ffi($fn, AXP_FFI_RET_I64);
@@ -101,7 +105,7 @@ function opcodes(): array {
               "FSUB", "FMUL", "FDIV", "EQ", "LT", "LE", "JMP", "JF", "CALL", "RET", "ANEW",
               "AALLOC", "ARESET", "LOAD", "STORE", "FIBER", "SYSCALL", "FFI", "MOD", "AND",
               "OR", "XOR", "SHL", "SHR", "SAR", "I2F", "F2I", "ALOAD", "ASTORE", "CAS",
-              "TAG", "GLOBAL"];
+              "TAG", "GLOBAL", "MAKE_FUNC"];
     $map = [];
     for (int $i = 0; $i < count($names); $i++) { $map[$names[$i]] = $i; }
     return $map;
@@ -358,6 +362,22 @@ function test_fibers() {
     check("free the running fiber", rc_of([ins("FIBER", 1, 0, 2), ins("FIBER", 0, 1, 3), end()]), -7);
 }
 
+function test_function_references() {
+    $r = run([ins4("MAKE_FUNC", 1, 0, 0, 2), end(), ins("RET", 1, 0, 0)]);
+    check("function reference tag", tag($r, 1), 8);
+    check("function reference target bounds", rc_of([ins4("MAKE_FUNC", 1, 0, 0, 2), end()]), -2);
+
+    $img = image([end(), li(0, 42), ins("RET", 0, 0, 0)], []);
+    int $io = memory(16 * 16);
+    int $code = $img[0] + peek32($img[0] + 20);
+    check("VM can start at a validated function entry",
+          [run_at($img[0], $img[1], $io, 16, $code + 8), peek64($io), peek32($io + 8)],
+          [42, 42, 2]);
+    int $end = $code + peek32($img[0] + 12) * 8;
+    check("VM rejects an entry past the code", run_at($img[0], $img[1], $io, 16, $end), -1);
+    check("VM rejects an unaligned entry", run_at($img[0], $img[1], $io, 16, $code + 1), -1);
+}
+
 // pages mapped by this process (Linux)
 function_raw mapped_pages(): int {
     int $fd = __axp_sys(AXP_SYS_OPENAT, -100, "/proc/self/statm", 0);
@@ -389,7 +409,7 @@ function verify_case(string $name, array $first) {
 }
 
 function test_verifier() {
-    verify_case("unknown opcode", [42, 0, 0, 0, 0]);
+    verify_case("unknown opcode", [255, 0, 0, 0, 0]);
     verify_case("tag selector", ins("TAG", 0, 0, 2));
     verify_case("global slot out of range", ins4("GLOBAL", 0, 0, 0, 256));
     verify_case("global mode", ins("GLOBAL", 0, 0, 2));
@@ -404,7 +424,7 @@ function test_verifier() {
     verify_case("too many ffi arguments", ins("FFI", 0, 0, 13));
     check("verifier: missing terminator", rc_of([ins("NOP", 0, 0, 0)]), -2);
     verify_case("reset mode 2", ins("ARESET", 0, 2, 0));
-    verify_case("syscall id out of range", ins4("SYSCALL", 0, 0, 0, 30));
+    verify_case("syscall id out of range", ins4("SYSCALL", 0, 0, 0, 34));
     verify_case("syscall with 7 arguments", ins4("SYSCALL", 0, 0, 7, 1));
     verify_case("ffi return kind 3", ins4("FFI", 0, 0, 0, 3));
     verify_case("ffi register overflow", ins("FFI", 0, 245, 12));
@@ -539,6 +559,12 @@ function_raw sys_shutdown(int $fd): int { return __axp_sys(AXP_SYS_SHUTDOWN, $fd
 function_raw sys_clock(): int { return __axp_sys(AXP_SYS_CLOCK_MONOTONIC); }
 function_raw sys_clock_realtime(): int { return __axp_sys(AXP_SYS_CLOCK_REALTIME); }
 function_raw sys_sleep_ns(int $duration): int { return __axp_sys(AXP_SYS_SLEEP_NS, $duration); }
+function_raw sys_getcwd(int $buffer, int $capacity): int {
+    return __axp_sys(AXP_SYS_GETCWD, $buffer, $capacity);
+}
+function_raw sys_pipe(int $buffer): int { return __axp_sys(AXP_SYS_PIPE, $buffer); }
+function_raw sys_chdir(string $path): int { return __axp_sys(AXP_SYS_CHDIR, $path); }
+function_raw sys_isatty(int $fd): int { return __axp_sys(AXP_SYS_ISATTY, $fd); }
 function_raw sys_random(int $at, int $n): int { return __axp_sys(AXP_SYS_GETRANDOM, $at, $n, 0); }
 function_raw sys_wait(int $pid, int $flags): int { return __axp_sys(AXP_SYS_WAIT, $pid, $flags); }
 function_raw sys_kill(int $pid, int $signal): int { return __axp_sys(AXP_SYS_KILL, $pid, $signal); }
@@ -552,6 +578,23 @@ function_raw sys_unlink(string $path, int $flags): int {
 function_raw sys_mkdir(string $path): int { return __axp_sys(AXP_SYS_MKDIR, $path, 0x1ED); }
 
 function test_syscalls() {
+    int $cwd = memory(4096);
+    int $cwd_length = sys_getcwd($cwd, 4096);
+    check("sys getcwd returns UTF-8 bytes and NUL terminator",
+          [$cwd_length > 0, peek8($cwd + $cwd_length)], [true, 0]);
+    check("sys getcwd insufficient buffer -> -ERANGE", sys_getcwd($cwd, 1), -34);
+    int $tty = sys_isatty(1);
+    check("sys isatty returns boolean",
+          [$tty >= 0 && $tty <= 1, sys_isatty(-1)], [true, 0]);
+    int $handles = memory(16);
+    check("sys pipe", sys_pipe($handles), 0);
+    int $reader = peek64($handles);
+    int $writer = peek64($handles + 8);
+    int $pipe_data = memory(16);
+    check("sys pipe transfers bytes",
+          [sys_write($writer, "pipe"), sys_read($reader, $pipe_data, 4), bytes_at($pipe_data, 4)],
+          [4, 4, "pipe"]);
+    check("sys pipe closes", [sys_close($reader), sys_close($writer)], [0, 0]);
     string $path = "unicode-ü.txt";
     int $fd = sys_open($path, 1 | 0x40 | 0x200);
     check("sys openat creates a file", $fd > 2, true);
@@ -607,6 +650,42 @@ function test_time_and_random() {
 function test_filesystem() {
     check("sys mkdir", sys_mkdir("dir"), 0);
     check("sys mkdir existing -> -EEXIST", sys_mkdir("dir"), -17);
+    int $cwd_before_buffer = memory(4096);
+    int $cwd_before_length = sys_getcwd($cwd_before_buffer, 4096);
+    string $cwd_before = bytes_at($cwd_before_buffer, $cwd_before_length);
+    check("sys chdir enters subdirectory", sys_chdir("dir"), 0);
+    int $cwd_inside_buffer = memory(4096);
+    int $cwd_inside_length = sys_getcwd($cwd_inside_buffer, 4096);
+    check("sys chdir changes cwd", $cwd_inside_length > $cwd_before_length, true);
+    check("sys chdir returns to parent", sys_chdir(".."), 0);
+    int $cwd_after_buffer = memory(4096);
+    int $cwd_after_length = sys_getcwd($cwd_after_buffer, 4096);
+    check("sys chdir restores cwd", bytes_at($cwd_after_buffer, $cwd_after_length), $cwd_before);
+    if (is_linux()) {
+        string $component = "";
+        for (int $i = 0; $i < 180; $i++) { $component .= "x"; }
+        int $depth = 0;
+        while ($depth < 7) {
+            if (sys_mkdir($component) != 0) { break; }
+            if (sys_chdir($component) != 0) {
+                sys_unlink($component, 0x200);
+                break;
+            }
+            $depth++;
+        }
+        int $created_depth = $depth;
+        string $long_cwd = getcwd();
+        int $long_length = 0;
+        if ($long_cwd != null) { $long_length = strlen($long_cwd); }
+        while ($depth > 0) {
+            sys_chdir("..");
+            sys_unlink($component, 0x200);
+            $depth--;
+        }
+        check("stdlib getcwd grows beyond 1024 bytes",
+              [$created_depth == 7, $long_length > 1024], [true, true]);
+    }
+    check("sys chdir missing -> -ENOENT", sys_chdir("no-such-directory"), -2);
     int $fd = sys_open("dir/f", 2 | 0x40);
     sys_write($fd, "hello world");
     check("sys lseek to the end", sys_seek($fd, 0, 2), 11);
@@ -937,6 +1016,7 @@ function main() {
     test_calls();
     test_memory();
     test_fibers();
+    test_function_references();
     test_no_leak();
     test_verifier();
     test_verifier_boundaries();

@@ -1,0 +1,6 @@
+function target(): int {
+    return 17;
+}
+
+if (is_function(target)) { echo "function|"; }
+if (!is_function(17)) { echo "not-function\n"; }

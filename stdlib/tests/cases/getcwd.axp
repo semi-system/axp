@@ -1,0 +1,19 @@
+function_raw create_test_dir(string $path): int {
+    return __axp_sys(AXP_SYS_MKDIR, $path, 0x1ED);
+}
+function_raw remove_test_dir(string $path): int {
+    return __axp_sys(AXP_SYS_UNLINK, $path, 0x200);
+}
+
+$cwd = getcwd();
+if ($cwd != null && strlen($cwd) > 0) { echo "cwd ok\n"; }
+$before = $cwd;
+create_test_dir("cwd-subdir");
+$entered = chdir("cwd-subdir");
+$restored = false;
+if ($entered) { $restored = chdir("..") && getcwd() == $before; }
+remove_test_dir("cwd-subdir");
+if ($entered && $restored) { echo "chdir ok\n"; }
+else { echo "chdir failed\n"; }
+if (!isatty(-1)) { echo "isatty ok\n"; }
+else { echo "isatty failed\n"; }

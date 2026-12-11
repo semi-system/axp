@@ -1,0 +1,2 @@
+// error: random_bytes length must be non-negative
+random_bytes(-1);

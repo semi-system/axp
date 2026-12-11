@@ -73,6 +73,10 @@ axp_sys:
     MAC_CASE AXP_SYS_FSTAT,      .fstat
     MAC_CASE AXP_SYS_UNLINK,     .unlink
     MAC_CASE AXP_SYS_MKDIR,      .mkdir
+    MAC_CASE AXP_SYS_GETCWD,     .getcwd
+    MAC_CASE AXP_SYS_PIPE,       .pipe
+    MAC_CASE AXP_SYS_CHDIR,      .chdir
+    MAC_CASE AXP_SYS_ISATTY,     .isatty
     mov     rax, -38                        ; -ENOSYS (URING_*, CLONE3, WAITID)
     jmp     .done
 
@@ -407,6 +411,48 @@ axp_sys:
     mov     rsi, rdx
     call    mkdir
     MAC_INT_RESULT
+.getcwd:                                    ; (UTF-8 buffer, capacity)
+    mov     rdi, rsi
+    mov     rsi, rdx
+    call    getcwd
+    test    rax, rax
+    jz      .getcwd_failed
+    mov     rdi, rax
+    call    strlen
+    dec     rax
+    jmp     .done
+.getcwd_failed:
+    call    mac_errno
+    jmp     .done
+.pipe:                                      ; (u64 handles[2])
+    sub     rsp, 16
+    mov     [rsp], rsi
+    mov     rdi, rsi
+    call    pipe
+    test    eax, eax
+    jnz     .pipe_failed
+    mov     rdx, [rsp]
+    mov     eax, dword [rdx]
+    mov     ecx, dword [rdx + 4]
+    mov     [rdx], rax
+    mov     [rdx + 8], rcx
+    add     rsp, 16
+    xor     eax, eax
+    jmp     .done
+.pipe_failed:
+    add     rsp, 16
+    jmp     .check
+.chdir:
+    mov     rdi, rsi
+    call    chdir
+    MAC_INT_RESULT
+.isatty:
+    mov     edi, esi
+    call    isatty
+    test    eax, eax
+    setnz   al
+    movzx   eax, al
+    jmp     .done
 .check:                                     ; -1 -> canonical -errno
     cmp     rax, -1
     jne     .done

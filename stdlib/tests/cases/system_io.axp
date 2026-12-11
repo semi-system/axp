@@ -1,0 +1,16 @@
+$pipe = pipe_create();
+if ($pipe == null) { echo "pipe failed\n"; }
+else {
+    int $written = fd_write($pipe[1], "pipe data");
+    $read = fd_read($pipe[0], 32);
+    if ($written == 9 && $read == "pipe data") { echo "pipe I/O ok\n"; }
+    else { echo "pipe I/O failed\n"; }
+    if (fd_write($pipe[1], "") == 0 && fd_read($pipe[0], 0) == "") {
+        echo "zero-length I/O ok\n";
+    }
+    fd_close($pipe[1]);
+    if (fd_read($pipe[0], 1) == "") { echo "pipe EOF ok\n"; }
+    fd_close($pipe[0]);
+}
+if (fd_read(-1, 1) == null) { echo "read error ok\n"; }
+if (fd_write(-1, "x") == -1) { echo "write error ok\n"; }

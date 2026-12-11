@@ -1,0 +1,5 @@
+pipe I/O ok
+zero-length I/O ok
+pipe EOF ok
+read error ok
+write error ok

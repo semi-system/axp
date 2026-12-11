@@ -29,6 +29,14 @@ FUNC axp_sys
     b.eq    .Lsys_unlink
     cmp     x0, #AXP_SYS_MKDIR
     b.eq    .Lsys_mkdir
+    cmp     x0, #AXP_SYS_GETCWD
+    b.eq    .Lsys_getcwd
+    cmp     x0, #AXP_SYS_PIPE
+    b.eq    .Lsys_pipe
+    cmp     x0, #AXP_SYS_CHDIR
+    b.eq    .Lsys_chdir
+    cmp     x0, #AXP_SYS_ISATTY
+    b.eq    .Lsys_isatty
     ADDR    x8, axp_sys_table
     ldr     w8, [x8, x0, lsl #2]            // native syscall number
     mov     x9, x0                          // id
@@ -221,6 +229,45 @@ FUNC axp_sys
     mov     x8, #34                         // mkdirat
     svc     #0
     ret
+.Lsys_getcwd:                               // (buffer, capacity) -> bytes excluding NUL
+    mov     x0, x1
+    mov     x1, x2
+    mov     x8, #17                         // getcwd
+    svc     #0
+    tbnz    x0, #63, .Lsys_getcwd_done
+    sub     x0, x0, #1                      // Linux includes the NUL in its result
+.Lsys_getcwd_done:
+    ret
+.Lsys_pipe:                                 // (u64 handles[2])
+    mov     x9, x1
+    mov     x0, x9
+    mov     x1, xzr
+    mov     x8, #59                         // pipe2
+    svc     #0
+    tbnz    x0, #63, .Lsys_pipe_done
+    ldr     w10, [x9]
+    ldr     w11, [x9, #4]
+    str     x10, [x9]
+    str     x11, [x9, #8]
+    mov     x0, xzr
+.Lsys_pipe_done:
+    ret
+.Lsys_chdir:                                // (path)
+    mov     x0, x1
+    mov     x8, #49                         // chdir
+    svc     #0
+    ret
+.Lsys_isatty:                               // ioctl(TCGETS)
+    sub     sp, sp, #64
+    mov     x0, x1
+    mov     x1, #0x5401                     // TCGETS
+    mov     x2, sp
+    mov     x8, #29                         // ioctl
+    svc     #0
+    cmp     x0, #0
+    cset    x0, ge
+    add     sp, sp, #64
+    ret
 
 empty_path:
     .byte   0
@@ -253,6 +300,10 @@ axp_sys_table:
     .word 62        // LSEEK
     .word 0, 0, 0   // FSTAT, UNLINK, MKDIR (handled above)
     .word 0, 0      // CLOCK_REALTIME, SLEEP_NS (handled above)
+    .word 17        // GETCWD
+    .word 59        // PIPE -> pipe2
+    .word 49        // CHDIR
+    .word 29        // ISATTY -> ioctl handler
 .if (. - axp_sys_table) / 4 != AXP_SYS_COUNT
     .error "syscall table does not match spec/sys_ids.inc"
 .endif

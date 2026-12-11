@@ -11,6 +11,10 @@ function_raw __panic($message) {
     __axp_sys(AXP_SYS_EXIT, 1);
 }
 
+function_raw is_function($value): bool {
+    return __axp_tag($value) == AXP_T_FUNC;
+}
+
 // Allocate on the current arena (the default heap, or an `arena { }` block)
 function_raw __alloc(int $bytes): int {
     $heap = __axp_global_get(0);

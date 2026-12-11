@@ -77,3 +77,12 @@ op_ret:
     mov     qword [rdx + FIB_STATE], 1
     mov     rdx, [VM_CTX + CTX_MAIN]
     jmp     vm_resume
+
+align 16
+op_make_func:
+    movsxd  rdx, dword [VM_IP + 4]
+    lea     rdx, [VM_IP + rdx*8]
+    OPERAND eax, 1
+    mov     [VM_REGS + rax + ZVAL_PAYLOAD], rdx
+    mov     qword [VM_REGS + rax + ZVAL_TYPE], AXP_T_FUNC
+    NEXT

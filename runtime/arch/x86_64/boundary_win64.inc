@@ -43,3 +43,4 @@ WIN_THUNK w_uring_submit,   axp_uring_submit
 WIN_THUNK w_uring_wait,     axp_uring_wait
 WIN_THUNK w_vm_run,         axp_vm_run
 WIN_THUNK w_vm_run_ex,      axp_vm_run_ex
+WIN_THUNK w_vm_run_at,      axp_vm_run_at

@@ -575,10 +575,90 @@ axp_sys:
     test    eax, eax
     jz      .failed
     jmp     .zero
+.getcwd:                                    ; UTF-8 output, bytes excluding NUL
+    mov     rax, [rsp + SYS_A2]
+    cmp     rax, 0x7FFFFFFF
+    ja      .invalid
+    xor     ecx, ecx
+    xor     edx, edx
+    call    [GetCurrentDirectoryW]
+    test    eax, eax
+    jz      .failed
+    mov     r13d, eax
+    mov     edx, eax
+    shl     rdx, 1
+    xor     ecx, ecx
+    mov     r8d, MEM_COMMIT_RESERVE
+    mov     r9d, 4                          ; PAGE_READWRITE
+    call    [VirtualAlloc]
+    test    rax, rax
+    jz      .failed
+    mov     r12, rax
+    mov     ecx, r13d
+    mov     rdx, r12
+    call    [GetCurrentDirectoryW]
+    test    eax, eax
+    jz      .getcwd_free_failed
+    mov     ecx, CP_UTF8
+    xor     edx, edx
+    mov     r8, r12
+    mov     r9, -1
+    mov     rax, [rsp + SYS_A1]
+    mov     [rsp + 32], rax
+    mov     rax, [rsp + SYS_A2]
+    mov     [rsp + 40], rax
+    mov     qword [rsp + 48], 0
+    mov     qword [rsp + 56], 0
+    call    [WideCharToMultiByte]
+    test    eax, eax
+    jz      .getcwd_free_failed
+    dec     eax
+    movsxd  r13, eax
+    jmp     .getcwd_free
+.getcwd_free_failed:
+    call    [GetLastError]
+    call    win_errno
+    mov     r13, rax
+.getcwd_free:
+    mov     rcx, r12
+    xor     edx, edx
+    mov     r8d, MEM_RELEASE
+    call    [VirtualFree]
+    mov     rax, r13
+    jmp     .done
+.pipe:                                      ; (u64 handles[2])
+    mov     rcx, [rsp + SYS_A1]
+    lea     rdx, [rcx + 8]
+    xor     r8d, r8d
+    xor     r9d, r9d
+    call    [CreatePipe]
+    test    eax, eax
+    jz      .failed
+    xor     eax, eax
+    jmp     .done
+.chdir:                                     ; (UTF-8 path)
+    mov     r8, [rsp + SYS_A1]
+    call    win_wide_path
+    test    eax, eax
+    jz      .invalid
+    lea     rcx, [rsp + SYS_PATH]
+    call    [SetCurrentDirectoryW]
+    test    eax, eax
+    jz      .failed
+    xor     eax, eax
+    jmp     .done
+.isatty:                                    ; (fd) -> 1 for a console handle
+    mov     rcx, [rsp + SYS_A1]
+    call    win_handle
+    mov     rcx, rax
+    lea     rdx, [rsp + SYS_TMP]
+    call    [GetConsoleMode]
+    test    eax, eax
+    setnz   al
+    movzx   eax, al
+    jmp     .done
 
 .spawn:                                     ; (path, argv, envp)
-    cmp     qword [rsp + SYS_A3], 0         ; custom environments: unsupported
-    jne     .invalid
     call    win_spawn
     jmp     .done
 .wait:                                      ; (pid, flags)
@@ -642,6 +722,10 @@ win_sys_table:                              ; order matches spec/sys_ids.inc
     dq axp_sys.setsockopt, axp_sys.shutdown, axp_sys.clock, axp_sys.getrandom
     dq axp_sys.spawn, axp_sys.wait, axp_sys.lseek, axp_sys.fstat
     dq axp_sys.unlink, axp_sys.mkdir, axp_sys.clock_realtime, axp_sys.sleep_ns
+    dq axp_sys.getcwd
+    dq axp_sys.pipe
+    dq axp_sys.chdir
+    dq axp_sys.isatty
 assert ($ - win_sys_table) / 8 = AXP_SYS_COUNT
 
 win_errors:                                 ; (Windows code, Linux errno)
@@ -649,7 +733,7 @@ win_errors:                                 ; (Windows code, Linux errno)
     dd 80, 17,  183, 17, 87, 22,  487, 22, 109, 32, 232, 32
     dd 145, 39, 267, 20                       ; not empty, not a directory
     dd 10048, 98, 10049, 99, 10061, 111, 10054, 104, 10035, 11, 10022, 22
-    dd 10038, 9, 10057, 107, 0, 0
+    dd 10038, 9, 10057, 107, 122, 34, 0, 0
 
 win_protect:                                ; index = PROT_* (R=1 W=2 X=4)
     db 0x01, 0x02, 0x04, 0x04, 0x20, 0x20, 0x40, 0x40

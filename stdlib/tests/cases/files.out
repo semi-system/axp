@@ -1,6 +1,13 @@
 9
 1|line one
 gone
+empty file round trip
+directory read error handled
 1|1
 2|1|1
 ok
+reversed random range rejected
+oversized random range rejected
+2^63 range supported
+full integer range supported
+random samples stay in range

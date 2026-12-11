@@ -9,7 +9,7 @@
 #include "hal_regs.inc"
 
 .equ VM_ROOT_ARENA, 1 << 16
-.equ VM_SAVE_FRAME, 96              // x29, x30, x19-x28
+.equ VM_SAVE_FRAME, 112             // x29, x30, x19-x28, optional entry
 
 .text
 
@@ -31,7 +31,10 @@
 FUNC axp_vm_run
     mov     x2, #0
     mov     x3, #0
+    mov     x4, #0
 FUNC axp_vm_run_ex
+    mov     x4, #0
+FUNC axp_vm_run_at
     stp     x29, x30, [sp, #-VM_SAVE_FRAME]!
     mov     x29, sp
     stp     x19, x20, [sp, #16]
@@ -39,6 +42,7 @@ FUNC axp_vm_run_ex
     stp     x23, x24, [sp, #48]
     stp     x25, x26, [sp, #64]
     stp     x27, x28, [sp, #80]
+    str     x4, [sp, #96]
 
     mov     x25, x0                         // image
     mov     x26, x1                         // len
@@ -67,6 +71,10 @@ FUNC axp_vm_run_ex
     mov     VCTX, x0
     str     x27, [VCTX, #CTX_IO]
     str     x28, [VCTX, #CTX_IO_COUNT]
+    str     x25, [VCTX, #CTX_IMAGE]
+    str     x26, [VCTX, #CTX_IMAGE_LEN]
+    ldr     x9, [sp, #96]
+    str     x9, [VCTX, #CTX_ENTRY]
 
     mov     x0, VARENA                      // fresh pages: all null
     mov     x1, #(AXP_GLOBAL_COUNT * ZVAL_SIZE)
@@ -110,6 +118,22 @@ FUNC axp_vm_run_ex
 
     ldr     w0, [x25, #AXBC_H_CODE_OFF]
     add     VIP, x25, x0
+    ldr     x9, [VCTX, #CTX_ENTRY]
+    cbz     x9, .Lmain_entry
+    ldr     w10, [x25, #AXBC_H_CODE_OFF]
+    add     x10, x25, x10                   // code start
+    cmp     x9, x10
+    b.lo    vm_err_format
+    ldr     w11, [x25, #AXBC_H_CODE_COUNT]
+    lsl     x11, x11, #3
+    add     x11, x10, x11                   // code end
+    cmp     x9, x11
+    b.hs    vm_err_format
+    sub     x12, x9, x10
+    tst     x12, #(AXP_INS_SIZE - 1)
+    b.ne    vm_err_format
+    mov     VIP, x9
+.Lmain_entry:
     ADDR    VJT, vm_jump_table
     DISPATCH
 
@@ -153,6 +177,10 @@ vm_leave:
     ldp     x29, x30, [sp], #VM_SAVE_FRAME
     ret
 
+vm_err_format:
+    mov     x0, #AXP_ERR_FORMAT
+    b       vm_leave
+
 #include "verify.inc"
 #include "ops_math.inc"
 #include "ops_ctrl.inc"
@@ -176,7 +204,7 @@ vm_leave:
 #ifdef _WIN32
 // Export list of libaxp.dll
 .section .drectve,"yn"
-.ascii " -export:axp_vm_run -export:axp_vm_run_ex -export:axp_sys"
+.ascii " -export:axp_vm_run -export:axp_vm_run_ex -export:axp_vm_run_at -export:axp_sys"
 .ascii " -export:axp_arena_create -export:axp_arena_alloc"
 .ascii " -export:axp_arena_reset -export:axp_arena_destroy"
 .ascii " -export:axp_fiber_switch -export:axp_fiber_make -export:__axp_ffi"

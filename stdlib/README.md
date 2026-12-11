@@ -123,11 +123,33 @@ Each `arena { }` block maps and unmaps its own memory (two system calls), so avo
 | Arrays | `count`, `has`, `keys`, `array_pop`; syntax `[1, 2]`, `["k" => v]`, `$a[$i]`, `$a[] = v` |
 | Types | `is_int`, `is_float`, `is_bool`, `is_string`, `is_array`, `is_null` |
 | Math | `abs`, `min`, `max`, `pow` |
-| System | `args`, `println`, `exit`, `time_ns`, `random_int`, `file_get_contents`, `file_put_contents`, `unlink` |
+| System | `args`, `println`, `exit`, `time_ns`, `getcwd`, `chdir`, `isatty`, `fd_read`, `fd_write`, `fd_close`, `pipe_create`, `process_start`, `process_wait`, `process_kill`, `random_int`, `file_get_contents`, `file_put_contents`, `unlink` |
 | PHP-compatible utilities | string/array helpers, JSON, base64/SHA-256/CRC32, BCMath, UTF-8 helpers, and simple XML parsing |
 | Network / HTTP | `tcp_listen`, `tcp_accept`, `tcp_read`, `tcp_write`, `http_parse_request`, `http_response`, `http_json` |
 
 `args()` returns `[runner, image, argument...]`.
+
+`getcwd()` returns the current directory or `null` on failure, growing its
+buffer for paths up to 128 KiB.
+
+`fd_read(fd, limit)` returns an empty string at EOF and `null` on error;
+`fd_read` and `fd_write` retry interrupted operations, and `fd_write` also
+retries partial writes before returning the byte count or `-1`.
+`pipe_create()` returns `[read_fd, write_fd]`. `process_start(argv, env)` expects
+the executable path in `argv[0]` and returns a PID or negative error. `env` may
+be a list of `KEY=value` strings; keys use ASCII letters, digits and underscore,
+are sorted case-insensitively, and duplicates are rejected. Supplying it gives
+the child exactly that environment. If omitted or `null`, the target's native
+default applies (which is not portable); use an explicit list for portability.
+Use `process_wait(pid, true)` for a nonblocking check and
+`process_kill(pid, signal)` to terminate it.
+
+`file_get_contents(path)` reads regular files and returns `null` on open,
+metadata, or read errors; it may return a shorter string if the file is
+truncated while being read.
+`random_int(low, high)` is uniform over its inclusive range and returns `null`
+for reversed ranges or spans wider than `2^63`, except the complete signed
+64-bit range.
 
 ## HTTP server quick start
 

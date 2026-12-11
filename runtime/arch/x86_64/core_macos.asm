@@ -49,6 +49,11 @@ extrn fstat64
 extrn unlink
 extrn rmdir
 extrn mkdir
+extrn getcwd
+extrn strlen
+extrn pipe
+extrn chdir
+extrn isatty
 
 TEXT_SECTION
 include 'core_body.inc'

@@ -35,8 +35,12 @@ AXP_SYS_UNLINK        = 26      ; (path, flags); flags 0x200 = directory
 AXP_SYS_MKDIR         = 27      ; (path, mode)
 AXP_SYS_CLOCK_REALTIME = 28     ; () -> nanoseconds since the Unix epoch
 AXP_SYS_SLEEP_NS      = 29      ; (duration in nanoseconds) -> 0 or -errno
+AXP_SYS_GETCWD        = 30      ; (path buffer, capacity) -> bytes excluding NUL
+AXP_SYS_PIPE          = 31      ; (u64 handles[2]) -> 0 or -errno
+AXP_SYS_CHDIR         = 32      ; (path) -> 0 or -errno
+AXP_SYS_ISATTY        = 33      ; (fd) -> 1 if terminal, otherwise 0
 
-AXP_SYS_COUNT         = 30
+AXP_SYS_COUNT         = 34
 AXP_SYS_MAX_ARGS      = 6
 
 ; Result of AXP_SYS_FSTAT

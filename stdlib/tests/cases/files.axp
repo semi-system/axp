@@ -4,7 +4,13 @@ echo file_exists($path), "|";
 echo file_get_contents($path);
 unlink($path);
 if (file_get_contents($path) == null && !file_exists($path)) { echo "gone\n"; }
+if (file_put_contents("axp_empty_file.txt", "") == 0 &&
+    file_get_contents("axp_empty_file.txt") == "") {
+    echo "empty file round trip\n";
+}
+unlink("axp_empty_file.txt");
 mkdir("axp_test_dir");
+if (file_get_contents("axp_test_dir") == null) { echo "directory read error handled\n"; }
 echo file_exists("axp_test_dir"), "|", rmdir("axp_test_dir"), "\n";
 array $highres = hrtime(false);
 echo count($highres), "|", $highres[0] > 0, "|", time() > 1700000000, "\n";
@@ -12,3 +18,19 @@ usleep(1000);
 int $start = time_ns();
 $r = random_int(5, 7);
 if ($r >= 5 && $r <= 7 && time_ns() >= $start) { echo "ok\n"; }
+if (random_int(7, 5) == null) { echo "reversed random range rejected\n"; }
+if (random_int(-9223372036854775807 - 1, 0) == null) {
+    echo "oversized random range rejected\n";
+}
+int $minimum = -9223372036854775807 - 1;
+int $half_range = random_int($minimum, -1);
+if ($half_range >= $minimum && $half_range <= -1) { echo "2^63 range supported\n"; }
+if (is_int(random_int(-9223372036854775807 - 1, 9223372036854775807))) {
+    echo "full integer range supported\n";
+}
+bool $bounded = true;
+for (int $i = 0; $i < 128; $i++) {
+    int $sample = random_int(-3, 4);
+    if ($sample < -3 || $sample > 4) { $bounded = false; }
+}
+if ($bounded) { echo "random samples stay in range\n"; }

@@ -88,6 +88,8 @@ axbc_verify:
     b.eq    .Lv_target
     cmp     w3, #OP_CALL
     b.eq    .Lv_target
+    cmp     w3, #OP_MAKE_FUNC
+    b.eq    .Lv_target
     cmp     w3, #OP_ARENA_RESET
     b.eq    .Lv_reset
     cmp     w3, #OP_MEM_LOAD

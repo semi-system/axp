@@ -59,7 +59,10 @@ CTX_MAIN            = 24        ; root fiber
 CTX_IO              = 32        ; zval* from the host (may be 0)
 CTX_IO_COUNT        = 40
 CTX_GLOBALS         = 48        ; zval[AXP_GLOBAL_COUNT]
-CTX_SIZE            = 56
+CTX_IMAGE           = 56        ; original AXBC image
+CTX_IMAGE_LEN       = 64
+CTX_ENTRY           = 72        ; 0 = main entry, otherwise validated code pointer
+CTX_SIZE            = 80
 
 ; --- VM fiber ----------------------------------------------------------------
 FIB_IP              = 0

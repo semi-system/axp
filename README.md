@@ -32,11 +32,15 @@ A general-purpose programming language built as three layers. **Layer 1** is the
 
 Bytecode sees one ABI on every OS: syscall IDs, flag values, `errno` numbers, `sockaddr` layout and the `FSTAT` result follow `spec/sys_ids.inc` (Linux values).
 
-- **Files:** `OPENAT`, `READ`, `WRITE`, `CLOSE`, `LSEEK`, `FSTAT`, `UNLINK`, `MKDIR`
+- **Files:** `OPENAT`, `READ`, `WRITE`, `CLOSE`, `PIPE`, `LSEEK`, `FSTAT`, `UNLINK`, `MKDIR`, `GETCWD`, `CHDIR`
 - **Network:** `SOCKET`, `BIND`, `LISTEN`, `ACCEPT`, `CONNECT`, `SETSOCKOPT`, `SHUTDOWN`
 - **Processes:** `SPAWN`, `WAIT`, `KILL`, `EXIT`
-- **Other:** `MMAP`, `MUNMAP`, `MPROTECT`, `CLOCK_MONOTONIC`, `GETRANDOM`
+- **Other:** `MMAP`, `MUNMAP`, `MPROTECT`, `CLOCK_MONOTONIC`, `GETRANDOM`, `ISATTY`
 - **Async ring operations** (`axp_uring_*`, io_uring opcode numbers): `READ`, `WRITE`, `ACCEPT`, `CONNECT`, `TIMEOUT`
+
+`GETCWD(buffer, capacity)` writes the current directory, NUL-terminates it, and returns the byte length excluding the NUL. POSIX targets return native path bytes; Windows converts the path to UTF-8. It returns `-ERANGE` when the output buffer is too small and `-ENAMETOOLONG` if a Windows working directory exceeds the runtime's conversion scratch capacity.
+
+`PIPE(handles)` creates a blocking byte pipe and stores its read and write handles as two 64-bit values. Close both handles with `CLOSE`; writes become available to reads on the same pipe.
 
 Platform differences: `SPAWN` with `envp` 0 gives an empty environment on Linux and macOS, and inherits the parent environment on Windows (which rejects a custom one). `IPv6` socket addresses are translated but not tested.
 
@@ -111,6 +115,7 @@ Pushes to `main` automatically build the portable bundles and publish a GitHub R
 |---|---|
 | `axp_vm_run(image, len)` | Run bytecode; returns the exit code or `AXP_ERR_*` |
 | `axp_vm_run_ex(image, len, io, n)` | Same, loading `io[0..n)` into `R0..` and copying it back on HALT |
+| `axp_vm_run_at(image, len, io, n, entry)` | Same, starting at an aligned instruction inside the verified code section |
 | `axp_sys(id, a1..a6)` | Logical syscall |
 | `axp_arena_create/alloc/reset/destroy` | Bump arena |
 | `axp_fiber_make/switch` | Native fibers |
@@ -124,7 +129,7 @@ The verifier only rejects structurally invalid bytecode. It is **not a sandbox**
 
 ## Layout
 
-- `spec/`: ABI layout, the 42 opcodes (with semantics), logical syscall IDs
+- `spec/`: ABI layout, the 43 opcodes (with semantics), logical syscall IDs
 - `runtime/arch/x86_64/` (FASM), `runtime/arch/arm64/` (GNU/clang assembler): CPU and OS specific code (`sys_*`, `io_*`, `fiber_*`, `ffi_*`)
 - The two architecture directories are separate implementations of the same behavior (`verify.inc`, `io_iocp.inc`, `io_kqueue.inc`, `uring.inc`, ...). Change both together and add a case to the shared `tests/layer1/test_vm.py`.
 - `tests/layer1/`: runners, hand-written bytecode, the test suite in AXP

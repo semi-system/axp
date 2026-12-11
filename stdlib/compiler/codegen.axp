@@ -38,6 +38,7 @@ function g_tag_of(array $f, $type) {
     if ($type == "bool") { return k($f, "AXP_T_BOOL"); }
     if ($type == "string") { return k($f, "AXP_T_STR"); }
     if ($type == "buf") { return k($f, "AXP_T_PTR"); }
+    if ($type == "function") { return k($f, "AXP_T_FUNC"); }
     return k($f, "AXP_T_ARRAY");
 }
 
@@ -708,6 +709,10 @@ function g_expression(array $f, array $node, int $destination) {
         $fn = $f["fn"];
         $p = $f["p"];
         string $constant = $node[2];
+        if (has($p["functions"], $constant)) {
+            g_emit($f, "MAKE_FUNC", $destination, 0, 0, g_reference($f, $constant));
+            return "function";
+        }
         if (!($fn[5] && substr($constant, 0, 4) == "AXP_" && has($p["k"], $constant))) {
             g_fail($f, "unknown constant " . $constant);
         }

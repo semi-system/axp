@@ -42,7 +42,8 @@ section '.idata' import data readable writeable
         VirtualAlloc, VirtualFree, VirtualProtect, FlushInstructionCache, \
         CreateFileW, CreateFileMappingW, MapViewOfFile, UnmapViewOfFile, \
         ReadFile, WriteFile, CloseHandle, GetStdHandle, GetLastError, \
-        MultiByteToWideChar, ExitProcess, OpenProcess, TerminateProcess, \
+        MultiByteToWideChar, WideCharToMultiByte, GetCurrentDirectoryW, \
+        CreatePipe, SetCurrentDirectoryW, GetConsoleMode, ExitProcess, OpenProcess, TerminateProcess, \
         CreateIoCompletionPort, GetQueuedCompletionStatus, CancelIoEx, \
         QueryPerformanceCounter, QueryPerformanceFrequency, GetSystemTimeAsFileTime, \
         Sleep, SetFilePointerEx, \
@@ -80,6 +81,7 @@ section '.edata' export data readable
         'axp_uring_submit', w_uring_submit, \
         'axp_uring_wait', w_uring_wait, \
         'axp_vm_run', w_vm_run, \
+        'axp_vm_run_at', w_vm_run_at, \
         'axp_vm_run_ex', w_vm_run_ex
 
 section '.reloc' fixups data readable discardable

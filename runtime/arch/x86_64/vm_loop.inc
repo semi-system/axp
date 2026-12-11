@@ -107,7 +107,7 @@ vm_jump_table:
     dq op_mod_i64, op_and_i64, op_or_i64, op_xor_i64
     dq op_shl_i64, op_shr_i64, op_sar_i64, op_i2f, op_f2i
     dq op_atomic_load, op_atomic_store, op_atomic_cas
-    dq op_tag, op_global
+    dq op_tag, op_global, op_make_func
 assert ($ - vm_jump_table) / 8 = AXP_OP_COUNT
 
 TEXT_SECTION

@@ -54,6 +54,10 @@ FUNC axp_sys
     SYS_CASE AXP_SYS_FSTAT,      .Lm_fstat
     SYS_CASE AXP_SYS_UNLINK,     .Lm_unlink
     SYS_CASE AXP_SYS_MKDIR,      .Lm_mkdir
+    SYS_CASE AXP_SYS_GETCWD,     .Lm_getcwd
+    SYS_CASE AXP_SYS_PIPE,       .Lm_pipe
+    SYS_CASE AXP_SYS_CHDIR,      .Lm_chdir
+    SYS_CASE AXP_SYS_ISATTY,     .Lm_isatty
     mov     x0, #-38                        // -ENOSYS (URING_*, CLONE3, WAITID)
     b       .Lm_done
 
@@ -370,6 +374,38 @@ FUNC axp_sys
     mov     x1, x2
     bl      _mkdir
     b       .Lm_int
+.Lm_getcwd:                                 // (UTF-8 buffer, capacity)
+    mov     x0, x1
+    mov     x1, x2
+    bl      _getcwd
+    cbz     x0, 1f
+    mov     x1, x0
+    bl      _strlen
+    sub     x0, x0, #1
+    b       .Lm_done
+1:  bl      mac_errno
+    b       .Lm_done
+.Lm_pipe:                                   // (u64 handles[2])
+    mov     x19, x1
+    mov     x0, x1
+    bl      _pipe
+    cbnz    w0, .Lm_int
+    ldr     w9, [x19]
+    ldr     w10, [x19, #4]
+    str     x9, [x19]
+    str     x10, [x19, #8]
+    mov     x0, xzr
+    b       .Lm_done
+.Lm_chdir:
+    mov     x0, x1
+    bl      _chdir
+    b       .Lm_int
+.Lm_isatty:
+    mov     w0, w1
+    bl      _isatty
+    cmp     w0, #0
+    cset    w0, ne
+    b       .Lm_done
 // x0 = -errno (Linux numbering)
 mac_errno:
     stp     x29, x30, [sp, #-16]!

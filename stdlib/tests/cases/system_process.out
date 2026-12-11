@@ -1,0 +1,7 @@
+process start/wait ok
+empty argv rejected
+empty executable rejected
+nul argument rejected
+explicit child environment accepted
+invalid environment rejected
+process kill/wait ok

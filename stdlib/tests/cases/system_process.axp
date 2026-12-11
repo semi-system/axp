@@ -1,0 +1,29 @@
+$argv = args();
+if (count($argv) > 2 && $argv[2] == "child") {
+    if (count($argv) == 4 && $argv[3] == "two words") { exit(7); }
+    exit(6);
+}
+if (count($argv) > 2 && $argv[2] == "spin") {
+    while (true) { }
+}
+
+$pid = process_start([$argv[0], $argv[1], "child", "two words"]);
+if ($pid > 0 && process_wait($pid) == 7) { echo "process start/wait ok\n"; }
+else { echo "process start/wait failed\n"; }
+if (process_start([]) == -22) { echo "empty argv rejected\n"; }
+if (process_start([""]) == -22) { echo "empty executable rejected\n"; }
+if (process_start([$argv[0], $argv[1], "child", "bad\0arg"]) == -22) {
+    echo "nul argument rejected\n";
+}
+$pid = process_start([$argv[0], $argv[1], "child", "two words"], ["AXP_TEST=value"]);
+if ($pid > 0 && process_wait($pid) == 7) { echo "explicit child environment accepted\n"; }
+if (process_start([$argv[0]], ["INVALID"]) == -22 &&
+    process_start([$argv[0]], ["NAME=one", "name=two"]) == -22 &&
+    process_start([$argv[0]], ["NA\0ME=value"]) == -22) {
+    echo "invalid environment rejected\n";
+}
+$pid = process_start([$argv[0], $argv[1], "spin"]);
+if ($pid > 0 && process_wait($pid, true) == -11 &&
+    process_kill($pid, 9) && process_wait($pid) == 137) {
+    echo "process kill/wait ok\n";
+}

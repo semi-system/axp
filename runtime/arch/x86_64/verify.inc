@@ -89,6 +89,8 @@ axbc_verify:
     je      .target
     cmp     eax, OP_CALL
     je      .target
+    cmp     eax, OP_MAKE_FUNC
+    je      .target
     cmp     eax, OP_ARENA_RESET
     je      .reset
     cmp     eax, OP_MEM_LOAD

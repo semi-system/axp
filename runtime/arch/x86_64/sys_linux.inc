@@ -25,6 +25,14 @@ axp_sys:
     je      .unlink
     cmp     rdi, AXP_SYS_MKDIR
     je      .mkdir
+    cmp     rdi, AXP_SYS_GETCWD
+    je      .getcwd
+    cmp     rdi, AXP_SYS_PIPE
+    je      .pipe
+    cmp     rdi, AXP_SYS_CHDIR
+    je      .chdir
+    cmp     rdi, AXP_SYS_ISATTY
+    je      .isatty
     lea     rax, [axp_sys_table]
     mov     eax, dword [rax + rdi*4]        ; native syscall number
     mov     rdi, rsi
@@ -189,6 +197,47 @@ axp_sys:
     mov     rdi, -100
     syscall
     ret
+.getcwd:                                    ; (buffer, capacity) -> bytes excluding NUL
+    mov     eax, 79                         ; getcwd
+    mov     rdi, rsi
+    mov     rsi, rdx
+    syscall
+    test    rax, rax
+    js      .getcwd_done
+    dec     rax                             ; Linux includes the NUL in its result
+.getcwd_done:
+    ret
+.pipe:                                      ; (u64 handles[2])
+    mov     rdi, rsi
+    xor     esi, esi
+    mov     eax, 293                        ; pipe2
+    syscall
+    test    rax, rax
+    js      .pipe_done
+    mov     eax, dword [rdi]
+    mov     ecx, dword [rdi + 4]
+    mov     [rdi], rax
+    mov     [rdi + 8], rcx
+    xor     eax, eax
+.pipe_done:
+    ret
+.chdir:                                     ; (path)
+    mov     eax, 80                         ; chdir
+    mov     rdi, rsi
+    syscall
+    ret
+.isatty:                                    ; ioctl(TCGETS) detects terminals without libc
+    sub     rsp, 64
+    mov     eax, 16                         ; ioctl
+    mov     rdi, rsi
+    mov     esi, 0x5401                     ; TCGETS
+    mov     rdx, rsp
+    syscall
+    test    rax, rax
+    setns   al
+    movzx   eax, al
+    add     rsp, 64
+    ret
 
 empty_path  db 0
 ; Order MUST match spec/sys_ids.inc
@@ -220,4 +269,8 @@ axp_sys_table:
     dd 8        ; LSEEK
     dd 0, 0, 0  ; FSTAT, UNLINK, MKDIR (handled above)
     dd 0, 0     ; CLOCK_REALTIME, SLEEP_NS (handled above)
+    dd 79       ; GETCWD
+    dd 293      ; PIPE -> pipe2
+    dd 80       ; CHDIR
+    dd 16       ; ISATTY -> ioctl handler
 assert ($ - axp_sys_table) / 4 = AXP_SYS_COUNT

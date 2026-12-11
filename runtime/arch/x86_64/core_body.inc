@@ -22,7 +22,9 @@ include 'mem_arena.inc'
 axp_vm_run:
     xor     edx, edx
     xor     ecx, ecx
+    xor     r8d, r8d
 axp_vm_run_ex.entry:
+    push    r8                              ; optional code entry
     push    rbx
     push    rbp
     push    r12
@@ -60,6 +62,10 @@ axp_vm_run_ex.entry:
     mov     VM_CTX, rax
     mov     [VM_CTX + CTX_IO], rbp
     mov     [VM_CTX + CTX_IO_COUNT], r14
+    mov     [VM_CTX + CTX_IMAGE], r12
+    mov     [VM_CTX + CTX_IMAGE_LEN], r13
+    mov     rax, [rsp + 48]                 ; saved optional entry
+    mov     [VM_CTX + CTX_ENTRY], rax
 
     mov     rdi, VM_ARENA                   ; fresh pages: all null
     mov     esi, AXP_GLOBAL_COUNT * ZVAL_SIZE
@@ -113,6 +119,24 @@ axp_vm_run_ex.entry:
     mov     VM_IP, r12
     mov     eax, dword [r12 + AXBC_H_CODE_OFF]
     add     VM_IP, rax
+    mov     rdx, [VM_CTX + CTX_ENTRY]
+    test    rdx, rdx
+    jz      .main_entry
+    mov     eax, dword [r12 + AXBC_H_CODE_OFF]
+    lea     rcx, [r12 + rax]
+    cmp     rdx, rcx
+    jb      vm_err_format
+    mov     eax, dword [r12 + AXBC_H_CODE_COUNT]
+    shl     rax, 3
+    add     rax, rcx
+    cmp     rdx, rax
+    jae     vm_err_format
+    mov     rax, rdx
+    sub     rax, rcx
+    test    al, AXP_INS_SIZE - 1
+    jnz     vm_err_format
+    mov     VM_IP, rdx
+.main_entry:
     lea     VM_JT, [vm_jump_table]
     DISPATCH
 
@@ -146,10 +170,21 @@ vm_leave:
     pop     r12
     pop     rbp
     pop     rbx
+    add     rsp, 8                          ; saved optional entry
     ret
 
 axp_vm_run_ex:
+    xor     r8d, r8d
     jmp     axp_vm_run_ex.entry
+
+; int64 axp_vm_run_at(image, len, io, n, entry)
+; `entry` must be an aligned instruction inside the image code section.
+axp_vm_run_at:
+    jmp     axp_vm_run_ex.entry
+
+vm_err_format:
+    mov     rax, AXP_ERR_FORMAT
+    jmp     vm_leave
 
 include 'verify.inc'
 include 'ops_math.inc'

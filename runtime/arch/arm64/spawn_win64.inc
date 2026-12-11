@@ -8,7 +8,11 @@
 
 .equ SP_INFO,    16
 .equ SP_STARTUP, 40
-.equ SP_LOCALS,  144
+.equ SP_ENV_PTR, 144
+.equ SP_LOCALS,  160
+.equ SP_ENV_BLOCK, (SPAWN_LINE_MAX * 3 + PATH_CHARS * 2)
+.equ SP_ENV_CAPACITY, 32767
+.equ CREATE_UNICODE_ENVIRONMENT, 0x400
 
 .macro SPAWN_ENTER
     stp     x29, x30, [sp, #-80]!
@@ -42,6 +46,7 @@ win_spawn:
     SPAWN_ENTER
     mov     x19, x0                         // path
     mov     x20, x1                         // argv
+    str     x2, [sp, #SP_ENV_PTR]
     ADDR    x21, spawn_table                // claim a free slot
     mov     w9, #SPAWN_SLOTS
     mov     x11, #-1
@@ -131,6 +136,33 @@ win_spawn:
     bl      MultiByteToWideChar
     cbz     w0, .Lsp_bad_text
 
+    ldr     x23, [sp, #SP_ENV_PTR]
+    cbz     x23, .Lsp_inherit_environment
+    mov     w25, #SP_ENV_CAPACITY
+    mov     x9, #SP_ENV_BLOCK
+    add     x24, x22, x9
+.Lsp_environment_loop:
+    ldr     x26, [x23]
+    cbz     x26, .Lsp_environment_done
+    mov     w0, #CP_UTF8
+    mov     w1, #0
+    mov     x2, x26
+    mov     w3, #-1
+    mov     x4, x24
+    mov     w5, w25
+    bl      MultiByteToWideChar
+    cbz     w0, .Lsp_bad_text
+    add     x24, x24, x0, lsl #1
+    sub     w25, w25, w0
+    add     x23, x23, #8
+    b       .Lsp_environment_loop
+.Lsp_environment_done:
+    mov     x23, #1
+    b       .Lsp_environment_ready
+.Lsp_inherit_environment:
+    mov     x23, #0
+.Lsp_environment_ready:
+
     mov     x9, #0                          // zero the frame
 8:  str     xzr, [sp, x9]
     add     x9, x9, #8
@@ -150,6 +182,11 @@ win_spawn:
     mov     w4, #1                          // inherit handles
     mov     w5, #0
     mov     x6, #0                          // environment
+    cbz     x23, .Lsp_environment_argument
+    mov     w5, #CREATE_UNICODE_ENVIRONMENT
+    mov     x9, #SP_ENV_BLOCK
+    add     x6, x22, x9
+.Lsp_environment_argument:
     mov     x7, #0                          // directory
     bl      CreateProcessW
     cbz     w0, .Lsp_create_failed

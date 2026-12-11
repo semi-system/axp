@@ -62,6 +62,17 @@ op_halt:
     ldrb    w0, [x0]
     b       vm_finish
 
+.balign 16
+op_make_func:
+    ldrsw   x11, [VIP, #4]
+    add     x11, VIP, x11, lsl #3
+    RADDR   0, 1
+    str     x11, [x0, #ZVAL_PAYLOAD]
+    mov     w1, #AXP_T_FUNC
+    str     w1, [x0, #ZVAL_TYPE]
+    str     wzr, [x0, #ZVAL_AUX]
+    NEXT
+
 vm_err_nomem:
     mov     x0, #AXP_ERR_NOMEM
     b       vm_leave
@@ -96,7 +107,7 @@ vm_jump_table:
     .quad op_mod_i64, op_and_i64, op_or_i64, op_xor_i64
     .quad op_shl_i64, op_shr_i64, op_sar_i64, op_i2f, op_f2i
     .quad op_atomic_load, op_atomic_store, op_atomic_cas
-    .quad op_tag, op_global
+    .quad op_tag, op_global, op_make_func
 #ifdef __ELF__
 .if (. - vm_jump_table) / 8 != AXP_OP_COUNT
     .error "jump table does not match spec/isa.inc"

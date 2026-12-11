@@ -19,25 +19,233 @@ function_raw time_ns(): int {
     return __axp_sys(AXP_SYS_CLOCK_MONOTONIC);
 }
 
-// random integer in [low, high]
-function_raw random_int(int $low, int $high): int {
+// current working directory, or null when unavailable
+function_raw getcwd() {
+    int $capacity = 1024;
+    while ($capacity <= 131072) {
+        int $buffer = __alloc($capacity);
+        int $length = __axp_sys(AXP_SYS_GETCWD, $buffer, $capacity);
+        if ($length > 0) { return __make_string($buffer, $length); }
+        if ($length != -34 && $length != -36) { return null; }
+        $capacity *= 2;
+    }
+    return null;
+}
+
+function_raw chdir(string $path): bool {
+    return __axp_sys(AXP_SYS_CHDIR, $path) == 0;
+}
+
+function_raw isatty(int $fd): bool {
+    return __axp_sys(AXP_SYS_ISATTY, $fd) != 0;
+}
+
+// Read up to max_bytes from a file descriptor; null signals an I/O error.
+function_raw fd_read(int $fd, int $max_bytes) {
+    if ($max_bytes < 0) { return null; }
+    if ($max_bytes == 0) { return ""; }
+    if ($max_bytes == 9223372036854775807) { return null; }
+    int $buffer = __alloc($max_bytes + 1);
+    int $length = 0;
+    while (true) {
+        $length = __axp_sys(AXP_SYS_READ, $fd, $buffer, $max_bytes);
+        if ($length != -4) { break; }
+    }
+    if ($length < 0) { return null; }
+    return __make_string($buffer, $length);
+}
+
+// Write a complete string; return -1 if the descriptor stops accepting data.
+function_raw fd_write(int $fd, string $data): int {
+    int $length = __axp_len($data);
+    int $source = __axp_as_int($data);
+    int $done = 0;
+    while ($done < $length) {
+        int $written = __axp_sys(AXP_SYS_WRITE, $fd, $source + $done, $length - $done);
+        if ($written == -4) { continue; }
+        if ($written <= 0) { return -1; }
+        if ($written > $length - $done) { return -1; }
+        $done += $written;
+    }
+    return $done;
+}
+
+function_raw fd_close(int $fd): bool {
+    return __axp_sys(AXP_SYS_CLOSE, $fd) == 0;
+}
+
+function_raw pipe_create() {
+    int $handles = __alloc(16);
+    if ($handles == 0) { return null; }
+    if (__axp_sys(AXP_SYS_PIPE, $handles) != 0) { return null; }
+    return [__axp_mem_load($handles, AXP_W64),
+            __axp_mem_load($handles + 8, AXP_W64)];
+}
+
+function_raw __system_c_string(string $value): int {
+    int $length = __axp_len($value);
+    if ($length == 9223372036854775807) { return -12; }
+    int $source = __axp_as_int($value);
+    int $copy = __alloc($length + 1);
+    if ($copy == 0) { return -12; }
+    int $i = 0;
+    while ($i < $length) {
+        int $byte = __axp_mem_load($source + $i, AXP_W8);
+        if ($byte == 0) { return -22; }
+        __axp_mem_store($copy + $i, AXP_W8, $byte);
+        $i++;
+    }
+    __axp_mem_store($copy + $length, AXP_W8, 0);
+    return $copy;
+}
+
+function_raw __system_env_valid(string $entry): bool {
+    int $length = __axp_len($entry);
+    if ($length < 2) { return false; }
+    int $source = __axp_as_int($entry);
+    for (int $i = 0; $i < $length; $i++) {
+        int $byte = __axp_mem_load($source + $i, AXP_W8);
+        if ($byte == 61) { return $i > 0; }
+        bool $letter = ($byte >= 65 && $byte <= 90) || ($byte >= 97 && $byte <= 122);
+        if ($i == 0) {
+            if (!$letter && $byte != 95) { return false; }
+        } else if (!$letter && $byte != 95 && ($byte < 48 || $byte > 57)) {
+            return false;
+        }
+    }
+    return false;
+}
+
+function_raw __system_env_name_compare(int $left, int $right): int {
+    int $offset = 0;
+    while (true) {
+        int $a = __axp_mem_load($left + $offset, AXP_W8);
+        int $b = __axp_mem_load($right + $offset, AXP_W8);
+        if ($a == 61 || $a == 0) { $a = 0; }
+        else if ($a >= 65 && $a <= 90) { $a += 32; }
+        if ($b == 61 || $b == 0) { $b = 0; }
+        else if ($b >= 65 && $b <= 90) { $b += 32; }
+        if ($a < $b) { return -1; }
+        if ($a > $b) { return 1; }
+        if ($a == 0) { return 0; }
+        $offset++;
+    }
+    return 0;
+}
+
+// argv[0] is the executable path. Pass env as ["KEY=value", ...] for a
+// portable explicit environment; null preserves the target's native default.
+function_raw process_start(array $arguments, $environment = null): int {
+    int $count = count($arguments);
+    if ($count == 0) { return -22; }
+    if (!is_string($arguments[0]) || __axp_len($arguments[0]) == 0) { return -22; }
+    int $argv = __alloc(($count + 1) * 8);
+    if ($argv == 0) { return -12; }
+    for (int $i = 0; $i < $count; $i++) {
+        if (!is_string($arguments[$i])) { return -22; }
+        int $argument = __system_c_string($arguments[$i]);
+        if ($argument < 0) { return $argument; }
+        __axp_mem_store($argv + $i * 8, AXP_W64, $argument);
+    }
+    __axp_mem_store($argv + $count * 8, AXP_W64, 0);
+    int $envp = 0;
+    if (__axp_tag($environment) != AXP_T_NULL) {
+        if (!is_array($environment)) { return -22; }
+        int $env_count = count($environment);
+        $envp = __alloc(($env_count + 1) * 8);
+        for (int $j = 0; $j < $env_count; $j++) {
+            if (!is_string($environment[$j]) || !__system_env_valid($environment[$j])) {
+                return -22;
+            }
+            int $variable = __system_c_string($environment[$j]);
+            if ($variable < 0) { return $variable; }
+            int $at = $j;
+            while ($at > 0) {
+                int $previous = __axp_mem_load($envp + ($at - 1) * 8, AXP_W64);
+                int $order = __system_env_name_compare($variable, $previous);
+                if ($order == 0) { return -22; }
+                if ($order > 0) { break; }
+                __axp_mem_store($envp + $at * 8, AXP_W64, $previous);
+                $at--;
+            }
+            __axp_mem_store($envp + $at * 8, AXP_W64, $variable);
+        }
+        __axp_mem_store($envp + $env_count * 8, AXP_W64, 0);
+    }
+    return __axp_sys(AXP_SYS_SPAWN, __axp_mem_load($argv, AXP_W64), $argv, $envp);
+}
+
+function_raw process_wait(int $pid, bool $nohang = false): int {
+    int $flags = 0;
+    if ($nohang) { $flags = 1; }
+    return __axp_sys(AXP_SYS_WAIT, $pid, $flags);
+}
+
+function_raw process_kill(int $pid, int $signal = 15): bool {
+    return __axp_sys(AXP_SYS_KILL, $pid, $signal) == 0;
+}
+
+function_raw __system_random_fill(int $buffer, int $length): bool {
+    int $done = 0;
+    while ($done < $length) {
+        int $remaining = $length - $done;
+        int $got = __axp_sys(AXP_SYS_GETRANDOM, $buffer + $done, $remaining, 0);
+        if ($got == -4) { continue; }
+        if ($got <= 0 || $got > $remaining) { return false; }
+        $done += $got;
+    }
+    return true;
+}
+
+// Uniform random integer in [low, high]; null for invalid or unsupported spans.
+function_raw random_int(int $low, int $high) {
+    if ($high < $low) { return null; }
+    int $minimum = -9223372036854775807 - 1;
+    int $maximum = 9223372036854775807;
     int $buffer = __alloc(8);
-    __axp_sys(AXP_SYS_GETRANDOM, $buffer, 8, 0);
-    int $value = __axp_mem_load($buffer, AXP_W64) & 0x7FFFFFFFFFFFFFFF;
-    return $low + $value % ($high - $low + 1);
+    if ($low == $minimum && $high == $maximum) {
+        if (!__system_random_fill($buffer, 8)) { return null; }
+        return __axp_mem_load($buffer, AXP_W64);
+    }
+    int $difference = $high - $low;
+    if ($difference < 0) { return null; }
+    while (true) {
+        if (!__system_random_fill($buffer, 8)) { return null; }
+        int $sample = __axp_mem_load($buffer, AXP_W64) & $maximum;
+        if ($difference == $maximum) { return $low + $sample; }
+        int $span = $difference + 1;
+        int $remainder = $maximum % $span;
+        if ($remainder == $span - 1) { return $low + $sample % $span; }
+        int $last = $maximum - ($remainder + 1);
+        if ($sample <= $last) { return $low + $sample % $span; }
+    }
 }
 
 // whole file as a string, or null if it cannot be read
 function_raw file_get_contents(string $path) {
     int $fd = __axp_sys(AXP_SYS_OPENAT, -100, $path, 0);
     if ($fd < 0) { return null; }
-    int $size = __axp_sys(AXP_SYS_LSEEK, $fd, 0, 2);
-    __axp_sys(AXP_SYS_LSEEK, $fd, 0, 0);
+    int $stat = __alloc(24);
+    if (__axp_sys(AXP_SYS_FSTAT, $fd, $stat) != 0) {
+        __axp_sys(AXP_SYS_CLOSE, $fd);
+        return null;
+    }
+    int $mode = __axp_mem_load($stat + AXP_STAT_MODE, AXP_W64);
+    int $size = __axp_mem_load($stat + AXP_STAT_SIZE, AXP_W64);
+    if (($mode & 0xF000) != 0x8000 || $size < 0 || $size == 9223372036854775807) {
+        __axp_sys(AXP_SYS_CLOSE, $fd);
+        return null;
+    }
     int $buffer = __alloc($size + 1);
     int $done = 0;
     while ($done < $size) {
         int $got = __axp_sys(AXP_SYS_READ, $fd, $buffer + $done, $size - $done);
-        if ($got <= 0) { break; }
+        if ($got == -4) { continue; }
+        if ($got < 0) {
+            __axp_sys(AXP_SYS_CLOSE, $fd);
+            return null;
+        }
+        if ($got == 0) { break; }
         $done += $got;
     }
     __axp_sys(AXP_SYS_CLOSE, $fd);
@@ -54,7 +262,9 @@ function_raw file_put_contents(string $path, string $data): int {
     int $done = 0;
     while ($done < $length) {
         int $written = __axp_sys(AXP_SYS_WRITE, $fd, $from + $done, $length - $done);
+        if ($written == -4) { continue; }
         if ($written <= 0) { break; }
+        if ($written > $length - $done) { break; }
         $done += $written;
     }
     __axp_sys(AXP_SYS_CLOSE, $fd);

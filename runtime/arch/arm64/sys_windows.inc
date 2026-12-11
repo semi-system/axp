@@ -11,6 +11,7 @@
 .equ FILE_APPEND_DATA,      4
 .equ FILE_FLAG_BACKUP_SEMANTICS, 0x02000000
 .equ ERROR_BROKEN_PIPE,     109
+.equ ERROR_INSUFFICIENT_BUFFER, 122
 .equ PATH_CHARS,            1024
 .equ SPAWN_SLOTS,           64
 .equ SPAWN_MEMORY,          0x20000
@@ -74,6 +75,10 @@ FUNC axp_sys
     SYS_CASE AXP_SYS_FSTAT,      .Lw_fstat
     SYS_CASE AXP_SYS_UNLINK,     .Lw_unlink
     SYS_CASE AXP_SYS_MKDIR,      .Lw_mkdir
+    SYS_CASE AXP_SYS_GETCWD,     .Lw_getcwd
+    SYS_CASE AXP_SYS_PIPE,       .Lw_pipe
+    SYS_CASE AXP_SYS_CHDIR,      .Lw_chdir
+    SYS_CASE AXP_SYS_ISATTY,     .Lw_isatty
 .Lw_nosys:
     mov     x0, #-38                        // URING_*, CLONE3, WAITID: Linux only
     b       .Lw_done
@@ -534,12 +539,80 @@ orr     w5, w5, #FILE_FLAG_BACKUP_SEMANTICS
 .Lw_bool_status:
     cbz     w0, .Lw_failed
     b       .Lw_zero
+.Lw_getcwd:                                 // UTF-8 output, bytes excluding NUL
+    ldr     x9, [sp, #SYS_A2]
+    mov     x10, #0x7FFFFFFF
+    cmp     x9, x10
+    b.hi    .Lw_invalid
+    mov     x0, #0
+    mov     x1, #0
+    bl      GetCurrentDirectoryW
+    cbz     w0, .Lw_failed
+    mov     w19, w0
+    lsl     x1, x19, #1
+    mov     x0, #0
+    mov     w2, #MEM_COMMIT_RESERVE
+    mov     w3, #4                          // PAGE_READWRITE
+    bl      VirtualAlloc
+    cbz     x0, .Lw_failed
+    mov     x20, x0
+    mov     x0, x19
+    mov     x1, x20
+    bl      GetCurrentDirectoryW
+    cbz     w0, .Lw_getcwd_free_failed
+    mov     w0, #CP_UTF8
+    mov     x1, #0
+    mov     x2, x20
+    mov     x3, #-1
+    ldr     x4, [sp, #SYS_A1]
+    ldr     x5, [sp, #SYS_A2]
+    mov     x6, xzr
+    mov     x7, xzr
+    bl      WideCharToMultiByte
+    cbz     w0, .Lw_getcwd_free_failed
+    sub     w0, w0, #1
+    mov     x21, x0
+    b       .Lw_getcwd_free
+.Lw_getcwd_free_failed:
+    bl      GetLastError
+    bl      win_errno
+    mov     x21, x0
+.Lw_getcwd_free:
+    mov     x0, x20
+    mov     x1, #0
+    mov     w2, #MEM_RELEASE
+    bl      VirtualFree
+    mov     x0, x21
+    b       .Lw_done
+.Lw_pipe:                                   // (u64 handles[2])
+    ldr     x0, [sp, #SYS_A1]
+    add     x1, x0, #8
+    mov     x2, xzr
+    mov     x3, xzr
+    bl      CreatePipe
+    cbz     w0, .Lw_failed
+    b       .Lw_zero
+.Lw_chdir:                                  // UTF-8 path
+    ldr     x2, [sp, #SYS_A1]
+    bl      win_wide_path
+    cbz     w0, .Lw_invalid
+    add     x0, sp, #SYS_PATH
+    bl      SetCurrentDirectoryW
+    cbz     w0, .Lw_failed
+    b       .Lw_zero
+.Lw_isatty:                                 // (fd) -> 1 for a console handle
+    ldr     x0, [sp, #SYS_A1]
+    bl      win_handle
+    add     x1, sp, #SYS_TMP
+    bl      GetConsoleMode
+    cmp     w0, #0
+    cset    w0, ne
+    b       .Lw_done
 
 .Lw_spawn:                                  // (path, argv, envp)
-    ldr     x9, [sp, #SYS_A3]               // custom environments: unsupported
-    cbnz    x9, .Lw_invalid
     ldr     x0, [sp, #SYS_A1]
     ldr     x1, [sp, #SYS_A2]
+    ldr     x2, [sp, #SYS_A3]
     bl      win_spawn
     b       .Lw_done
 .Lw_wait:                                   // (pid, flags)
@@ -653,7 +726,7 @@ win_errors:                                 // (Windows code, Linux errno)
     .word 80, 17,  183, 17, 87, 22,  487, 22, 109, 32, 232, 32
     .word 145, 39, 267, 20                      // not empty, not a directory
     .word 10048, 98, 10049, 99, 10061, 111, 10054, 104, 10035, 11, 10022, 22
-    .word 10038, 9, 10057, 107, 0, 0
+    .word 10038, 9, 10057, 107, ERROR_INSUFFICIENT_BUFFER, 34, 0, 0
 win_protect:                                // index = PROT_* (R=1 W=2 X=4)
     .byte 0x01, 0x02, 0x04, 0x04, 0x20, 0x20, 0x40, 0x40
 .balign 8
