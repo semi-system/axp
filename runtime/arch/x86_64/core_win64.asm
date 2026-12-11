@@ -30,6 +30,7 @@ wsa_started         dd 0
 wsa_data            rb 512
 align 8
 spawn_table         rq SPAWN_SLOTS * 2          ; (pid, process handle)
+arena_pool_lock     dq 0
 arena_pool_head     dq 0
 arena_pool_bytes    dq 0
 

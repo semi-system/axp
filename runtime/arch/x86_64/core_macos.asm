@@ -61,5 +61,6 @@ TEXT_SECTION
 include 'core_body.inc'
 
 DATA_SECTION
+arena_pool_lock     dq 0
 arena_pool_head     dq 0
 arena_pool_bytes    dq 0

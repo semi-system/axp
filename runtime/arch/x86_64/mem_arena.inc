@@ -1,5 +1,5 @@
 ; =============================================================================
-; Bump arena allocator on AXP_SYS_MMAP with lock-free Arena Pool.
+; Bump arena allocator on AXP_SYS_MMAP with thread-safe Arena Pool.
 ; The 48-byte header sits at the start of the mapping.
 ; =============================================================================
 
@@ -19,41 +19,50 @@ axp_arena_create:
     lea     rsi, [rdi + ARENA_HEADER_SIZE + PAGE_MASK]
     and     rsi, -(PAGE_MASK + 1)           ; round up to a page (rsi = req_len)
 
-    ; --- Try popping a matching chunk from lock-free pool ---
+    ; --- Acquire spinlock to pop a matching chunk (immune to ABA) ---
     lea     r10, [rsi + rsi]                ; max acceptable size = 2 * req_len
-.pool_retry:
-    mov     rax, [arena_pool_head]
+.lock_create:
+    mov     eax, 1
+    xchg    rax, [rip + arena_pool_lock]
     test    rax, rax
-    jz      .alloc_os
+    jz      .locked_create
+    pause
+    jmp     .lock_create
+
+.locked_create:
+    mov     rax, [rip + arena_pool_head]
+    test    rax, rax
+    jz      .unlock_alloc_os
     mov     rcx, [rax + ARENA_MAP_LEN]
     cmp     rcx, rsi
-    jb      .alloc_os                       ; head is too small
+    jb      .unlock_alloc_os                ; head is too small
     cmp     rcx, r10
-    ja      .alloc_os                       ; head is too large (avoid bloat)
-    mov     rdx, [rax + ARENA_NEXT]
-    lock cmpxchg [arena_pool_head], rdx
-    jnz     .pool_retry
+    ja      .unlock_alloc_os                ; head is too large (avoid bloat)
 
-    ; Successfully popped `rax` from pool; subtract `rcx` from arena_pool_bytes
-    mov     r8, rcx
-    neg     rcx
-    lock xadd [arena_pool_bytes], rcx
+    ; Pop head
+    mov     rdx, [rax + ARENA_NEXT]
+    mov     [rip + arena_pool_head], rdx
+    sub     [rip + arena_pool_bytes], rcx
+    mov     qword [rip + arena_pool_lock], 0
 
     ; Zero-fill the entire mapping without clobbering RDI/RSI
     xor     edx, edx
 .zero_loop:
     mov     qword [rax + rdx], 0
     add     rdx, 8
-    cmp     rdx, r8
+    cmp     rdx, rcx
     jb      .zero_loop
 
     lea     rdx, [rax + ARENA_HEADER_SIZE]
     mov     [rax + ARENA_BASE], rdx
     mov     [rax + ARENA_CUR], rdx
-    lea     rdx, [rax + r8]
+    lea     rdx, [rax + rcx]
     mov     [rax + ARENA_END], rdx
-    mov     [rax + ARENA_MAP_LEN], r8
+    mov     [rax + ARENA_MAP_LEN], rcx
     ret
+
+.unlock_alloc_os:
+    mov     qword [rip + arena_pool_lock], 0
 
 .alloc_os:
     push    rdi
@@ -109,24 +118,32 @@ axp_arena_reset:
 ; int64 axp_arena_destroy(arena*)
 axp_arena_destroy:
     mov     rcx, [rdi + ARENA_MAP_LEN]
-    mov     rax, [arena_pool_bytes]
+
+.lock_destroy:
+    mov     eax, 1
+    xchg    rax, [rip + arena_pool_lock]
+    test    rax, rax
+    jz      .locked_destroy
+    pause
+    jmp     .lock_destroy
+
+.locked_destroy:
+    mov     rax, [rip + arena_pool_bytes]
     add     rax, rcx
     cmp     rax, ARENA_POOL_MAX_BYTES
-    ja      .unmap_os
+    ja      .unlock_unmap_os
 
-    ; Push `rdi` onto lock-free pool head
     mov     qword [rdi + ARENA_PREV], 0
-.push_retry:
-    mov     rax, [arena_pool_head]
-    mov     [rdi + ARENA_NEXT], rax
-    lock cmpxchg [arena_pool_head], rdi
-    jnz     .push_retry
-
-    lock xadd [arena_pool_bytes], rcx
+    mov     rdx, [rip + arena_pool_head]
+    mov     [rdi + ARENA_NEXT], rdx
+    mov     [rip + arena_pool_head], rdi
+    mov     [rip + arena_pool_bytes], rax
+    mov     qword [rip + arena_pool_lock], 0
     xor     eax, eax
     ret
 
-.unmap_os:
+.unlock_unmap_os:
+    mov     qword [rip + arena_pool_lock], 0
     mov     rsi, rdi                        ; a1 = addr
     mov     rdx, rcx                        ; a2 = len
     mov     rdi, AXP_SYS_MUNMAP
