@@ -165,7 +165,7 @@ jobs:
           cp "${{ matrix.runner_path }}" "dist/${BUNDLE}/bin/${{ matrix.runner_name }}"
           cp "${{ matrix.runtime_lib }}" "dist/${BUNDLE}/bin/${{ matrix.runtime_lib_name }}"
           cp stdlib/seed/axpc.axbc "dist/${BUNDLE}/axpc.axbc"
-          cp -r spec "dist/${BUNDLE}/spec"
+          test ! -e "dist/${BUNDLE}/spec"
           test ! -e "dist/${BUNDLE}/lib"
           test ! -e "dist/${BUNDLE}/stdlib"
           case "${{ matrix.target }}" in

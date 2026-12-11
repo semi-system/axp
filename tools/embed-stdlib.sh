@@ -35,6 +35,18 @@ trap cleanup EXIT HUP INT TERM
         printf '        ["lib/%s", "%s"],\n' "$name" "$encoded"
     done < "$root/stdlib/lib/MANIFEST"
     printf '    ];\n}\n'
+
+    printf 'function embedded_specs(): array {\n    return [\n'
+    for name in abi_layout.inc isa.inc sys_ids.inc; do
+        source=$root/spec/$name
+        if [ ! -f "$source" ]; then
+            echo "missing compiler spec: $source" >&2
+            exit 1
+        fi
+        encoded=$(base64 < "$source" | tr -d '\n')
+        printf '        ["%s", "%s"],\n' "$name" "$encoded"
+    done
+    printf '    ];\n}\n'
 } >"$temporary"
 
 if ! cmp -s "$temporary" "$output"; then

@@ -2,7 +2,7 @@
 # axp run FILE [ARGUMENT...] | axp build FILE... [-o OUTPUT]
 # axp build --single [--os linux] [--arch ARCH] FILE... -o OUTPUT
 here=$(cd "$(dirname "$0")" && pwd)
-if [ -x "$here/bin/axp-runner" ] && [ -f "$here/axpc.axbc" ] && [ -d "$here/spec" ]; then
+if [ -x "$here/bin/axp-runner" ] && [ -f "$here/axpc.axbc" ]; then
     runner=$here/bin/axp-runner
     compiler=$here/axpc.axbc
     root=$here

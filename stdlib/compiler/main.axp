@@ -3,8 +3,8 @@
 //   axp-runner axpc.axbc [--root DIR] build FILE... [-o OUTPUT]
 //   axp-runner axpc.axbc [--root DIR] run FILE [ARGUMENT...]
 //
-// DIR is the compiler resource directory containing spec/. The standard
-// library sources are embedded in axpc.axbc.
+// DIR is the compiler resource directory. Specs and standard library sources
+// are embedded in axpc.axbc for portable release bundles.
 
 function usage() {
     stop("usage: axpc [--root DIR] build FILE... [-o OUTPUT] | run FILE [ARGUMENT...]");
@@ -44,8 +44,8 @@ function lines(string $text): array {
 }
 
 // "NAME = value ; comment" lines of one spec file
-function read_spec(string $path, array $constants) {
-    $all = lines(read_file($path));
+function read_spec(string $text, array $constants) {
+    $all = lines($text);
     for (int $n = 0; $n < count($all); $n++) {
         string $line = $all[$n];
         int $length = strlen($line);
@@ -84,12 +84,21 @@ function read_spec(string $path, array $constants) {
 function load_constants(string $root): array {
     $constants = [];
     string $spec_root = $root . "/spec";
-    if (is_null(file_get_contents($spec_root . "/abi_layout.inc"))) {
+    $abi = file_get_contents($spec_root . "/abi_layout.inc");
+    if (is_null($abi)) {
         $spec_root = $root . "/../spec";
+        $abi = file_get_contents($spec_root . "/abi_layout.inc");
     }
-    read_spec($spec_root . "/abi_layout.inc", $constants);
-    read_spec($spec_root . "/isa.inc", $constants);
-    read_spec($spec_root . "/sys_ids.inc", $constants);
+    if (is_null($abi)) {
+        $specs = embedded_specs();
+        for (int $i = 0; $i < count($specs); $i++) {
+            read_spec(base64_decode($specs[$i][1]), $constants);
+        }
+    } else {
+        read_spec($abi, $constants);
+        read_spec(read_file($spec_root . "/isa.inc"), $constants);
+        read_spec(read_file($spec_root . "/sys_ids.inc"), $constants);
+    }
     return $constants;
 }
 

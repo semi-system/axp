@@ -36,7 +36,7 @@ The target defaults to the current Linux architecture. To specify it explicitly,
 | `tests/cases/` | `name.axp` with the expected `name.out` |
 | `examples/` | sample programs (also run as tests) |
 
-Opcodes and syscall numbers are read from `../spec/*.inc`.
+In the source tree, opcode and syscall definitions are read from `../spec/*.inc`. Release compiler images embed these definitions, so the release bundle does not need a `spec/` directory.
 
 ## Language
 
