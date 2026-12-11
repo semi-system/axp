@@ -381,7 +381,6 @@ FUNC axp_sys
     cbz     x0, 1f
     mov     x1, x0
     bl      _strlen
-    sub     x0, x0, #1
     b       .Lm_done
 1:  bl      mac_errno
     b       .Lm_done

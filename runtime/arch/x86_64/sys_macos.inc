@@ -419,7 +419,6 @@ axp_sys:
     jz      .getcwd_failed
     mov     rdi, rax
     call    strlen
-    dec     rax
     jmp     .done
 .getcwd_failed:
     call    mac_errno

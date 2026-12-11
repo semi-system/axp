@@ -23,14 +23,14 @@ axp_arena_create:
     lea     r10, [rsi + rsi]                ; max acceptable size = 2 * req_len
 .lock_create:
     mov     eax, 1
-    xchg    rax, [rip + arena_pool_lock]
+    xchg    rax, [arena_pool_lock]
     test    rax, rax
     jz      .locked_create
     pause
     jmp     .lock_create
 
 .locked_create:
-    mov     rax, [rip + arena_pool_head]
+    mov     rax, [arena_pool_head]
     test    rax, rax
     jz      .unlock_alloc_os
     mov     rcx, [rax + ARENA_MAP_LEN]
@@ -41,9 +41,9 @@ axp_arena_create:
 
     ; Pop head
     mov     rdx, [rax + ARENA_NEXT]
-    mov     [rip + arena_pool_head], rdx
-    sub     [rip + arena_pool_bytes], rcx
-    mov     qword [rip + arena_pool_lock], 0
+    mov     [arena_pool_head], rdx
+    sub     [arena_pool_bytes], rcx
+    mov     qword [arena_pool_lock], 0
 
     ; Zero-fill the entire mapping without clobbering RDI/RSI
     xor     edx, edx
@@ -62,7 +62,7 @@ axp_arena_create:
     ret
 
 .unlock_alloc_os:
-    mov     qword [rip + arena_pool_lock], 0
+    mov     qword [arena_pool_lock], 0
 
 .alloc_os:
     push    rdi
@@ -121,29 +121,29 @@ axp_arena_destroy:
 
 .lock_destroy:
     mov     eax, 1
-    xchg    rax, [rip + arena_pool_lock]
+    xchg    rax, [arena_pool_lock]
     test    rax, rax
     jz      .locked_destroy
     pause
     jmp     .lock_destroy
 
 .locked_destroy:
-    mov     rax, [rip + arena_pool_bytes]
+    mov     rax, [arena_pool_bytes]
     add     rax, rcx
     cmp     rax, ARENA_POOL_MAX_BYTES
     ja      .unlock_unmap_os
 
     mov     qword [rdi + ARENA_PREV], 0
-    mov     rdx, [rip + arena_pool_head]
+    mov     rdx, [arena_pool_head]
     mov     [rdi + ARENA_NEXT], rdx
-    mov     [rip + arena_pool_head], rdi
-    mov     [rip + arena_pool_bytes], rax
-    mov     qword [rip + arena_pool_lock], 0
+    mov     [arena_pool_head], rdi
+    mov     [arena_pool_bytes], rax
+    mov     qword [arena_pool_lock], 0
     xor     eax, eax
     ret
 
 .unlock_unmap_os:
-    mov     qword [rip + arena_pool_lock], 0
+    mov     qword [arena_pool_lock], 0
     mov     rsi, rdi                        ; a1 = addr
     mov     rdx, rcx                        ; a2 = len
     mov     rdi, AXP_SYS_MUNMAP
