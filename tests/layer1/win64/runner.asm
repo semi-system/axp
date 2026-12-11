@@ -4,6 +4,7 @@
 ;   file; 70 = rejected by the VM / VM error
 ; =============================================================================
 format PE64 console
+stack 0x100000, 0x10000
 entry start
 
 include '../../../runtime/arch/x86_64/pe.inc'

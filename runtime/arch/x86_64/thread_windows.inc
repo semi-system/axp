@@ -4,7 +4,7 @@ axp_thread_start_native:
     sub     rsp, 48
     mov     r12, rdi
     xor     ecx, ecx                        ; default security attributes
-    xor     edx, edx                        ; default stack size
+    mov     edx, 65536                      ; 64 KiB initial commit (axp_sys uses >2 KiB locals)
     lea     r8, [axp_thread_entry_win64]
     mov     r9, r12
     mov     qword [rsp + 32], 0             ; creation flags
