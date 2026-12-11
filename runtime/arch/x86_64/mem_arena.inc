@@ -153,8 +153,7 @@ vm_arena_free:
 .unmap:
     jmp     axp_arena_destroy
 
-section '.data' data readable writeable
-align 8
+DATA_SECTION
 arena_pool_head:    dq 0
 arena_pool_bytes:   dq 0
-section '.text' code readable executable
+TEXT_SECTION
