@@ -2,7 +2,7 @@
 // Bộ hàm File System & Time PHP thuần ánh xạ trực tiếp AXP_SYS_* Tầng 1
 
 function_raw file_exists(string $filename): bool {
-    int $fd = __axp_sys(AXP_SYS_OPEN, __axp_as_int($filename), 0, 0);
+    int $fd = __axp_sys(AXP_SYS_OPENAT, -100, __axp_as_int($filename), 0, 0);
     if ($fd < 0) { return false; }
     __axp_sys(AXP_SYS_CLOSE, $fd, 0, 0);
     return true;
@@ -13,19 +13,25 @@ function_raw mkdir(string $directory, int $permissions = 493): bool {
 }
 
 function_raw rmdir(string $directory): bool {
-    return __axp_sys(AXP_SYS_RMDIR, __axp_as_int($directory), 0, 0) == 0;
+    return __axp_sys(AXP_SYS_UNLINK, __axp_as_int($directory), 0x200, 0) == 0;
 }
 
 function_raw time(): int {
-    return __axp_sys(AXP_SYS_CLOCK_NS, 0, 0, 0) / 1000000000;
+    int $ns = __axp_sys(AXP_SYS_CLOCK_REALTIME, 0, 0, 0);
+    if ($ns < 0) { __panic("time() could not read the system clock"); }
+    return $ns / 1000000000;
 }
 
-function_raw hrtime(bool $as_number = true): int {
-    return __axp_sys(AXP_SYS_CLOCK_NS, 0, 0, 0);
+function_raw hrtime(bool $as_number = true) {
+    int $ns = __axp_sys(AXP_SYS_CLOCK_MONOTONIC, 0, 0, 0);
+    if ($ns < 0) { __panic("hrtime() could not read the monotonic clock"); }
+    if ($as_number) { return $ns; }
+    return [$ns / 1000000000, $ns % 1000000000];
 }
 
 function_raw usleep(int $microseconds): void {
-    __axp_sys(AXP_SYS_SLEEP_NS, $microseconds * 1000, 0, 0);
+    int $rc = __axp_sys(AXP_SYS_SLEEP_NS, $microseconds * 1000, 0, 0);
+    if ($rc < 0) { __panic("usleep() failed"); }
 }
 
 function sleep(int $seconds): int {

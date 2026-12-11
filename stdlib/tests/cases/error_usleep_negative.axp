@@ -1,0 +1,2 @@
+// error: usleep() failed
+usleep(-1);

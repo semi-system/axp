@@ -123,6 +123,125 @@ function g_new_function(array $p, array $fn, bool $is_main) {
     return $f;
 }
 
+function g_init_copy(array $assigned): array {
+    $copy = [];
+    array $names = keys($assigned);
+    for (int $i = 0; $i < count($names); $i++) {
+        $copy[$names[$i]] = true;
+    }
+    return $copy;
+}
+
+function g_init_intersect(array $left, array $right): array {
+    $common = [];
+    array $names = keys($left);
+    for (int $i = 0; $i < count($names); $i++) {
+        $name = $names[$i];
+        if (has($right, $name)) { $common[$name] = true; }
+    }
+    return $common;
+}
+
+function g_init_expression(array $f, $node, array $assigned) {
+    if (!is_array($node) || count($node) == 0) { return null; }
+    if ($node[0] == "var") {
+        $name = $node[2];
+        if (!is_null(g_type_of($f, $name)) && !has($assigned, $name)) {
+            $f["line"] = $node[1];
+            g_fail($f, "$" . $name . " may be uninitialized");
+        }
+        return null;
+    }
+    for (int $i = 0; $i < count($node); $i++) {
+        if (is_array($node[$i])) { g_init_expression($f, $node[$i], $assigned); }
+    }
+}
+
+function g_init_terminates($node): bool {
+    if (is_array($node) && count($node) > 2 && $node[0] == "call") {
+        return $node[2] == "__panic" || $node[2] == "stop" || $node[2] == "g_fail";
+    }
+    return false;
+}
+
+function g_init_block(array $f, array $statements, array $assigned) {
+    $current = g_init_copy($assigned);
+    bool $falls = true;
+    for (int $i = 0; $i < count($statements); $i++) {
+        if (!$falls) { break; }
+        $result = g_init_statement($f, $statements[$i], $current);
+        $current = $result["assigned"];
+        $falls = $result["falls"];
+    }
+    return ["assigned" => $current, "falls" => $falls];
+}
+
+function g_init_statement(array $f, array $node, array $assigned) {
+    $kind = $node[0];
+    $f["line"] = $node[1];
+    $current = g_init_copy($assigned);
+    if ($kind == "assign") {
+        g_init_expression($f, $node[3], $current);
+        if (!is_null($node[3])) { $current[$node[2]] = true; }
+    } elseif ($kind == "set") {
+        g_init_expression($f, $node[2], $current);
+        if (!is_null($node[3])) { g_init_expression($f, $node[3], $current); }
+        g_init_expression($f, $node[4], $current);
+    } elseif ($kind == "expression") {
+        g_init_expression($f, $node[2], $current);
+        if (g_init_terminates($node[2])) { return ["assigned" => $current, "falls" => false]; }
+    } elseif ($kind == "echo") {
+        g_init_expression($f, $node[2], $current);
+    } elseif ($kind == "return") {
+        if (!is_null($node[2])) { g_init_expression($f, $node[2], $current); }
+        return ["assigned" => $current, "falls" => false];
+    } elseif ($kind == "block") {
+        return g_init_block($f, $node[2], $current);
+    } elseif ($kind == "if") {
+        g_init_expression($f, $node[2], $current);
+        $then = g_init_block($f, $node[3], $current);
+        $otherwise = g_init_block($f, $node[4], $current);
+        if ($then["falls"] && $otherwise["falls"]) {
+            return ["assigned" => g_init_intersect($then["assigned"], $otherwise["assigned"]), "falls" => true];
+        }
+        if ($then["falls"]) { return $then; }
+        if ($otherwise["falls"]) { return $otherwise; }
+        return ["assigned" => $current, "falls" => false];
+    } elseif ($kind == "while") {
+        g_init_expression($f, $node[2], $current);
+        g_init_block($f, $node[3], $current);
+    } elseif ($kind == "for") {
+        if (!is_null($node[2])) {
+            $initial = g_init_statement($f, $node[2], $current);
+            $current = $initial["assigned"];
+        }
+        if (!is_null($node[3])) { g_init_expression($f, $node[3], $current); }
+        $body = g_init_block($f, $node[5], $current);
+        if (!is_null($node[4])) { g_init_statement($f, $node[4], $body["assigned"]); }
+    } elseif ($kind == "carry") {
+        if (!is_null($node[3])) {
+            $initial = g_init_statement($f, $node[3], $current);
+            $current = $initial["assigned"];
+        }
+        $carried = $node[2];
+        for (int $i = 0; $i < count($carried); $i++) {
+            $name = $carried[$i][2];
+            if (!is_null(g_type_of($f, $name)) && !has($current, $name)) {
+                g_fail($f, "$" . $name . " may be uninitialized");
+            }
+        }
+        if (!is_null($node[4])) { g_init_expression($f, $node[4], $current); }
+        $body = g_init_block($f, $node[6], $current);
+        if (!is_null($node[5])) { g_init_statement($f, $node[5], $body["assigned"]); }
+    } elseif ($kind == "arena") {
+        if (!is_null($node[2])) { $current[$node[2]] = true; }
+        return g_init_block($f, $node[3], $current);
+    } elseif ($kind == "break" || $kind == "continue") {
+        return ["assigned" => $current, "falls" => false];
+    }
+    return ["assigned" => $current, "falls" => true];
+}
+
 // --- low level ---------------------------------------------------------------
 function g_emit(array $f, string $op, $a, $b, $c, $imm) {
     $p = $f["p"];
@@ -241,6 +360,14 @@ function g_compile(array $f) {
     $fn = $f["fn"];
     $params = $fn[2];
     int $parameters = count($params);
+    $assigned = [];
+    for (int $i = 0; $i < $parameters; $i++) {
+        $assigned[$params[$i][0]] = true;
+    }
+    $flow = g_init_block($f, $fn[4], $assigned);
+    if (!$f["main"] && !is_null($fn[3]) && $fn[3] != "void" && $flow["falls"]) {
+        g_fail($f, "'" . $fn[1] . "' must return " . $fn[3]);
+    }
     if ($f["main"]) {
         g_emit($f, "GLOBAL", 0, 0, 1, 1);       // argc from the host
         g_emit($f, "GLOBAL", 0, 1, 1, 2);       // argv

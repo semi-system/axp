@@ -49,7 +49,7 @@ function _xml_parse_node(string $xml, int $pos, int $len): array {
             }
             if (byte_at($xml, $pos) == 60) {
                 $child = _xml_parse_node($xml, $pos, $len);
-                if (!$child["ok"]) { break; }
+                if (!$child["ok"]) { return ["ok" => false, "pos" => $pos]; }
                 $node["_children"][] = $child["node"];
                 $pos = $child["pos"];
             } else {
@@ -59,13 +59,31 @@ function _xml_parse_node(string $xml, int $pos, int $len): array {
                 $pos += $next_lt;
             }
         }
-        return ["ok" => true, "node" => $node, "pos" => $pos];
+        return ["ok" => false, "pos" => $pos];
     }
     return ["ok" => false, "pos" => $pos];
 }
 
 function simplexml_load_string(string $data) {
-    $res = _xml_parse_node($data, 0, strlen($data));
+    int $len = strlen($data);
+    $res = _xml_parse_node($data, 0, $len);
     if (!$res["ok"]) { return null; }
+    int $pos = $res["pos"];
+    while ($pos < $len) {
+        int $byte = byte_at($data, $pos);
+        if ($byte == 32 || $byte == 9 || $byte == 10 || $byte == 13) {
+            $pos++;
+        } elseif (substr($data, $pos, 4) == "<!--") {
+            int $end = strpos(substr($data, $pos, $len - $pos), "-->");
+            if ($end < 0) { return null; }
+            $pos += $end + 3;
+        } elseif (substr($data, $pos, 2) == "<?") {
+            int $end = strpos(substr($data, $pos, $len - $pos), "?>");
+            if ($end < 0) { return null; }
+            $pos += $end + 2;
+        } else {
+            return null;
+        }
+    }
     return $res["node"];
 }

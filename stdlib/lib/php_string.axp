@@ -105,7 +105,7 @@ function implode(string $separator, array $pieces): string {
     int $i = 0;
     while ($i < $n) {
         if ($i > 0) { buf_append_str($out, $separator); }
-        buf_append_str($out, $pieces[$i]);
+        buf_append_str($out, strval($pieces[$i]));
         $i++;
     }
     return buf_to_string($out);

@@ -1,0 +1,5 @@
+// error: must return int
+function maybe(bool $flag): int {
+    if ($flag) { return 1; }
+}
+maybe(true);

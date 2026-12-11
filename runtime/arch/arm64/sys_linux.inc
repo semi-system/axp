@@ -15,6 +15,10 @@ FUNC axp_sys
     b.hs    .Lsys_nosys
     cmp     x0, #AXP_SYS_CLOCK_MONOTONIC
     b.eq    .Lsys_clock
+    cmp     x0, #AXP_SYS_CLOCK_REALTIME
+    b.eq    .Lsys_clock_realtime
+    cmp     x0, #AXP_SYS_SLEEP_NS
+    b.eq    .Lsys_sleep_ns
     cmp     x0, #AXP_SYS_SPAWN
     b.eq    .Lsys_spawn
     cmp     x0, #AXP_SYS_WAIT
@@ -91,6 +95,38 @@ FUNC axp_sys
     movk    x3, #0x3B9A, lsl #16            // 1e9
     madd    x0, x1, x3, x2
 1:  add     sp, sp, #16
+    ret
+
+.Lsys_clock_realtime:
+    sub     sp, sp, #16
+    mov     x0, #0                          // CLOCK_REALTIME
+    mov     x1, sp
+    mov     x8, #113
+    svc     #0
+    tbnz    x0, #63, 1f
+    ldp     x1, x2, [sp]
+    movz    x3, #0xCA00
+    movk    x3, #0x3B9A, lsl #16           // 1e9
+    madd    x0, x1, x3, x2
+1:  add     sp, sp, #16
+    ret
+
+.Lsys_sleep_ns:
+    tbnz    x1, #63, .Lsys_sleep_invalid
+    movz    x2, #0xCA00
+    movk    x2, #0x3B9A, lsl #16           // 1e9
+    udiv    x3, x1, x2
+    msub    x4, x3, x2, x1
+    sub     sp, sp, #16
+    stp     x3, x4, [sp]
+    mov     x0, sp
+    mov     x1, #0
+    mov     x8, #101                        // nanosleep
+    svc     #0
+    add     sp, sp, #16
+    ret
+.Lsys_sleep_invalid:
+    mov     x0, #-22                       // -EINVAL
     ret
 
 // vfork: the parent is suspended and shares memory, so the child can report
@@ -216,6 +252,7 @@ axp_sys_table:
     .word 0, 0      // SPAWN, WAIT (handled above)
     .word 62        // LSEEK
     .word 0, 0, 0   // FSTAT, UNLINK, MKDIR (handled above)
+    .word 0, 0      // CLOCK_REALTIME, SLEEP_NS (handled above)
 .if (. - axp_sys_table) / 4 != AXP_SYS_COUNT
     .error "syscall table does not match spec/sys_ids.inc"
 .endif

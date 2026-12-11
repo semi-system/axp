@@ -8,3 +8,14 @@ echo $encoded, "\n";
 $decoded = json_decode($encoded);
 echo $decoded["user"]["name"], "|", $decoded["user"]["active"], "|",
      $decoded["scores"][1], "|", str_contains($decoded["quote"], "\n"), "\n";
+echo json_encode(1.2345678901234567), "|", json_encode($value["quote"]), "\n";
+echo json_encode(chr(1) . chr(10)), "|", json_decode("\"\\u0041\""), "|",
+     json_decode("\"\\uD83D\\uDE00\"") == "😀", "\n";
+echo json_decode("1 garbage") == null, "|", json_decode("1-2") == null, "|",
+     json_decode("01") == null, "|", json_decode("1.0 ") == 1.0, "\n";
+echo json_decode("\"\\uD800\"") == null, "|", json_decode("\"\\x\"") == null, "|",
+     json_decode("1e+") == null, "|", json_decode("[1,]") == null, "\n";
+echo json_encode(json_decode("1e20")), "|", json_decode("1e-3"), "\n";
+$long = str_repeat("x", 200);
+echo strlen(json_encode(["long" => $long])), "|",
+     strlen(json_decode(json_encode($long))), "\n";

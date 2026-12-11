@@ -1,8 +1,14 @@
 $path = "axp_test_file.txt";
 echo file_put_contents($path, "line one\n"), "\n";
+echo file_exists($path), "|";
 echo file_get_contents($path);
 unlink($path);
-if (file_get_contents($path) == null) { echo "gone\n"; }
+if (file_get_contents($path) == null && !file_exists($path)) { echo "gone\n"; }
+mkdir("axp_test_dir");
+echo file_exists("axp_test_dir"), "|", rmdir("axp_test_dir"), "\n";
+array $highres = hrtime(false);
+echo count($highres), "|", $highres[0] > 0, "|", time() > 1700000000, "\n";
+usleep(1000);
 int $start = time_ns();
 $r = random_int(5, 7);
 if ($r >= 5 && $r <= 7 && time_ns() >= $start) { echo "ok\n"; }

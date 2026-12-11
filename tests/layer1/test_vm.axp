@@ -404,7 +404,7 @@ function test_verifier() {
     verify_case("too many ffi arguments", ins("FFI", 0, 0, 13));
     check("verifier: missing terminator", rc_of([ins("NOP", 0, 0, 0)]), -2);
     verify_case("reset mode 2", ins("ARESET", 0, 2, 0));
-    verify_case("syscall id out of range", ins4("SYSCALL", 0, 0, 0, 28));
+    verify_case("syscall id out of range", ins4("SYSCALL", 0, 0, 0, 30));
     verify_case("syscall with 7 arguments", ins4("SYSCALL", 0, 0, 7, 1));
     verify_case("ffi return kind 3", ins4("FFI", 0, 0, 0, 3));
     verify_case("ffi register overflow", ins("FFI", 0, 245, 12));
@@ -537,6 +537,8 @@ function_raw sys_option(int $fd, int $level, int $name): int {
 }
 function_raw sys_shutdown(int $fd): int { return __axp_sys(AXP_SYS_SHUTDOWN, $fd, 1); }
 function_raw sys_clock(): int { return __axp_sys(AXP_SYS_CLOCK_MONOTONIC); }
+function_raw sys_clock_realtime(): int { return __axp_sys(AXP_SYS_CLOCK_REALTIME); }
+function_raw sys_sleep_ns(int $duration): int { return __axp_sys(AXP_SYS_SLEEP_NS, $duration); }
 function_raw sys_random(int $at, int $n): int { return __axp_sys(AXP_SYS_GETRANDOM, $at, $n, 0); }
 function_raw sys_wait(int $pid, int $flags): int { return __axp_sys(AXP_SYS_WAIT, $pid, $flags); }
 function_raw sys_kill(int $pid, int $signal): int { return __axp_sys(AXP_SYS_KILL, $pid, $signal); }
@@ -590,6 +592,12 @@ function test_time_and_random() {
     sleep_ms(50);
     int $elapsed = sys_clock() - $first;
     check("sys monotonic clock in nanoseconds", $elapsed > 40000000 && $elapsed < 5000000000, true);
+    check("sys realtime clock in nanoseconds", sys_clock_realtime() > 0, true);
+    int $sleep_start = sys_clock();
+    check("sys nanosecond sleep result", sys_sleep_ns(2000000), 0);
+    int $sleep_elapsed = sys_clock() - $sleep_start;
+    check("sys nanosecond sleep duration", $sleep_elapsed >= 1000000 && $sleep_elapsed < 1000000000, true);
+    check("sys nanosecond sleep rejects negative duration", sys_sleep_ns(-1), -22);
     int $a = memory(600);
     int $b = memory(600);
     check("sys getrandom length", [sys_random($a, 600), sys_random($b, 600)], [600, 600]);

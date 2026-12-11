@@ -64,6 +64,8 @@ axp_sys:
     MAC_CASE AXP_SYS_SETSOCKOPT, .setsockopt
     MAC_CASE AXP_SYS_SHUTDOWN,   .shutdown
     MAC_CASE AXP_SYS_CLOCK_MONOTONIC, .clock
+    MAC_CASE AXP_SYS_CLOCK_REALTIME, .clock_realtime
+    MAC_CASE AXP_SYS_SLEEP_NS,      .sleep_ns
     MAC_CASE AXP_SYS_GETRANDOM,  .getrandom
     MAC_CASE AXP_SYS_SPAWN,      .spawn
     MAC_CASE AXP_SYS_WAIT,       .wait
@@ -262,6 +264,30 @@ axp_sys:
 .clock:
     mov     edi, 4                          ; CLOCK_MONOTONIC_RAW
     call    clock_gettime_nsec_np
+    jmp     .done
+
+.clock_realtime:
+    xor     edi, edi                        ; CLOCK_REALTIME
+    call    clock_gettime_nsec_np
+    jmp     .done
+
+.sleep_ns:
+    test    rsi, rsi
+    js      .sleep_invalid
+    mov     rax, rsi
+    xor     edx, edx
+    mov     r10, 1000000000
+    div     r10
+    sub     rsp, 16                         ; struct timespec
+    mov     [rsp], rax
+    mov     [rsp + 8], rdx
+    mov     rdi, rsp
+    xor     esi, esi
+    call    nanosleep
+    add     rsp, 16
+    jmp     .check
+.sleep_invalid:
+    mov     rax, -22
     jmp     .done
 
 .getrandom:                                 ; (buf, len); getentropy takes <= 256

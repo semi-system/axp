@@ -40,6 +40,7 @@ GENERIC_WRITE           = 0x40000000
 FILE_APPEND_DATA        = 4
 FILE_ATTRIBUTE_NORMAL   = 0x80
 FILE_FLAG_OVERLAPPED    = 0x40000000
+FILE_FLAG_BACKUP_SEMANTICS = 0x02000000
 ERROR_BROKEN_PIPE       = 109
 FIONBIO                 = 0x8004667E
 
@@ -176,8 +177,8 @@ axp_sys:
     mov     eax, 5                          ; TRUNCATE_EXISTING
 .how_ok:
     mov     [rsp + 32], rax
-    mov     eax, FILE_ATTRIBUTE_NORMAL
-    mov     ecx, FILE_ATTRIBUTE_NORMAL or FILE_FLAG_OVERLAPPED
+    mov     eax, FILE_ATTRIBUTE_NORMAL or FILE_FLAG_BACKUP_SEMANTICS
+    mov     ecx, FILE_ATTRIBUTE_NORMAL or FILE_FLAG_BACKUP_SEMANTICS or FILE_FLAG_OVERLAPPED
     test    ebx, 0x800                      ; O_NONBLOCK
     cmovnz  eax, ecx
     mov     [rsp + 40], rax
@@ -463,6 +464,42 @@ axp_sys:
     div     qword [rsp + SYS_TMP]
     jmp     .done
 
+.clock_realtime:
+    lea     rcx, [rsp + SYS_TMP]
+    call    [GetSystemTimeAsFileTime]
+    mov     eax, dword [rsp + SYS_TMP]
+    mov     edx, dword [rsp + SYS_TMP + 4]
+    shl     rdx, 32
+    or      rax, rdx
+    mov     rcx, 116444736000000000
+    sub     rax, rcx
+    imul    rax, rax, 100
+    jmp     .done
+
+.sleep_ns:
+    mov     rax, [rsp + SYS_A1]
+    test    rax, rax
+    js      .invalid
+    xor     edx, edx
+    mov     rcx, 1000000
+    div     rcx
+    test    rdx, rdx
+    jz      .sleep_store
+    inc     rax
+.sleep_store:
+    mov     [rsp + SYS_TMP], rax
+.sleep_loop:
+    mov     rax, [rsp + SYS_TMP]
+    test    rax, rax
+    jz      .zero
+    mov     ecx, -1
+    cmp     rax, rcx
+    cmovb   rcx, rax
+    sub     rax, rcx
+    mov     [rsp + SYS_TMP], rax
+    call    [Sleep]
+    jmp     .sleep_loop
+
 .getrandom:                                 ; (buf, len)
     xor     ecx, ecx
     mov     rdx, [rsp + SYS_A1]
@@ -604,7 +641,7 @@ win_sys_table:                              ; order matches spec/sys_ids.inc
     dq axp_sys.bind, axp_sys.listen, axp_sys.accept, axp_sys.connect
     dq axp_sys.setsockopt, axp_sys.shutdown, axp_sys.clock, axp_sys.getrandom
     dq axp_sys.spawn, axp_sys.wait, axp_sys.lseek, axp_sys.fstat
-    dq axp_sys.unlink, axp_sys.mkdir
+    dq axp_sys.unlink, axp_sys.mkdir, axp_sys.clock_realtime, axp_sys.sleep_ns
 assert ($ - win_sys_table) / 8 = AXP_SYS_COUNT
 
 win_errors:                                 ; (Windows code, Linux errno)

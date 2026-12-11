@@ -7,17 +7,9 @@ function json_encode($value): string {
         if ($value) { return "true"; }
         return "false";
     }
-    if (is_int($value) || is_float($value)) {
-        return "" . $value;
-    }
-    if (is_string($value)) {
-        string $esc = str_replace("\\", "\\\\", $value);
-        $esc = str_replace("\"", "\\\"", $esc);
-        $esc = str_replace("\n", "\\n", $esc);
-        $esc = str_replace("\r", "\\r", $esc);
-        $esc = str_replace("\t", "\\t", $esc);
-        return "\"" . $esc . "\"";
-    }
+    if (is_int($value)) { return "" . $value; }
+    if (is_float($value)) { return _json_float($value); }
+    if (is_string($value)) { return _json_encode_string($value); }
     if (is_array($value)) {
         int $n = count($value);
         if ($n == 0) { return "[]"; }
@@ -32,34 +24,129 @@ function json_encode($value): string {
             }
             $idx++;
         }
-        buf $out = buf_alloc($n * 64 + 32);
+        array $encoded_keys = [];
+        array $encoded_values = [];
+        int $size = 2;
+        for (int $j = 0; $j < $n; $j++) {
+            $k = $keys[$j];
+            $encoded_values[] = json_encode($value[$k]);
+            $size += strlen($encoded_values[count($encoded_values) - 1]);
+            if ($j > 0) { $size++; }
+            if (!$is_list) {
+                $encoded_keys[] = json_encode("" . $k);
+                $size += strlen($encoded_keys[count($encoded_keys) - 1]) + 1;
+            }
+        }
+        buf $out = buf_alloc($size);
         if ($is_list) {
-            buf_append_str($out, "[");
-            bool $first = true;
-            for (int $i = 0; $i < count($keys); $i++) {
-                $v = $value[$keys[$i]];
-                if (!$first) { buf_append_str($out, ","); }
-                buf_append_str($out, json_encode($v));
-                $first = false;
+            buf_append_byte($out, 91);
+            for (int $i = 0; $i < $n; $i++) {
+                if ($i > 0) { buf_append_byte($out, 44); }
+                buf_append_str($out, $encoded_values[$i]);
             }
-            buf_append_str($out, "]");
+            buf_append_byte($out, 93);
         } else {
-            buf_append_str($out, "{");
-            bool $first = true;
-            for (int $i = 0; $i < count($keys); $i++) {
-                $k = $keys[$i];
-                $v = $value[$k];
-                if (!$first) { buf_append_str($out, ","); }
-                buf_append_str($out, json_encode("" . $k));
-                buf_append_str($out, ":");
-                buf_append_str($out, json_encode($v));
-                $first = false;
+            buf_append_byte($out, 123);
+            for (int $i = 0; $i < $n; $i++) {
+                if ($i > 0) { buf_append_byte($out, 44); }
+                buf_append_str($out, $encoded_keys[$i]);
+                buf_append_byte($out, 58);
+                buf_append_str($out, $encoded_values[$i]);
             }
-            buf_append_str($out, "}");
+            buf_append_byte($out, 125);
         }
         return buf_to_string($out);
     }
     return "null";
+}
+
+function _json_encode_string(string $value): string {
+    string $hex = "0123456789abcdef";
+    int $length = strlen($value);
+    buf $out = buf_alloc($length * 6 + 2);
+    buf_append_byte($out, 34);
+    for (int $i = 0; $i < $length; $i++) {
+        int $byte = byte_at($value, $i);
+        if ($byte == 34 || $byte == 92) {
+            buf_append_byte($out, 92);
+            buf_append_byte($out, $byte);
+        } elseif ($byte < 32) {
+            buf_append_str($out, "\\u00");
+            buf_append_byte($out, byte_at($hex, ($byte >> 4) & 15));
+            buf_append_byte($out, byte_at($hex, $byte & 15));
+        } else {
+            buf_append_byte($out, $byte);
+        }
+    }
+    buf_append_byte($out, 34);
+    return buf_to_string($out);
+}
+
+function_raw _json_float(float $value): string {
+    int $bits_at = __alloc(16);
+    __axp_mem_store($bits_at, AXP_WZVAL, $value);
+    int $bits = __axp_mem_load($bits_at, AXP_W64);
+    int $exponent = ($bits >> 52) & 2047;
+    int $fraction = $bits & 4503599627370495;
+    if ($exponent == 2047) {
+        __panic("json_encode cannot encode a non-finite number");
+    }
+    if ($exponent == 0 && $fraction == 0) { return "0"; }
+    bool $negative = $bits < 0;
+    int $significand = $fraction;
+    if ($exponent != 0) { $significand = $significand | (1 << 52); }
+    string $digits = "" . $significand;
+    int $binary_exponent = -1074;
+    if ($exponent != 0) { $binary_exponent = $exponent - 1023 - 52; }
+    if ($binary_exponent >= 0) {
+        for (int $i = 0; $i < $binary_exponent; $i++) {
+            $digits = _json_big_mul_small($digits, 2);
+        }
+    } else {
+        int $scale = -$binary_exponent;
+        for (int $i = 0; $i < $scale; $i++) {
+            $digits = _json_big_mul_small($digits, 5);
+        }
+        int $length = strlen($digits);
+        while ($length > 1 && byte_at($digits, $length - 1) == 48) {
+            $digits = substr($digits, 0, $length - 1);
+            $length--;
+            $scale--;
+        }
+        if ($scale <= 0) {
+            $digits .= str_repeat("0", -$scale);
+        } else {
+            int $point = $length - $scale;
+            if ($point <= 0) {
+                $digits = "0." . str_repeat("0", -$point) . $digits;
+            } elseif ($point < $length) {
+                $digits = substr($digits, 0, $point) . "." . substr($digits, $point, $length - $point);
+            }
+        }
+    }
+    if ($negative) { return "-" . $digits; }
+    return $digits;
+}
+
+function _json_big_mul_small(string $digits, int $factor): string {
+    int $length = strlen($digits);
+    buf $reversed = buf_alloc($length + 16);
+    int $carry = 0;
+    for (int $i = $length - 1; $i >= 0; $i--) {
+        int $product = (byte_at($digits, $i) - 48) * $factor + $carry;
+        buf_append_byte($reversed, 48 + ($product % 10));
+        $carry = $product / 10;
+    }
+    while ($carry > 0) {
+        buf_append_byte($reversed, 48 + ($carry % 10));
+        $carry /= 10;
+    }
+    string $backwards = buf_to_string($reversed);
+    buf $forward = buf_alloc(strlen($backwards));
+    for (int $i = strlen($backwards) - 1; $i >= 0; $i--) {
+        buf_append_byte($forward, byte_at($backwards, $i));
+    }
+    return buf_to_string($forward);
 }
 
 function _json_skip_ws(string $s, int $pos, int $len): int {
@@ -81,7 +168,7 @@ function _json_parse_string(string $s, int $pos, int $len): array {
         return ["val" => "", "pos" => $pos, "ok" => false];
     }
     $pos++;
-    buf $out = buf_alloc(128);
+    buf $out = buf_alloc($len - $pos);
     while ($pos < $len) {
         int $b = byte_at($s, $pos);
         if ($b == 34) { // '"'
@@ -99,9 +186,32 @@ function _json_parse_string(string $s, int $pos, int $len): array {
             elseif ($esc == 110) { buf_append_byte($out, 10); }
             elseif ($esc == 114) { buf_append_byte($out, 13); }
             elseif ($esc == 116) { buf_append_byte($out, 9); }
-            else { buf_append_byte($out, $esc); }
+            elseif ($esc == 117) {
+                $hex = _json_read_hex4($s, $pos + 1, $len);
+                if (!$hex["ok"]) { return ["val" => "", "pos" => $pos, "ok" => false]; }
+                int $code = $hex["value"];
+                $pos += 5;
+                if ($code >= 55296 && $code <= 56319) {
+                    if ($pos + 5 >= $len || byte_at($s, $pos) != 92 || byte_at($s, $pos + 1) != 117) {
+                        return ["val" => "", "pos" => $pos, "ok" => false];
+                    }
+                    $low = _json_read_hex4($s, $pos + 2, $len);
+                    if (!$low["ok"] || $low["value"] < 56320 || $low["value"] > 57343) {
+                        return ["val" => "", "pos" => $pos, "ok" => false];
+                    }
+                    $code = 65536 + ($code - 55296) * 1024 + ($low["value"] - 56320);
+                    $pos += 6;
+                } elseif ($code >= 56320 && $code <= 57343) {
+                    return ["val" => "", "pos" => $pos, "ok" => false];
+                }
+                _json_append_utf8($out, $code);
+                continue;
+            } else {
+                return ["val" => "", "pos" => $pos, "ok" => false];
+            }
             $pos++;
         } else {
+            if ($b < 32) { return ["val" => "", "pos" => $pos, "ok" => false]; }
             buf_append_byte($out, $b);
             $pos++;
         }
@@ -109,27 +219,116 @@ function _json_parse_string(string $s, int $pos, int $len): array {
     return ["val" => "", "pos" => $pos, "ok" => false];
 }
 
+function _json_hex_value(int $byte): int {
+    if ($byte >= 48 && $byte <= 57) { return $byte - 48; }
+    if ($byte >= 65 && $byte <= 70) { return $byte - 55; }
+    if ($byte >= 97 && $byte <= 102) { return $byte - 87; }
+    return -1;
+}
+
+function _json_read_hex4(string $s, int $pos, int $len): array {
+    if ($pos + 4 > $len) { return ["ok" => false, "value" => 0]; }
+    int $value = 0;
+    for (int $i = 0; $i < 4; $i++) {
+        int $digit = _json_hex_value(byte_at($s, $pos + $i));
+        if ($digit < 0) { return ["ok" => false, "value" => 0]; }
+        $value = $value * 16 + $digit;
+    }
+    return ["ok" => true, "value" => $value];
+}
+
+function _json_append_utf8(buf $out, int $code) {
+    if ($code <= 127) {
+        buf_append_byte($out, $code);
+    } elseif ($code <= 2047) {
+        buf_append_byte($out, 192 | ($code >> 6));
+        buf_append_byte($out, 128 | ($code & 63));
+    } elseif ($code <= 65535) {
+        buf_append_byte($out, 224 | ($code >> 12));
+        buf_append_byte($out, 128 | (($code >> 6) & 63));
+        buf_append_byte($out, 128 | ($code & 63));
+    } else {
+        buf_append_byte($out, 240 | ($code >> 18));
+        buf_append_byte($out, 128 | (($code >> 12) & 63));
+        buf_append_byte($out, 128 | (($code >> 6) & 63));
+        buf_append_byte($out, 128 | ($code & 63));
+    }
+}
+
 function _json_parse_number(string $s, int $pos, int $len): array {
     int $start = $pos;
     bool $is_float = false;
     if ($pos < $len && byte_at($s, $pos) == 45) { $pos++; } // '-'
-    while ($pos < $len) {
-        int $b = byte_at($s, $pos);
-        if ($b >= 48 && $b <= 57) {
-            $pos++;
-        } elseif ($b == 46 || $b == 101 || $b == 69 || $b == 43 || $b == 45) {
-            $is_float = true;
-            $pos++;
-        } else {
-            break;
+    if ($pos >= $len) { return ["val" => null, "pos" => $pos, "ok" => false]; }
+    int $first = byte_at($s, $pos);
+    if ($first == 48) {
+        $pos++;
+        if ($pos < $len && byte_at($s, $pos) >= 48 && byte_at($s, $pos) <= 57) {
+            return ["val" => null, "pos" => $pos, "ok" => false];
         }
+    } elseif ($first >= 49 && $first <= 57) {
+        while ($pos < $len && byte_at($s, $pos) >= 48 && byte_at($s, $pos) <= 57) {
+            $pos++;
+        }
+    } else {
+        return ["val" => null, "pos" => $pos, "ok" => false];
     }
-    if ($pos == $start) {
-        return ["val" => 0, "pos" => $pos, "ok" => false];
+    if ($pos < $len && byte_at($s, $pos) == 46) {
+        $is_float = true;
+        $pos++;
+        int $fraction_start = $pos;
+        while ($pos < $len && byte_at($s, $pos) >= 48 && byte_at($s, $pos) <= 57) {
+            $pos++;
+        }
+        if ($pos == $fraction_start) { return ["val" => null, "pos" => $pos, "ok" => false]; }
+    }
+    if ($pos < $len && (byte_at($s, $pos) == 101 || byte_at($s, $pos) == 69)) {
+        $is_float = true;
+        $pos++;
+        if ($pos < $len && (byte_at($s, $pos) == 43 || byte_at($s, $pos) == 45)) { $pos++; }
+        int $exponent_start = $pos;
+        while ($pos < $len && byte_at($s, $pos) >= 48 && byte_at($s, $pos) <= 57) {
+            $pos++;
+        }
+        if ($pos == $exponent_start) { return ["val" => null, "pos" => $pos, "ok" => false]; }
     }
     string $num_str = substr($s, $start, $pos - $start);
     if ($is_float) {
-        return ["val" => floatval($num_str), "pos" => $pos, "ok" => true];
+        int $exponent_at = strpos($num_str, "e");
+        if ($exponent_at < 0) { $exponent_at = strpos($num_str, "E"); }
+        string $mantissa = $num_str;
+        int $decimal_exponent = 0;
+        bool $exponent_negative = false;
+        if ($exponent_at >= 0) {
+            $mantissa = substr($num_str, 0, $exponent_at);
+            int $exponent_pos = $exponent_at + 1;
+            if (byte_at($num_str, $exponent_pos) == 45) {
+                $exponent_negative = true;
+                $exponent_pos++;
+            } elseif (byte_at($num_str, $exponent_pos) == 43) {
+                $exponent_pos++;
+            }
+            while ($exponent_pos < strlen($num_str)) {
+                $decimal_exponent = $decimal_exponent * 10 + byte_at($num_str, $exponent_pos) - 48;
+                if ($decimal_exponent > 1000) {
+                    return ["val" => null, "pos" => $pos, "ok" => false];
+                }
+                $exponent_pos++;
+            }
+        }
+        float $number = floatval($mantissa);
+        if ($exponent_negative) {
+            if ($decimal_exponent > 324) { $number = 0.0; }
+            else {
+                for (int $i = 0; $i < $decimal_exponent; $i++) { $number /= 10.0; }
+            }
+        } else {
+            if ($decimal_exponent > 308) {
+                return ["val" => null, "pos" => $pos, "ok" => false];
+            }
+            for (int $i = 0; $i < $decimal_exponent; $i++) { $number *= 10.0; }
+        }
+        return ["val" => $number, "pos" => $pos, "ok" => true];
     }
     return ["val" => intval($num_str), "pos" => $pos, "ok" => true];
 }
@@ -217,5 +416,7 @@ function json_decode(string $json) {
     int $len = strlen($json);
     $res = _json_parse_value($json, 0, $len);
     if (!$res["ok"]) { return null; }
+    int $end = _json_skip_ws($json, $res["pos"], $len);
+    if ($end != $len) { return null; }
     return $res["val"];
 }

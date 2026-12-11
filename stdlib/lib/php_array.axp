@@ -137,13 +137,24 @@ function array_sum(array $arr) {
 
 function range(int $start, int $end, int $step = 1): array {
     $out = [];
-    if ($step <= 0) { return $out; }
+    if ($step == 0) { __panic("range() step cannot be zero"); }
+    if ($start == $end) { $out[] = $start; return $out; }
     if ($start <= $end) {
+        if ($step < 0) { return $out; }
         int $i = $start;
-        while ($i <= $end) { $out[] = $i; $i += $step; }
+        while ($i <= $end) {
+            $out[] = $i;
+            if ($i > 9223372036854775807 - $step) { break; }
+            $i += $step;
+        }
     } else {
+        if ($step > 0) { return $out; }
         int $i = $start;
-        while ($i >= $end) { $out[] = $i; $i -= $step; }
+        while ($i >= $end) {
+            $out[] = $i;
+            if ($i < (-9223372036854775807 - 1) - $step) { break; }
+            $i += $step;
+        }
     }
     return $out;
 }

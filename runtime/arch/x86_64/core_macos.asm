@@ -40,6 +40,7 @@ extrn connect
 extrn setsockopt
 extrn shutdown
 extrn clock_gettime_nsec_np
+extrn nanosleep
 extrn getentropy
 extrn posix_spawn
 extrn waitpid

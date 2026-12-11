@@ -11,6 +11,10 @@ axp_sys:
     jae     .nosys
     cmp     rdi, AXP_SYS_CLOCK_MONOTONIC
     je      .clock
+    cmp     rdi, AXP_SYS_CLOCK_REALTIME
+    je      .clock_realtime
+    cmp     rdi, AXP_SYS_SLEEP_NS
+    je      .sleep_ns
     cmp     rdi, AXP_SYS_SPAWN
     je      .spawn
     cmp     rdi, AXP_SYS_WAIT
@@ -48,6 +52,40 @@ axp_sys:
     add     rax, [rsp + 8]
 .clock_done:
     add     rsp, 16
+    ret
+
+.clock_realtime:
+    sub     rsp, 16
+    xor     edi, edi                        ; CLOCK_REALTIME
+    mov     eax, 228
+    mov     rsi, rsp
+    syscall
+    test    rax, rax
+    js      .clock_realtime_done
+    imul    rax, [rsp], 1000000000
+    add     rax, [rsp + 8]
+.clock_realtime_done:
+    add     rsp, 16
+    ret
+
+.sleep_ns:
+    test    rsi, rsi
+    js      .sleep_invalid
+    mov     rax, rsi
+    xor     edx, edx
+    mov     r10, 1000000000
+    div     r10
+    sub     rsp, 16                         ; struct timespec
+    mov     [rsp], rax
+    mov     [rsp + 8], rdx
+    mov     eax, 35                         ; nanosleep
+    mov     rdi, rsp
+    xor     esi, esi
+    syscall
+    add     rsp, 16
+    ret
+.sleep_invalid:
+    mov     rax, -22                        ; -EINVAL
     ret
 
 ; vfork: the parent is suspended and shares memory, so the child can report
@@ -181,4 +219,5 @@ axp_sys_table:
     dd 0, 0     ; SPAWN, WAIT (handled above)
     dd 8        ; LSEEK
     dd 0, 0, 0  ; FSTAT, UNLINK, MKDIR (handled above)
+    dd 0, 0     ; CLOCK_REALTIME, SLEEP_NS (handled above)
 assert ($ - axp_sys_table) / 4 = AXP_SYS_COUNT

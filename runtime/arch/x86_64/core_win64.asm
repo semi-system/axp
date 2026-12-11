@@ -44,7 +44,8 @@ section '.idata' import data readable writeable
         ReadFile, WriteFile, CloseHandle, GetStdHandle, GetLastError, \
         MultiByteToWideChar, ExitProcess, OpenProcess, TerminateProcess, \
         CreateIoCompletionPort, GetQueuedCompletionStatus, CancelIoEx, \
-        QueryPerformanceCounter, QueryPerformanceFrequency, SetFilePointerEx, \
+        QueryPerformanceCounter, QueryPerformanceFrequency, GetSystemTimeAsFileTime, \
+        Sleep, SetFilePointerEx, \
         GetFileInformationByHandle, DeleteFileW, RemoveDirectoryW, \
         CreateDirectoryW, CreateProcessW, WaitForSingleObject, GetExitCodeProcess, \
         CreateEventW, RegisterWaitForSingleObject, UnregisterWaitEx, \

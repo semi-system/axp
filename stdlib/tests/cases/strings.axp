@@ -7,3 +7,4 @@ echo intval("42abc") + 1, " ", intval("-17"), " ", intval(3.9), "\n";
 $t = "";
 for ($i = 1; $i <= 3; $i++) { $t .= $i . ","; }
 echo $t, "\n";
+echo trim(chr(11) . " value " . chr(11)), "\n";

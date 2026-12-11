@@ -45,6 +45,8 @@ FUNC axp_sys
     SYS_CASE AXP_SYS_SETSOCKOPT, .Lm_setsockopt
     SYS_CASE AXP_SYS_SHUTDOWN,   .Lm_shutdown
     SYS_CASE AXP_SYS_CLOCK_MONOTONIC, .Lm_clock
+    SYS_CASE AXP_SYS_CLOCK_REALTIME, .Lm_clock_realtime
+    SYS_CASE AXP_SYS_SLEEP_NS,      .Lm_sleep_ns
     SYS_CASE AXP_SYS_GETRANDOM,  .Lm_getrandom
     SYS_CASE AXP_SYS_SPAWN,      .Lm_spawn
     SYS_CASE AXP_SYS_WAIT,       .Lm_wait
@@ -246,6 +248,29 @@ FUNC axp_sys
 .Lm_clock:
     mov     w0, #4                          // CLOCK_MONOTONIC_RAW
     bl      _clock_gettime_nsec_np
+    b       .Lm_done
+
+.Lm_clock_realtime:
+    mov     w0, #0                          // CLOCK_REALTIME
+    bl      _clock_gettime_nsec_np
+    b       .Lm_done
+
+.Lm_sleep_ns:
+    tbnz    x1, #63, .Lm_sleep_invalid
+    movz    x2, #0xCA00
+    movk    x2, #0x3B9A, lsl #16           // 1e9
+    udiv    x3, x1, x2
+    msub    x4, x3, x2, x1
+    sub     sp, sp, #16
+    stp     x3, x4, [sp]
+    mov     x0, sp
+    mov     x1, #0
+    bl      _nanosleep
+    add     sp, sp, #16
+    cbnz    w0, .Lm_check
+    b       .Lm_done
+.Lm_sleep_invalid:
+    mov     x0, #-22
     b       .Lm_done
 
 .Lm_getrandom:                              // (buf, len); getentropy takes <= 256

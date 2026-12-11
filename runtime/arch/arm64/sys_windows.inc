@@ -9,6 +9,7 @@
 .equ MEM_RELEASE,           0x8000
 .equ CP_UTF8,               65001
 .equ FILE_APPEND_DATA,      4
+.equ FILE_FLAG_BACKUP_SEMANTICS, 0x02000000
 .equ ERROR_BROKEN_PIPE,     109
 .equ PATH_CHARS,            1024
 .equ SPAWN_SLOTS,           64
@@ -64,6 +65,8 @@ FUNC axp_sys
     SYS_CASE AXP_SYS_SETSOCKOPT, .Lw_setsockopt
     SYS_CASE AXP_SYS_SHUTDOWN,   .Lw_shutdown
     SYS_CASE AXP_SYS_CLOCK_MONOTONIC, .Lw_clock
+    SYS_CASE AXP_SYS_CLOCK_REALTIME, .Lw_clock_realtime
+    SYS_CASE AXP_SYS_SLEEP_NS,      .Lw_sleep_ns
     SYS_CASE AXP_SYS_GETRANDOM,  .Lw_getrandom
     SYS_CASE AXP_SYS_SPAWN,      .Lw_spawn
     SYS_CASE AXP_SYS_WAIT,       .Lw_wait
@@ -160,6 +163,7 @@ FUNC axp_sys
 2:  tbz     w19, #9, 3f
     mov     w4, #5                          // TRUNCATE_EXISTING
 3:  mov     w5, #0x80                       // FILE_ATTRIBUTE_NORMAL
+orr     w5, w5, #FILE_FLAG_BACKUP_SEMANTICS
     tbz     w19, #11, 4f                    // O_NONBLOCK -> overlapped
     orr     w5, w5, #0x40000000
 4:  add     x0, sp, #SYS_PATH
@@ -420,6 +424,43 @@ FUNC axp_sys
     udiv    x13, x13, x10
     madd    x0, x12, x11, x13
     b       .Lw_done
+
+.Lw_clock_realtime:
+    add     x0, sp, #SYS_TMP
+    bl      GetSystemTimeAsFileTime
+    ldr     w9, [sp, #SYS_TMP]
+    ldr     w10, [sp, #SYS_TMP + 4]
+    orr     x9, x9, x10, lsl #32
+    movz    x10, #0x8000
+    movk    x10, #0xD53E, lsl #16
+    movk    x10, #0xB1DE, lsl #32
+    movk    x10, #0x019D, lsl #48
+    sub     x9, x9, x10
+    mov     x10, #100
+    mul     x0, x9, x10
+    b       .Lw_done
+
+.Lw_sleep_ns:
+    ldr     x9, [sp, #SYS_A1]
+    tbnz    x9, #63, .Lw_invalid
+    movz    x10, #0x4240
+    movk    x10, #0x000F, lsl #16         // 1e6
+    udiv    x11, x9, x10
+    msub    x12, x11, x10, x9
+    cbz     x12, 1f
+    add     x11, x11, #1
+1:  str     x11, [sp, #SYS_TMP]
+2:  ldr     x9, [sp, #SYS_TMP]
+    cbz     x9, .Lw_zero
+    mov     x10, #0xFFFF
+    movk    x10, #0xFFFF, lsl #16        // UINT32_MAX
+    cmp     x9, x10
+    csel    x11, x10, x9, hi
+    sub     x9, x9, x11
+    str     x9, [sp, #SYS_TMP]
+    mov     w0, w11
+    bl      Sleep
+    b       2b
 
 .Lw_getrandom:                              // (buf, len)
     mov     x0, #0

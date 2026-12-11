@@ -28,3 +28,10 @@ for (int $i = 0; $i < 100; $i++) {
     arena { $kept[] = promote("v" . $i); $kept["key" . $i] = $i; }
 }
 echo $kept[0], " ", $kept["key99"], "\n";
+$sparse = [1 => "old"];
+$sparse[] = "new";
+echo $sparse[1], "|", $sparse[2], "\n";
+$popped = [0 => "zero", 2 => "two"];
+array_pop($popped);
+$popped[] = "one";
+echo $popped[0], "|", $popped[1], "\n";

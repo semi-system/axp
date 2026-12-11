@@ -201,7 +201,7 @@ function bcdiv(string $num1, string $num2, int $scale = 0): string {
     $p1 = _bc_split($num1);
     $p2 = _bc_split($num2);
     string $b = _bc_strip_int($p2["int"] . $p2["frac"]);
-    if ($b == "0") { return "0"; }
+    if ($b == "0") { __panic("bcdiv(): division by zero"); }
     bool $neg = $p1["neg"] != $p2["neg"];
 
     int $shift = $scale + strlen($p2["frac"]) - strlen($p1["frac"]);

@@ -1,0 +1,2 @@
+// error: division by zero
+bcdiv("1", "0");

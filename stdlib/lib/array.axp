@@ -1,7 +1,7 @@
 // Arrays: ordered maps with int or string keys, shared by reference.
 // A list (keys 0..n-1) needs no hash index and is looked up directly.
 //
-// Header (64 bytes): count, capacity, entries, index, index size, -, arena
+// Header (64 bytes): count, capacity, entries, index, index size, next key, arena
 // Entry  (32 bytes): key value, element value
 
 function_raw __array_new(): array {
@@ -13,6 +13,7 @@ function_raw __array_new(): array {
     __axp_mem_store($header + 16, AXP_W64, $entries);
     __axp_mem_store($header + 24, AXP_W64, 0);
     __axp_mem_store($header + 32, AXP_W64, 0);
+    __axp_mem_store($header + 40, AXP_W64, 0);
     __axp_mem_store($header + 48, AXP_WZVAL, $arena);   // growth goes here
     int $zval = __alloc(16);
     __axp_mem_store($zval, AXP_W64, $header);
@@ -127,6 +128,18 @@ function_raw __set(array $array, $key, $value) {
     __axp_mem_store($entry, AXP_WZVAL, $owned);
     __axp_mem_store($entry + 16, AXP_WZVAL, $value);
     __axp_mem_store($header, AXP_W64, $count + 1);
+    int $tag = __axp_tag($key);
+    if ($tag == AXP_T_INT) {
+        int $number = __axp_as_int($key);
+        int $next = __axp_mem_load($header + 40, AXP_W64);
+        if ($next != -1 && $number >= $next) {
+            if ($number == 9223372036854775807) {
+                __axp_mem_store($header + 40, AXP_W64, -1);
+            } else {
+                __axp_mem_store($header + 40, AXP_W64, $number + 1);
+            }
+        }
+    }
 
     int $index = __axp_mem_load($header + 24, AXP_W64);
     if ($index != 0) {
@@ -138,7 +151,6 @@ function_raw __set(array $array, $key, $value) {
         }
         return null;
     }
-    int $tag = __axp_tag($key);
     if ($tag == AXP_T_INT && __axp_as_int($key) == $count) { return null; }   // still a list
     int $wanted = 8;
     while ($wanted < ($count + 1) * 2) { $wanted *= 2; }
@@ -146,7 +158,10 @@ function_raw __set(array $array, $key, $value) {
 }
 
 function_raw __push(array $array, $value) {
-    __set($array, count($array), $value);
+    int $header = __axp_as_int($array);
+    int $next = __axp_mem_load($header + 40, AXP_W64);
+    if ($next == -1) { __panic("cannot append after the largest integer array key"); }
+    __set($array, $next, $value);
 }
 
 function_raw __get($array, $key) {
@@ -183,7 +198,25 @@ function_raw array_pop(array $array) {
     if ($count == 0) { __panic("array_pop() on an empty array"); }
     int $entry = __axp_mem_load($header + 16, AXP_W64) + ($count - 1) * 32;
     $value = __axp_mem_load_zval($entry + 16);
+    int $key_tag = __axp_mem_load($entry + 8, AXP_W32);
+    int $key = __axp_mem_load($entry, AXP_W64);
     __axp_mem_store($header, AXP_W64, $count - 1);
+    int $next = __axp_mem_load($header + 40, AXP_W64);
+    if ($key_tag == AXP_T_INT && ($next == -1 || ($next > 0 && $key == $next - 1))) {
+        int $replacement = 0;
+        int $entries = __axp_mem_load($header + 16, AXP_W64);
+        for (int $i = 0; $i < $count - 1; $i++) {
+            int $at = $entries + $i * 32;
+            if (__axp_mem_load($at + 8, AXP_W32) == AXP_T_INT) {
+                int $candidate = __axp_mem_load($at, AXP_W64);
+                if ($candidate >= $replacement) {
+                    if ($candidate == 9223372036854775807) { $replacement = -1; }
+                    else { $replacement = $candidate + 1; }
+                }
+            }
+        }
+        __axp_mem_store($header + 40, AXP_W64, $replacement);
+    }
     int $size = __axp_mem_load($header + 32, AXP_W64);
     if (__axp_mem_load($header + 24, AXP_W64) != 0) { __index_build($header, $size); }
     return $value;

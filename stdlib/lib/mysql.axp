@@ -18,9 +18,22 @@ function _my_u32(int $v): string {
     return buf_to_string($b);
 }
 
+function _my_read_exact(int $fd, int $length): array {
+    buf $out = buf_alloc($length);
+    int $got = 0;
+    while ($got < $length) {
+        string $chunk = tcp_read($fd, $length - $got);
+        if (strlen($chunk) == 0) { return ["ok" => false, "data" => buf_to_string($out)]; }
+        buf_append_str($out, $chunk);
+        $got += strlen($chunk);
+    }
+    return ["ok" => true, "data" => buf_to_string($out)];
+}
+
 function _my_read_packet(int $fd): array {
-    string $hdr = tcp_read($fd, 4);
-    if (strlen($hdr) < 4) { return ["ok" => false, "seq" => 0, "payload" => ""]; }
+    $header = _my_read_exact($fd, 4);
+    if (!$header["ok"]) { return ["ok" => false, "seq" => 0, "payload" => ""]; }
+    string $hdr = $header["data"];
     int $plen = byte_at($hdr, 0) | (byte_at($hdr, 1) << 8) | (byte_at($hdr, 2) << 16);
     int $seq = byte_at($hdr, 3);
     buf $out = buf_alloc($plen + 4);
