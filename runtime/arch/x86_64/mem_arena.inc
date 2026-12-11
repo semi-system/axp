@@ -65,7 +65,6 @@ axp_arena_create:
     mov     qword [arena_pool_lock], 0
 
 .alloc_os:
-    push    rdi
     push    rsi
     ; axp_sys(id, addr, len, prot, flags, fd, off)
     mov     rdi, AXP_SYS_MMAP
@@ -78,7 +77,6 @@ axp_arena_create:
     call    axp_sys
     add     rsp, 8
     pop     rsi                             ; len
-    pop     rdi
     cmp     rax, -4095
     jae     .fail
     lea     rdx, [rax + ARENA_HEADER_SIZE]
