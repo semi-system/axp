@@ -26,10 +26,12 @@ include 'boundary_win64.inc'
 
 section '.data' data readable writeable
 
-wsa_started     dd 0
-wsa_data        rb 512
+wsa_started         dd 0
+wsa_data            rb 512
 align 8
-spawn_table     rq SPAWN_SLOTS * 2          ; (pid, process handle)
+spawn_table         rq SPAWN_SLOTS * 2          ; (pid, process handle)
+arena_pool_head     dq 0
+arena_pool_bytes    dq 0
 
 section '.idata' import data readable writeable
 

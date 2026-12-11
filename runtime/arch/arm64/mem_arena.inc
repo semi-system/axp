@@ -41,10 +41,19 @@ FUNC axp_arena_create
     stlxr   w14, x13, [x10]
     cbnz    w14, .Lpool_sub_retry
 
-    str     xzr, [x0, #ARENA_NEXT]
-    str     xzr, [x0, #ARENA_PREV]
-    ldr     x9, [x0, #ARENA_BASE]
+    // Zero-fill the entire mapping to preserve fresh-mmap semantics
+    mov     x9, x0
+    add     x10, x0, x12
+.Lpool_zero:
+    stp     xzr, xzr, [x9], #16
+    cmp     x9, x10
+    b.lo    .Lpool_zero
+
+    add     x9, x0, #ARENA_HEADER_SIZE
+    str     x9, [x0, #ARENA_BASE]
     str     x9, [x0, #ARENA_CUR]
+    str     x10, [x0, #ARENA_END]
+    str     x12, [x0, #ARENA_MAP_LEN]
     ret
 
 .Lpool_pop_miss_clrex:

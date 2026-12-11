@@ -34,12 +34,25 @@ axp_arena_create:
     jnz     .pool_retry
 
     ; Successfully popped `rax` from pool
+    mov     r8, rax                         ; save chunk pointer
+    mov     r9, rcx                         ; save chunk map_len
     neg     rcx
     lock xadd [arena_pool_bytes], rcx
-    mov     qword [rax + ARENA_NEXT], 0
-    mov     qword [rax + ARENA_PREV], 0
-    mov     rdx, [rax + ARENA_BASE]
+
+    ; Zero-fill the entire mapping to preserve fresh-mmap semantics
+    mov     rdi, r8
+    mov     rcx, r9
+    shr     rcx, 3                          ; qword count (page-aligned -> multiple of 8)
+    xor     eax, eax
+    rep     stosq
+
+    mov     rax, r8
+    lea     rdx, [rax + ARENA_HEADER_SIZE]
+    mov     [rax + ARENA_BASE], rdx
     mov     [rax + ARENA_CUR], rdx
+    lea     rdx, [rax + r9]
+    mov     [rax + ARENA_END], rdx
+    mov     [rax + ARENA_MAP_LEN], r9
     ret
 
 .alloc_os:
@@ -63,8 +76,6 @@ axp_arena_create:
     lea     rdx, [rax + rsi]
     mov     [rax + ARENA_END], rdx
     mov     [rax + ARENA_MAP_LEN], rsi
-    mov     qword [rax + ARENA_NEXT], 0
-    mov     qword [rax + ARENA_PREV], 0
     ret
 .fail:
     xor     eax, eax
@@ -152,8 +163,3 @@ vm_arena_free:
     mov     [rax + ARENA_PREV], rdx
 .unmap:
     jmp     axp_arena_destroy
-
-DATA_SECTION
-arena_pool_head:    dq 0
-arena_pool_bytes:   dq 0
-TEXT_SECTION
