@@ -14,6 +14,7 @@ IORING_OFF_CQ_RING      = 0x8000000
 IORING_OFF_SQES         = 0x10000000
 MAP_SHARED_POPULATE     = 0x8001
 LINUX_EINTR             = 4
+LINUX_EBADF             = 9
 LINUX_EBUSY             = 16
 URING_PARAMS_SIZE       = 120
 SQE_SIZE                = 64
@@ -52,6 +53,7 @@ axp_uring_init:
     add     ecx, 8
     cmp     ecx, AXP_URING_SIZE
     jb      .zero_ring
+    mov     qword [r12 + URING_FD], -1      ; a failed ring owns no descriptor
     mov     [rsp + 8], eax                  ; params.flags
     mov     [r12 + URING_FLAGS], rax
     mov     dword [rsp + 16], 100           ; sq_thread_idle (ms)
@@ -142,6 +144,8 @@ axp_uring_init:
 ; int64 axp_uring_submit(ring*, const sqe* /* 64 byte */)   -> 1 / -errno
 axp_uring_submit:
     mov     r8, rdi                         ; ring
+    cmp     qword [r8 + URING_SQES], 0      ; failed or closed ring
+    je      .bad_ring
     mov     rax, [r8 + URING_SQ_TAIL]
     mov     ecx, [rax]                      ; tail
     mov     rax, [r8 + URING_SQ_HEAD]
@@ -198,10 +202,15 @@ axp_uring_submit:
 .full:
     mov     rax, -LINUX_EBUSY
     ret
+.bad_ring:
+    mov     rax, -LINUX_EBADF
+    ret
 
 ; int64 axp_uring_wait(ring*, cqe* out /* 16 byte */, u64 spins)  -> 0 / -errno
 axp_uring_wait:
     mov     r8, rdi
+    cmp     qword [r8 + URING_SQES], 0
+    je      .bad_ring
 .check:
     mov     rax, [r8 + URING_CQ_HEAD]
     mov     ecx, [rax]                      ; head
@@ -245,6 +254,9 @@ axp_uring_wait:
     mov     [rax], ecx                      ; give the slot back to the kernel
     xor     eax, eax
     ret
+.bad_ring:
+    mov     rax, -LINUX_EBADF
+    ret
 
 ; Unmap [r12 + ptr_off] if it was mapped
 macro URING_UNMAP ptr_off, len_off
@@ -260,7 +272,7 @@ local skip
 skip:
 }
 
-; void axp_uring_close(ring*)   only for a successfully set up ring
+; void axp_uring_close(ring*)   only for a ring that axp_uring_init has seen
 axp_uring_close:
     push    r12
     mov     r12, rdi
@@ -270,5 +282,6 @@ axp_uring_close:
     mov     rsi, [r12 + URING_FD]
     mov     rdi, AXP_SYS_CLOSE
     call    axp_sys
+    mov     qword [r12 + URING_FD], -1
     pop     r12
     ret

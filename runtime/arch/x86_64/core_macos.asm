@@ -54,6 +54,8 @@ extrn strlen
 extrn pipe
 extrn chdir
 extrn isatty
+extrn pthread_create
+extrn pthread_join
 
 TEXT_SECTION
 include 'core_body.inc'

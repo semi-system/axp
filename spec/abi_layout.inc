@@ -22,6 +22,7 @@ AXP_T_FUNC          = 8
 AXP_T_PTR           = 9
 AXP_T_ARENA         = 10        ; handle from OP_ARENA_NEW
 AXP_T_FIBER         = 11        ; handle from OP_FIBER_SWITCH
+AXP_T_THREAD        = 12        ; handle from OP_THREAD_START
 
 AXP_REG_COUNT       = 256       ; register window; operands are 8 bits, so always in range
 
@@ -62,7 +63,11 @@ CTX_GLOBALS         = 48        ; zval[AXP_GLOBAL_COUNT]
 CTX_IMAGE           = 56        ; original AXBC image
 CTX_IMAGE_LEN       = 64
 CTX_ENTRY           = 72        ; 0 = main entry, otherwise validated code pointer
-CTX_SIZE            = 80
+CTX_RESULT          = 80        ; optional zval* for a function-entry return value
+CTX_RETURN_VALUE    = 88        ; saved root return value until host registers are copied
+CTX_THREADS         = 104       ; native threads owned by this VM
+CTX_THREAD_SEQ      = 112       ; sequence number of the last started worker
+CTX_SIZE            = 120
 
 ; --- VM fiber ----------------------------------------------------------------
 FIB_IP              = 0
@@ -105,6 +110,25 @@ URING_CQ_MASK       = 128       ; value
 URING_SQ_ENTRIES    = 136       ; value
 AXP_URING_SIZE      = 144
 
+; --- Native worker record (own mapping, owned by the parent VM) ---------------
+; A joined record is reused by the next start. The handle zval holds the record
+; address and, in aux, the sequence number of that start.
+THREAD_NEXT             = 0
+THREAD_OS_HANDLE        = 8
+THREAD_OS_ID            = 16
+THREAD_OS_STACK         = 24
+THREAD_IMAGE            = 32
+THREAD_IMAGE_LEN        = 40
+THREAD_ARGS             = 48
+THREAD_ARG_COUNT        = 56
+THREAD_ENTRY            = 64
+THREAD_STATUS           = 72
+THREAD_JOINED           = 80
+THREAD_RESULT           = 88
+THREAD_SEQ              = 104
+THREAD_HEADER_SIZE      = 112
+THREAD_RECORD_SIZE      = 4208      ; header + AXP_REG_COUNT argument zvals
+
 ; --- FFI return kinds (imm32 of OP_FFI_CALL) ----------------------------------
 AXP_FFI_RET_I64     = 0
 AXP_FFI_RET_F64     = 1
@@ -120,3 +144,4 @@ AXP_ERR_STACK       = -5        ; call stack / register stack overflow
 AXP_ERR_TYPE        = -6        ; operand is the wrong kind of handle
 AXP_ERR_FIBER       = -7        ; switched to a finished fiber / invalid fiber free
 AXP_ERR_ALIGN       = -8        ; unaligned atomic access
+AXP_ERR_THREAD      = -9        ; invalid native thread handle / thread start or join failure

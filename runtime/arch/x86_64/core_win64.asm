@@ -50,7 +50,7 @@ section '.idata' import data readable writeable
         GetFileInformationByHandle, DeleteFileW, RemoveDirectoryW, \
         CreateDirectoryW, CreateProcessW, WaitForSingleObject, GetExitCodeProcess, \
         CreateEventW, RegisterWaitForSingleObject, UnregisterWaitEx, \
-        PostQueuedCompletionStatus
+        PostQueuedCompletionStatus, CreateThread
 
     PE_IMPORT_TABLE ws2_table, WSAStartup, socket, closesocket, ioctlsocket, \
         bind, listen, accept, connect, setsockopt, shutdown, send, recv, WSAGetLastError, \
@@ -82,6 +82,7 @@ section '.edata' export data readable
         'axp_uring_wait', w_uring_wait, \
         'axp_vm_run', w_vm_run, \
         'axp_vm_run_at', w_vm_run_at, \
-        'axp_vm_run_ex', w_vm_run_ex
+        'axp_vm_run_ex', w_vm_run_ex, \
+        'axp_vm_run_func', w_vm_run_func
 
 section '.reloc' fixups data readable discardable

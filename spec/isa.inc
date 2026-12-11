@@ -1,5 +1,5 @@
 ; =============================================================================
-; AXP ISA: 43 opcodes, each instruction a fixed 64 bits
+; AXP ISA: 45 opcodes, each instruction a fixed 64 bits
 ;
 ;   byte 0   byte 1   byte 2   byte 3   byte 4..7
 ;   [ op ]   [ A  ]   [ B  ]   [ C  ]   [ imm32 (signed) ]
@@ -55,8 +55,10 @@ OP_ATOMIC_CAS       = 39    ; expect R[A], address R[B] + imm, new R[C]; R[A] = 
 OP_TAG              = 40    ; R[A] = int: C=0 type of R[B], C=1 its aux (string length)
 OP_GLOBAL           = 41    ; C=0: R[A] = G[imm]; C=1: G[imm] = R[B]
 OP_MAKE_FUNC        = 42    ; R[A] = function reference to code at R[IP + imm * 8]
+OP_THREAD_START     = 43    ; R[A] = worker handle; R[B] function, R[C..C+imm) copied scalar args
+OP_THREAD_JOIN      = 44    ; R[A] = result zval, or INT status if the worker failed; R[B] handle
 
-AXP_OP_COUNT        = 43
+AXP_OP_COUNT        = 45
 AXP_GLOBAL_COUNT    = 256   ; VM-wide zval slots, shared by all fibers
 AXP_INS_SIZE        = 8
 
@@ -74,6 +76,8 @@ AXP_FIBER_SWAP      = 1     ; switch to fiber R[B], sending R[A]; when switched 
                             ; R[A] = the value sent by the other side
 AXP_FIBER_SELF      = 2     ; R[A] = current fiber
 AXP_FIBER_FREE      = 3     ; destroy fiber R[B], R[B] = null
+
+; OP_THREAD_JOIN reserves C and imm as zero; the handle can be joined once.
 
 ; Encode one instruction (for hand-written bytecode)
 macro axp_ins op, a, b, c, imm

@@ -91,6 +91,9 @@ vm_err_align:
 vm_err_fiber:
     mov     x0, #AXP_ERR_FIBER
     b       vm_leave
+vm_err_thread:
+    mov     x0, #AXP_ERR_THREAD
+    b       vm_leave
 
 // Jump table: order MUST match spec/isa.inc
 .data
@@ -108,6 +111,7 @@ vm_jump_table:
     .quad op_shl_i64, op_shr_i64, op_sar_i64, op_i2f, op_f2i
     .quad op_atomic_load, op_atomic_store, op_atomic_cas
     .quad op_tag, op_global, op_make_func
+    .quad op_thread_spawn, op_thread_join
 #ifdef __ELF__
 .if (. - vm_jump_table) / 8 != AXP_OP_COUNT
     .error "jump table does not match spec/isa.inc"

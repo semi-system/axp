@@ -160,6 +160,8 @@ if defined TESTHOST
     mov     qword [table + 18 * 8], 2       ; platform
     mov     rax, [axp_vm_run_at]
     mov     [table + 19 * 8], rax
+    mov     rax, [axp_vm_run_func]
+    mov     [table + 20 * 8], rax
     lea     rax, [table]
     mov     [values + 32], rax
     mov     qword [values + 40], 2
@@ -210,7 +212,7 @@ msg_vm_len      = $ - msg_vm
 align 8
 size            dq 0
 values          rq 6
-table           rq 20
+table           rq 21
 path            rb 1024
 command         rb COMMAND_MAX
 
@@ -228,7 +230,8 @@ end if
 if defined TESTHOST
     PE_IMPORT_TABLE axp_table, axp_vm_run_ex, axp_sys, axp_uring_init, axp_uring_submit, \
         axp_uring_wait, axp_uring_close, axp_code_alloc, axp_code_seal, axp_code_free, \
-        axp_arena_create, axp_arena_alloc, axp_arena_reset, axp_arena_destroy, axp_vm_run_at
+        axp_arena_create, axp_arena_alloc, axp_arena_reset, axp_arena_destroy, \
+        axp_vm_run_at, axp_vm_run_func
     PE_IMPORT_TABLE ffi_table, ffi_sum8, ffi_sum10, ffi_mix, ffi_neg32, ffi_aligned
 ffi_name        db 'ffitest.dll', 0
 else

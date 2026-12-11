@@ -240,7 +240,14 @@ win_wait:
 .Lwt_no_child:
     mov     x0, #-10                        // -ECHILD
     b       .Lwt_leave
-.Lwt_found:
+.Lwt_found:                                 // claim: only one waiter owns the handle
+    mov     x20, x0
+    mov     x11, #-1
+2:  ldaxr   x10, [x21]
+    cmp     x10, x20
+    b.ne    .Lwt_no_child
+    stlxr   w12, x11, [x21]
+    cbnz    w12, 2b
     ldr     x0, [x21, #8]
     mov     w1, #-1                         // INFINITE
     tst     x19, #1                         // no hang
@@ -260,9 +267,11 @@ win_wait:
     ldrb    w0, [sp, #SP_INFO]
     b       .Lwt_leave
 .Lwt_running:
+    str     x20, [x21]
     mov     x0, #-11
     b       .Lwt_leave
 .Lwt_failed:
+    str     x20, [x21]
     bl      GetLastError
     bl      win_errno
 .Lwt_leave:

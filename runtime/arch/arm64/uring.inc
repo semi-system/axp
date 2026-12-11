@@ -13,6 +13,7 @@
 .equ IORING_OFF_SQES,         0x10000000
 .equ MAP_SHARED_POPULATE,     0x8001
 .equ LINUX_EINTR,             4
+.equ LINUX_EBADF,             9
 .equ LINUX_EBUSY,             16
 .equ URING_PARAMS_SIZE,       120
 .equ SQE_SIZE,                64
@@ -51,6 +52,8 @@ FUNC axp_uring_init
     add     x9, x9, #8
     cmp     x9, #AXP_URING_SIZE
     b.lo    2b
+    mov     x9, #-1                         // a failed ring owns no descriptor
+    str     x9, [x19, #URING_FD]
     str     w2, [sp, #8]                    // params.flags
     mov     w2, w2
     str     x2, [x19, #URING_FLAGS]
@@ -133,6 +136,8 @@ FUNC axp_uring_init
 // int64 axp_uring_submit(ring*, const sqe* /* 64 byte */)   -> 1 / -errno
 FUNC axp_uring_submit
     mov     x8, x0                          // ring
+    ldr     x9, [x8, #URING_SQES]
+    cbz     x9, .Lsubmit_bad                // failed or closed ring
     ldr     x9, [x8, #URING_SQ_TAIL]
     ldr     w10, [x9]                       // tail
     ldr     x11, [x8, #URING_SQ_HEAD]
@@ -187,6 +192,9 @@ FUNC axp_uring_submit
 .Lsubmit_full:
     mov     x0, #-LINUX_EBUSY
     ret
+.Lsubmit_bad:
+    mov     x0, #-LINUX_EBADF
+    ret
 
 // int64 axp_uring_wait(ring*, cqe* out /* 16 byte */, u64 spins)  -> 0 / -errno
 FUNC axp_uring_wait
@@ -196,6 +204,9 @@ FUNC axp_uring_wait
     mov     x19, x0                         // ring
     mov     x20, x1                         // out
     mov     x21, x2                         // spins
+    ldr     x9, [x19, #URING_SQES]
+    mov     x0, #-LINUX_EBADF
+    cbz     x9, .Lwait_out
 .Lwait_check:
     ldr     x9, [x19, #URING_CQ_HEAD]
     ldr     w10, [x9]                       // head
@@ -245,7 +256,7 @@ FUNC axp_uring_wait
 .Lunmap\@:
 .endm
 
-// void axp_uring_close(ring*)   only for a successfully set up ring
+// void axp_uring_close(ring*)   only for a ring that axp_uring_init has seen
 FUNC axp_uring_close
     stp     x29, x30, [sp, #-32]!
     str     x19, [sp, #16]
@@ -256,6 +267,8 @@ FUNC axp_uring_close
     ldr     x1, [x19, #URING_FD]
     mov     x0, #AXP_SYS_CLOSE
     bl      axp_sys
+    mov     x9, #-1
+    str     x9, [x19, #URING_FD]
     ldr     x19, [sp, #16]
     ldp     x29, x30, [sp], #32
     ret

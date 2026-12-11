@@ -467,8 +467,8 @@ mac_errno:
     sub     rsp, 8
     call    __error
     add     rsp, 8
-.translate:
     mov     eax, dword [rax]
+.translate:
     MAC_ERRNO 35, 11
     MAC_ERRNO 11, 35
     MAC_ERRNO 78, 38
@@ -485,8 +485,6 @@ mac_errno:
 
 ; eax = BSD errno value -> rax = -errno (Linux numbering)
 mac_errno_of:
-    mov     dword [mac_errno_slot], eax
-    lea     rax, [mac_errno_slot]
     jmp     mac_errno.translate
 
 ; Copy the Linux sockaddr (rdx, length rcx) of fd rsi into the BSD layout at
@@ -522,6 +520,3 @@ align 8
 mac_empty_env:
     dq 0
 
-section '.data' writeable align 8
-mac_errno_slot  dd 0
-TEXT_SECTION

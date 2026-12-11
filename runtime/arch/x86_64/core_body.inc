@@ -10,20 +10,32 @@ else
     include 'sys_macos.inc'
 end if
 include 'mem_arena.inc'
+include 'thread_common.inc'
+if AXP_OS = AXP_OS_LINUX
+    include 'thread_linux.inc'
+else if AXP_OS = AXP_OS_WINDOWS
+    include 'thread_windows.inc'
+else
+    include 'thread_macos.inc'
+end if
 
 ; -----------------------------------------------------------------------------
 ; int64 axp_vm_run(const void* image, u64 len)
 ; int64 axp_vm_run_ex(const void* image, u64 len, zval* io, u64 n)
+; int64 axp_vm_run_func(image, len, args, n, entry, result)
 ;   image must be 8-byte aligned and stay alive for the whole run.
 ;   io[0..n) is copied into R0.. before running and copied back on HALT
 ;   (this is how a host hands FFI function pointers to the VM). n <= 256.
+;   run_func accepts and returns only NULL/BOOL/INT/FLOAT zvals.
 ;   Returns >= 0: exit code from OP_HALT. Returns < 0: AXP_ERR_*.
 ; -----------------------------------------------------------------------------
 axp_vm_run:
     xor     edx, edx
     xor     ecx, ecx
     xor     r8d, r8d
+    xor     r9d, r9d
 axp_vm_run_ex.entry:
+    push    r9                              ; optional function result
     push    r8                              ; optional code entry
     push    rbx
     push    rbp
@@ -35,6 +47,12 @@ axp_vm_run_ex.entry:
     mov     r12, rdi                        ; image
     mov     r13, rsi                        ; len
     xor     r15d, r15d                      ; no arena yet
+    mov     rax, [rsp + 56]
+    test    rax, rax
+    jz      .result_cleared
+    mov     qword [rax], 0
+    mov     qword [rax + 8], 0
+.result_cleared:
     mov     rax, AXP_ERR_FORMAT
     cmp     rcx, AXP_REG_COUNT
     ja      vm_leave
@@ -66,6 +84,8 @@ axp_vm_run_ex.entry:
     mov     [VM_CTX + CTX_IMAGE_LEN], r13
     mov     rax, [rsp + 48]                 ; saved optional entry
     mov     [VM_CTX + CTX_ENTRY], rax
+    mov     rax, [rsp + 56]                 ; optional function result
+    mov     [VM_CTX + CTX_RESULT], rax
 
     mov     rdi, VM_ARENA                   ; fresh pages: all null
     mov     esi, AXP_GLOBAL_COUNT * ZVAL_SIZE
@@ -116,6 +136,20 @@ axp_vm_run_ex.entry:
     shl     rcx, 1                          ; number of qwords
     rep     movsq
 
+    cmp     qword [VM_CTX + CTX_RESULT], 0
+    je      .args_valid
+    mov     rsi, VM_REGS
+    mov     rcx, [VM_CTX + CTX_IO_COUNT]
+.validate_args:
+    test    rcx, rcx
+    jz      .args_valid
+    cmp     dword [rsi + ZVAL_TYPE], AXP_T_FLOAT
+    ja      vm_err_type
+    add     rsi, ZVAL_SIZE
+    dec     rcx
+    jmp     .validate_args
+.args_valid:
+
     mov     VM_IP, r12
     mov     eax, dword [r12 + AXBC_H_CODE_OFF]
     add     VM_IP, rax
@@ -147,12 +181,22 @@ vm_finish:
     mov     rcx, [VM_CTX + CTX_IO_COUNT]
     shl     rcx, 1
     rep     movsq
+    mov     r10, [VM_CTX + CTX_RESULT]
+    test    r10, r10
+    jz      .return_copied
+    movups  xmm0, [VM_CTX + CTX_RETURN_VALUE]
+    movups  [r10], xmm0
+.return_copied:
 
 ; Common exit: rax = return value. Destroys every arena the VM owns.
 vm_leave:
     test    VM_ARENA, VM_ARENA
     jz      .restore
     mov     r13, rax
+    mov     rdi, VM_CTX
+    call    axp_thread_join_all
+    test    rax, rax
+    js      .thread_join_failed
 .free_owned:
     mov     rdi, [VM_CTX + CTX_ARENAS]
     test    rdi, rdi
@@ -163,6 +207,9 @@ vm_leave:
     mov     rdi, VM_ARENA
     call    axp_arena_destroy
     mov     rax, r13
+    jmp     .restore
+.thread_join_failed:
+    mov     rax, AXP_ERR_THREAD
 .restore:
     pop     r15
     pop     r14
@@ -170,17 +217,27 @@ vm_leave:
     pop     r12
     pop     rbp
     pop     rbx
-    add     rsp, 8                          ; saved optional entry
+    add     rsp, 16                         ; saved optional result and entry
     ret
 
 axp_vm_run_ex:
     xor     r8d, r8d
+    xor     r9d, r9d
     jmp     axp_vm_run_ex.entry
 
 ; int64 axp_vm_run_at(image, len, io, n, entry)
 ; `entry` must be an aligned instruction inside the image code section.
 axp_vm_run_at:
+    xor     r9d, r9d
     jmp     axp_vm_run_ex.entry
+
+; int64 axp_vm_run_func(image, len, args, n, entry, result)
+; `result` receives the complete zval returned by OP_RET at the root entry.
+axp_vm_run_func:
+    test    r9, r9
+    jnz     axp_vm_run_ex.entry
+    mov     rax, AXP_ERR_FORMAT
+    ret
 
 vm_err_format:
     mov     rax, AXP_ERR_FORMAT

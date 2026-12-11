@@ -22,19 +22,37 @@
 #include "sys_linux.inc"
 #endif
 #include "mem_arena.inc"
+#include "thread_common.inc"
+#if defined(__APPLE__)
+#include "thread_macos.inc"
+#elif defined(_WIN32)
+#include "thread_windows.inc"
+#else
+#include "thread_linux.inc"
+#endif
 
 // -----------------------------------------------------------------------------
 // int64 axp_vm_run(const void* image, u64 len)
 // int64 axp_vm_run_ex(const void* image, u64 len, zval* io, u64 n)
+// int64 axp_vm_run_func(image, len, args, n, entry, result)
 //   Same as the x86_64 version.
 // -----------------------------------------------------------------------------
 FUNC axp_vm_run
     mov     x2, #0
     mov     x3, #0
     mov     x4, #0
+    mov     x5, #0
 FUNC axp_vm_run_ex
     mov     x4, #0
+    mov     x5, #0
 FUNC axp_vm_run_at
+    mov     x5, #0
+    b       .Lvm_run_common
+FUNC axp_vm_run_func
+    cbnz    x5, .Lvm_run_common
+    mov     x0, #AXP_ERR_FORMAT
+    ret
+.Lvm_run_common:
     stp     x29, x30, [sp, #-VM_SAVE_FRAME]!
     mov     x29, sp
     stp     x19, x20, [sp, #16]
@@ -43,12 +61,17 @@ FUNC axp_vm_run_at
     stp     x25, x26, [sp, #64]
     stp     x27, x28, [sp, #80]
     str     x4, [sp, #96]
+    str     x5, [sp, #104]
 
     mov     x25, x0                         // image
     mov     x26, x1                         // len
     mov     x27, x2                         // io
     mov     x28, x3                         // n
     mov     VARENA, #0                      // no arena yet
+    ldr     x9, [sp, #104]
+    cbz     x9, 1f
+    stp     xzr, xzr, [x9]
+1:
     mov     x0, #AXP_ERR_FORMAT
     cmp     x28, #AXP_REG_COUNT
     b.hi    vm_leave
@@ -75,6 +98,8 @@ FUNC axp_vm_run_at
     str     x26, [VCTX, #CTX_IMAGE_LEN]
     ldr     x9, [sp, #96]
     str     x9, [VCTX, #CTX_ENTRY]
+    ldr     x9, [sp, #104]
+    str     x9, [VCTX, #CTX_RESULT]
 
     mov     x0, VARENA                      // fresh pages: all null
     mov     x1, #(AXP_GLOBAL_COUNT * ZVAL_SIZE)
@@ -116,6 +141,20 @@ FUNC axp_vm_run_at
     mov     x2, x28
     bl      vm_copy_zvals
 
+    ldr     x9, [VCTX, #CTX_RESULT]
+    cbz     x9, .Largs_valid
+    mov     x9, VREGS
+    ldr     x10, [VCTX, #CTX_IO_COUNT]
+.Lvalidate_args:
+    cbz     x10, .Largs_valid
+    ldr     w11, [x9, #ZVAL_TYPE]
+    cmp     w11, #AXP_T_FLOAT
+    b.hi    vm_err_type
+    add     x9, x9, #ZVAL_SIZE
+    sub     x10, x10, #1
+    b       .Lvalidate_args
+.Largs_valid:
+
     ldr     w0, [x25, #AXBC_H_CODE_OFF]
     add     VIP, x25, x0
     ldr     x9, [VCTX, #CTX_ENTRY]
@@ -153,12 +192,20 @@ vm_finish:
     mov     x1, VREGS
     ldr     x2, [VCTX, #CTX_IO_COUNT]
     bl      vm_copy_zvals
+    ldr     x9, [VCTX, #CTX_RESULT]
+    cbz     x9, .Lresult_copied
+    ldp     x10, x11, [VCTX, #CTX_RETURN_VALUE]
+    stp     x10, x11, [x9]
+.Lresult_copied:
     mov     x0, x25
 
 // Common exit: x0 = return value. Destroys every arena the VM owns.
 vm_leave:
     cbz     VARENA, .Lleave_restore
     mov     x25, x0
+    mov     x0, VCTX
+    bl      axp_thread_join_all
+    cbnz    x0, .Lleave_thread_error
 .Lleave_free:
     ldr     x0, [VCTX, #CTX_ARENAS]
     cbz     x0, .Lleave_root
@@ -168,6 +215,9 @@ vm_leave:
     mov     x0, VARENA
     bl      axp_arena_destroy
     mov     x0, x25
+    b       .Lleave_restore
+.Lleave_thread_error:
+    mov     x0, #AXP_ERR_THREAD
 .Lleave_restore:
     ldp     x19, x20, [sp, #16]
     ldp     x21, x22, [sp, #32]
@@ -204,7 +254,7 @@ vm_err_format:
 #ifdef _WIN32
 // Export list of libaxp.dll
 .section .drectve,"yn"
-.ascii " -export:axp_vm_run -export:axp_vm_run_ex -export:axp_vm_run_at -export:axp_sys"
+.ascii " -export:axp_vm_run -export:axp_vm_run_at -export:axp_vm_run_ex -export:axp_vm_run_func -export:axp_sys"
 .ascii " -export:axp_arena_create -export:axp_arena_alloc"
 .ascii " -export:axp_arena_reset -export:axp_arena_destroy"
 .ascii " -export:axp_fiber_switch -export:axp_fiber_make -export:__axp_ffi"

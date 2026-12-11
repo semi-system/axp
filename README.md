@@ -9,7 +9,7 @@ A general-purpose programming language built as three layers. **Layer 1** is the
 | M1 | ABI, arena, VM loop, logical syscalls | `hello.axbc` |
 | M2 | Unboxed arithmetic, comparisons, branches, call frames | `fib.axbc` |
 | M3 | Arena opcodes, raw memory, fibers | `fiber.axbc`, `native-fiber` |
-| M4 | Async I/O, FFI, W^X code cache | `jit.axbc`, `test_vm.py` |
+| M4 | Async I/O, FFI, W^X code cache | `jit.axbc`, `test_vm.axp` |
 
 **Layer 2** (the language) has started: a self-hosting compiler written in AXP (no Python needed) and a first standard library, see [stdlib/README.md](stdlib/README.md). Layer 3 has not been started.
 
@@ -116,12 +116,23 @@ Pushes to `main` automatically build the portable bundles and publish a GitHub R
 | `axp_vm_run(image, len)` | Run bytecode; returns the exit code or `AXP_ERR_*` |
 | `axp_vm_run_ex(image, len, io, n)` | Same, loading `io[0..n)` into `R0..` and copying it back on HALT |
 | `axp_vm_run_at(image, len, io, n, entry)` | Same, starting at an aligned instruction inside the verified code section |
+| `axp_vm_run_func(image, len, args, n, entry, result)` | Run an entry as a function; copies NULL/BOOL/INT/FLOAT arguments and its root `RET` result as zvals; rejects reference values with `AXP_ERR_TYPE`; requires non-null `result`; returns 0 or `AXP_ERR_*` |
 | `axp_sys(id, a1..a6)` | Logical syscall |
 | `axp_arena_create/alloc/reset/destroy` | Bump arena |
 | `axp_fiber_make/switch` | Native fibers |
 | `__axp_ffi(fn, args, n, ret)` | Call a function using the platform calling convention |
 | `axp_code_alloc/seal/free` | Code cache (RW, then RX) |
-| `axp_uring_init/submit/wait/close` | Hybrid async I/O: poll, then sleep |
+| `axp_uring_init/submit/wait/close` | Hybrid async I/O: poll, then sleep. On Linux, `submit` and `wait` return `-EBADF` for a ring whose setup failed (for example where a container blocks `io_uring`) or that was closed |
+
+## Threads
+
+`THREAD_START` runs a bytecode function on a native thread and `THREAD_JOIN` collects its result.
+
+- Each worker is a separate VM over the same image: its own registers, globals, arenas and fibers. Only `NULL`, `BOOL`, `INT` and `FLOAT` values cross in either direction.
+- `THREAD_JOIN` stores the value the function returned. A worker that fails stores the `INT` status instead (an `AXP_ERR_*` code, or the exit code of a non-zero `HALT`).
+- A handle can be joined once, and only by the VM that started it; anything else fails with `AXP_ERR_THREAD`.
+- A VM joins its remaining workers before it returns, so a worker that never finishes keeps the VM from returning. `EXIT` in any thread ends the process.
+- Linux workers are raw `clone` threads with a 1 MiB stack and no thread-local storage of their own. A host that links a C library must not call into it from a worker.
 
 ## Safety
 
@@ -129,8 +140,8 @@ The verifier only rejects structurally invalid bytecode. It is **not a sandbox**
 
 ## Layout
 
-- `spec/`: ABI layout, the 43 opcodes (with semantics), logical syscall IDs
+- `spec/`: ABI layout, the 45 opcodes (with semantics), logical syscall IDs
 - `runtime/arch/x86_64/` (FASM), `runtime/arch/arm64/` (GNU/clang assembler): CPU and OS specific code (`sys_*`, `io_*`, `fiber_*`, `ffi_*`)
-- The two architecture directories are separate implementations of the same behavior (`verify.inc`, `io_iocp.inc`, `io_kqueue.inc`, `uring.inc`, ...). Change both together and add a case to the shared `tests/layer1/test_vm.py`.
+- The two architecture directories are separate implementations of the same behavior (`verify.inc`, `io_iocp.inc`, `io_kqueue.inc`, `uring.inc`, ...). Change both together and add a case to the shared `tests/layer1/test_vm.axp`.
 - `tests/layer1/`: runners, hand-written bytecode, the test suite in AXP
 - `tools/`: build scripts for macOS and Windows ARM64

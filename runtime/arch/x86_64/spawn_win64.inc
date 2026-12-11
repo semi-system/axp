@@ -254,6 +254,10 @@ win_wait:
     mov     rax, -10                        ; -ECHILD
     jmp     .leave
 .found:
+    mov     r14, rax                        ; claim: only one waiter owns the handle
+    mov     rdx, -1
+    lock cmpxchg [r12], rdx
+    jne     .no_child
     mov     rcx, [r12 + 8]
     mov     edx, -1                         ; INFINITE
     xor     eax, eax
@@ -275,9 +279,11 @@ win_wait:
     movzx   eax, byte [rsp + WIN_LOCALS]
     jmp     .leave
 .running:
+    mov     [r12], r14
     mov     rax, -11
     jmp     .leave
 .failed:
+    mov     [r12], r14
     call    [GetLastError]
     call    win_errno
 .leave:

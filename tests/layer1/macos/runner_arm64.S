@@ -94,5 +94,5 @@ host_table:
     .quad _axp_vm_run_ex, _axp_sys, _axp_uring_init, _axp_uring_submit, _axp_uring_wait
     .quad _axp_uring_close, _axp_code_alloc, _axp_code_seal, _axp_code_free
     .quad _axp_arena_create, _axp_arena_alloc, _axp_arena_reset, _axp_arena_destroy
-    .quad _ffi_sum8, _ffi_sum10, _ffi_mix, _ffi_neg32, _ffi_aligned, 5, _axp_vm_run_at
+    .quad _ffi_sum8, _ffi_sum10, _ffi_mix, _ffi_neg32, _ffi_aligned, 5, _axp_vm_run_at, _axp_vm_run_func
 #endif

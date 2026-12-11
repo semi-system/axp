@@ -103,6 +103,10 @@ axbc_verify:
     je      .syscall
     cmp     eax, OP_FFI_CALL
     je      .ffi
+    cmp     eax, OP_THREAD_START
+    je      .thread_start
+    cmp     eax, OP_THREAD_JOIN
+    je      .thread_join
     jmp     .next
 
 .tag:
@@ -165,6 +169,21 @@ axbc_verify:
     add     edx, ecx
     cmp     edx, AXP_REG_COUNT
     ja      .bad
+    jmp     .next
+.thread_start:
+    movsxd  rdx, dword [rsi + 4]
+    test    rdx, rdx
+    js      .bad
+    movzx   ecx, byte [rsi + 3]             ; C = first argument register
+    add     rcx, rdx
+    cmp     rcx, AXP_REG_COUNT
+    ja      .bad
+    jmp     .next
+.thread_join:
+    cmp     byte [rsi + 3], 0
+    jne     .bad
+    cmp     dword [rsi + 4], 0
+    jne     .bad
 .next:
     add     rsi, AXP_INS_SIZE
     inc     r11

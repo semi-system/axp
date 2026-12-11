@@ -102,6 +102,10 @@ axbc_verify:
     b.eq    .Lv_syscall
     cmp     w3, #OP_FFI_CALL
     b.eq    .Lv_ffi
+    cmp     w3, #OP_THREAD_START
+    b.eq    .Lv_thread_start
+    cmp     w3, #OP_THREAD_JOIN
+    b.eq    .Lv_thread_join
     b       .Lv_next
 
 .Lv_tag:
@@ -164,6 +168,17 @@ axbc_verify:
     add     w6, w6, w4
     cmp     w6, #AXP_REG_COUNT
     b.hi    .Lv_bad
+    b       .Lv_next
+.Lv_thread_start:
+    tbnz    w5, #31, .Lv_bad
+    ldrb    w6, [x2, #3]                    // C = first argument register
+    add     w6, w6, w5
+    cmp     w6, #AXP_REG_COUNT
+    b.hi    .Lv_bad
+    b       .Lv_next
+.Lv_thread_join:
+    cbnz    w4, .Lv_bad
+    cbnz    w5, .Lv_bad
 .Lv_next:
     add     x2, x2, #AXP_INS_SIZE
     add     x11, x11, #1

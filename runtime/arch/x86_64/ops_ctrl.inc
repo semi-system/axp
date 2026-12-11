@@ -71,6 +71,16 @@ op_ret:
 .bottom:
     cmp     rdx, [VM_CTX + CTX_MAIN]
     jne     .fiber_done
+    mov     r10, [VM_CTX + CTX_RESULT]
+    test    r10, r10
+    jz      .exit_code
+    cmp     dword [VM_REGS + rax + ZVAL_TYPE], AXP_T_FLOAT
+    ja      vm_err_type
+    movups  xmm0, [VM_REGS + rax]
+    movups  [VM_CTX + CTX_RETURN_VALUE], xmm0
+    xor     eax, eax
+    jmp     vm_finish
+.exit_code:
     movzx   eax, byte [VM_REGS + rax]       ; RET at the bottom of the root fiber = HALT
     jmp     vm_finish
 .fiber_done:                                ; child fiber finished: return to the root fiber
@@ -85,4 +95,44 @@ op_make_func:
     OPERAND eax, 1
     mov     [VM_REGS + rax + ZVAL_PAYLOAD], rdx
     mov     qword [VM_REGS + rax + ZVAL_TYPE], AXP_T_FUNC
+    NEXT
+
+align 16
+op_thread_spawn:
+    OPERAND eax, 2
+    cmp     dword [VM_REGS + rax + ZVAL_TYPE], AXP_T_FUNC
+    jne     vm_err_type
+    mov     rcx, [VM_REGS + rax + ZVAL_PAYLOAD]
+    movzx   r8d, byte [VM_IP + 3]          ; register index, scaled by the callee
+    movsxd  r9, dword [VM_IP + 4]
+    mov     rdi, VM_CTX
+    mov     rsi, VM_ARENA
+    mov     rdx, VM_REGS
+    call    axp_thread_spawn_vm
+    cmp     rax, AXP_ERR_NOMEM
+    je      vm_err_nomem
+    test    rax, rax
+    js      vm_err_thread
+    mov     rdx, rax
+    OPERAND eax, 1
+    mov     [VM_REGS + rax + ZVAL_PAYLOAD], rdx
+    mov     rdx, [rdx + THREAD_SEQ]
+    shl     rdx, 32                         ; aux = start sequence
+    or      rdx, AXP_T_THREAD
+    mov     [VM_REGS + rax + ZVAL_TYPE], rdx
+    NEXT
+
+align 16
+op_thread_join:
+    OPERAND eax, 2
+    cmp     dword [VM_REGS + rax + ZVAL_TYPE], AXP_T_THREAD
+    jne     vm_err_type
+    mov     rsi, [VM_REGS + rax + ZVAL_PAYLOAD]
+    mov     ecx, [VM_REGS + rax + ZVAL_AUX]
+    OPERAND edx, 1
+    lea     rdx, [VM_REGS + rdx]
+    mov     rdi, VM_CTX
+    call    axp_thread_join_vm
+    test    rax, rax
+    js      vm_err_thread
     NEXT

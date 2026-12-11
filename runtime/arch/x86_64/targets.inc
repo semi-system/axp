@@ -10,7 +10,7 @@ AXP_OS_MACOS    = 3
 
 macro AXP_EXPORTS
 {
-    irp name, axp_vm_run, axp_vm_run_ex, axp_vm_run_at, axp_sys, \
+    irp name, axp_vm_run, axp_vm_run_ex, axp_vm_run_at, axp_vm_run_func, axp_sys, \
               axp_arena_create, axp_arena_alloc, axp_arena_reset, axp_arena_destroy, \
               axp_fiber_switch, axp_fiber_make, __axp_ffi, \
               axp_code_alloc, axp_code_seal, axp_code_free, \

@@ -25,6 +25,7 @@ if defined TESTHOST
     extrn axp_arena_reset
     extrn axp_arena_destroy
     extrn axp_vm_run_at
+    extrn axp_vm_run_func
     extrn ffi_sum8
     extrn ffi_sum10
     extrn ffi_mix
@@ -133,5 +134,5 @@ table:
     dq axp_vm_run_ex, axp_sys, axp_uring_init, axp_uring_submit, axp_uring_wait
     dq axp_uring_close, axp_code_alloc, axp_code_seal, axp_code_free
     dq axp_arena_create, axp_arena_alloc, axp_arena_reset, axp_arena_destroy
-    dq ffi_sum8, ffi_sum10, ffi_mix, ffi_neg32, ffi_aligned, PLATFORM, axp_vm_run_at
+    dq ffi_sum8, ffi_sum10, ffi_mix, ffi_neg32, ffi_aligned, PLATFORM, axp_vm_run_at, axp_vm_run_func
 end if
