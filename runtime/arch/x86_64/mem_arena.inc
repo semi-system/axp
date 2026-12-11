@@ -11,6 +11,7 @@ ARENA_MAX_REQUEST     = 1 shl 40      ; prevents overflow while rounding
 ARENA_POOL_MAX_BYTES  = 64 shl 20     ; 64 MiB max cached in user-space pool
 
 ; arena* axp_arena_create(u64 bytes)   -> 0 on failure
+; Preserves RDI and RSI for Windows x64 / internal callers.
 axp_arena_create:
     mov     rax, ARENA_MAX_REQUEST
     cmp     rdi, rax
@@ -33,29 +34,29 @@ axp_arena_create:
     lock cmpxchg [arena_pool_head], rdx
     jnz     .pool_retry
 
-    ; Successfully popped `rax` from pool
-    mov     r8, rax                         ; save chunk pointer
-    mov     r9, rcx                         ; save chunk map_len
+    ; Successfully popped `rax` from pool; subtract `rcx` from arena_pool_bytes
+    mov     r8, rcx
     neg     rcx
     lock xadd [arena_pool_bytes], rcx
 
-    ; Zero-fill the entire mapping to preserve fresh-mmap semantics
-    mov     rdi, r8
-    mov     rcx, r9
-    shr     rcx, 3                          ; qword count (page-aligned -> multiple of 8)
-    xor     eax, eax
-    rep     stosq
+    ; Zero-fill the entire mapping without clobbering RDI/RSI
+    xor     edx, edx
+.zero_loop:
+    mov     qword [rax + rdx], 0
+    add     rdx, 8
+    cmp     rdx, r8
+    jb      .zero_loop
 
-    mov     rax, r8
     lea     rdx, [rax + ARENA_HEADER_SIZE]
     mov     [rax + ARENA_BASE], rdx
     mov     [rax + ARENA_CUR], rdx
-    lea     rdx, [rax + r9]
+    lea     rdx, [rax + r8]
     mov     [rax + ARENA_END], rdx
-    mov     [rax + ARENA_MAP_LEN], r9
+    mov     [rax + ARENA_MAP_LEN], r8
     ret
 
 .alloc_os:
+    push    rdi
     push    rsi
     ; axp_sys(id, addr, len, prot, flags, fd, off)
     mov     rdi, AXP_SYS_MMAP
@@ -68,6 +69,7 @@ axp_arena_create:
     call    axp_sys
     add     rsp, 8
     pop     rsi                             ; len
+    pop     rdi
     cmp     rax, -4095
     jae     .fail
     lea     rdx, [rax + ARENA_HEADER_SIZE]
