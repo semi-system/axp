@@ -2,10 +2,10 @@
 """Layered test runner for AXP (RULE.md §6, PLAN.md §9).
 
 Stages run in order: repo, determinism, spec-examples, machine-model,
-parse, diag, sema, layout, ir-interp, encode, native, repro. A stage becomes active when its
-milestone lands; until then it is reported as PENDING. The native and
-repro stages need Linux; elsewhere they are reported as SKIPPED with a
-warning, never silently.
+parse, parse-examples, fmt, diag, sema, layout, ir-interp, encode,
+native, repro. A stage becomes active when its milestone lands; until
+then it is reported as PENDING. The native and repro stages need Linux;
+elsewhere they are reported as SKIPPED with a warning, never silently.
 
 Usage:
     python3 tools/run_tests.py                 # all stages
@@ -19,6 +19,8 @@ import re
 import sys
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+if ROOT not in sys.path:
+    sys.path.insert(0, ROOT)
 
 REQUIRED_FILES = [
     "PLAN.md",
@@ -54,6 +56,8 @@ STAGES = [
     ("spec-examples", "M0", False),
     ("machine-model", "M0", False),
     ("parse", "M1", False),
+    ("parse-examples", "M1", False),
+    ("fmt", "M1", False),
     ("diag", "M1", False),
     ("sema", "M2", False),
     ("layout", "M2", False),
@@ -269,11 +273,178 @@ def stage_pending():
     return PENDING
 
 
+TESTS_DIR = os.path.join(ROOT, "tests")
+
+
+def _fixture_pairs(subdir, src_ext):
+    base = os.path.join(TESTS_DIR, subdir)
+    if not os.path.isdir(base):
+        return []
+    pairs = []
+    for name in sorted(os.listdir(base)):
+        if name.endswith(src_ext):
+            pairs.append(os.path.join(base, name))
+    return pairs
+
+
+def stage_parse():
+    """Golden AST tests: tests/parse/*.axp vs *.expected (M1)."""
+    from bootstrap.axpc0.ast import dump
+    from bootstrap.axpc0.diag import Diagnostics
+    from bootstrap.axpc0.lexer import read_source
+    from bootstrap.axpc0.parser import parse
+
+    failures = 0
+    count = 0
+    for path in _fixture_pairs("parse", ".axp"):
+        count += 1
+        expected_path = path[:-len(".axp")] + ".expected"
+        rel = os.path.relpath(path, ROOT)
+        diags = Diagnostics()
+        text = read_source(path, diags)
+        # Diagnostics are rendered with a repo-relative path, not an
+        # absolute host path, so golden files stay the same on every
+        # machine (docs/spec/determinism.md).
+        module = parse(text, rel, diags, snippet_mode=False)
+        actual = dump(module)
+        if diags.has_errors():
+            failures += 1
+            print("  {}: unexpected parse error(s):".format(rel))
+            for d in diags:
+                print("    " + d.render().replace("\n", "\n    "))
+            continue
+        if not os.path.isfile(expected_path):
+            failures += 1
+            print("  {}: missing {}".format(rel, os.path.relpath(expected_path, ROOT)))
+            continue
+        with open(expected_path, encoding="utf-8") as handle:
+            expected = handle.read()
+        if actual.rstrip("\n") != expected.rstrip("\n"):
+            failures += 1
+            print("  {}: AST does not match {}".format(
+                rel, os.path.relpath(expected_path, ROOT)))
+    print("  {} fixture(s) checked".format(count))
+    return FAIL if failures else PASS
+
+
+def _axp_sources_under(out_dir):
+    if not os.path.isdir(out_dir):
+        return []
+    files = []
+    for name in sorted(os.listdir(out_dir)):
+        if name.endswith((".axp", ".axps")):
+            files.append(os.path.join(out_dir, name))
+    return files
+
+
+def stage_parse_examples():
+    """Every ```axp block extracted from the spec must parse (M1, the
+    spec-drift check promised by docs/spec/syntax.md §10 and PLAN §8)."""
+    from bootstrap.axpc0.diag import Diagnostics
+    from bootstrap.axpc0.lexer import read_source
+    from bootstrap.axpc0.parser import parse
+
+    out_dir = os.path.join(ROOT, EXAMPLE_OUT)
+    files = _axp_sources_under(out_dir)
+    if not files:
+        print("  no extracted examples found; run the spec-examples stage first")
+        return FAIL
+    failures = 0
+    for path in files:
+        snippet = path.endswith(".axps")
+        rel = os.path.relpath(path, ROOT)
+        diags = Diagnostics()
+        text = read_source(path, diags)
+        parse(text, rel, diags, snippet_mode=snippet)
+        if diags.has_errors():
+            failures += 1
+            print("  {}: parse error(s):".format(rel))
+            for d in diags:
+                if d.severity.value == "error":
+                    print("    " + d.render().replace("\n", "\n    "))
+    print("  {} extracted example(s) checked".format(len(files)))
+    return FAIL if failures else PASS
+
+
+def _format_twice(path, snippet):
+    from bootstrap.axpc0.diag import Diagnostics, Severity
+    from bootstrap.axpc0.fmt import format_source
+
+    with open(path, encoding="utf-8") as handle:
+        original = handle.read()
+    d1 = Diagnostics()
+    out1 = format_source(original, path, d1, snippet_mode=snippet)
+    if any(d.severity is Severity.ERROR for d in d1):
+        return None, None  # not a fair idempotency subject; skip (see stage_fmt)
+    d2 = Diagnostics()
+    out2 = format_source(out1, path + " (reformatted)", d2, snippet_mode=snippet)
+    return out1, out2
+
+
+def stage_fmt():
+    """`axp fmt` must be idempotent on every complete, error-free fixture
+    (docs/spec/syntax.md §8; tests/parse, tests/fmt, and complete spec
+    examples -- never .axps snippets, which are not meant to stand alone)."""
+    paths = _fixture_pairs("parse", ".axp") + _fixture_pairs("fmt", ".axp")
+    out_dir = os.path.join(ROOT, EXAMPLE_OUT)
+    paths += [p for p in _axp_sources_under(out_dir) if p.endswith(".axp")]
+    if not paths:
+        print("  no fixtures found")
+        return FAIL
+    failures = 0
+    skipped = 0
+    for path in paths:
+        out1, out2 = _format_twice(path, snippet=False)
+        rel = os.path.relpath(path, ROOT)
+        if out1 is None:
+            skipped += 1
+            continue
+        if out1 != out2:
+            failures += 1
+            print("  {}: fmt is not idempotent".format(rel))
+    print("  {} fixture(s) checked, {} skipped (parse errors)".format(len(paths) - skipped, skipped))
+    return FAIL if failures else PASS
+
+
+def stage_diag():
+    """Golden diagnostic tests: tests/diag/*.axp vs *.expected (M1)."""
+    from bootstrap.axpc0.diag import Diagnostics
+    from bootstrap.axpc0.lexer import read_source
+    from bootstrap.axpc0.parser import parse
+
+    failures = 0
+    count = 0
+    for path in _fixture_pairs("diag", ".axp"):
+        count += 1
+        expected_path = path[:-len(".axp")] + ".expected"
+        rel = os.path.relpath(path, ROOT)
+        diags = Diagnostics()
+        text = read_source(path, diags)
+        parse(text, rel, diags, snippet_mode=False)
+        actual = "\n".join(d.render() for d in diags)
+        if not os.path.isfile(expected_path):
+            failures += 1
+            print("  {}: missing {}".format(rel, os.path.relpath(expected_path, ROOT)))
+            continue
+        with open(expected_path, encoding="utf-8") as handle:
+            expected = handle.read()
+        if actual.rstrip("\n") != expected.rstrip("\n"):
+            failures += 1
+            print("  {}: diagnostics do not match {}".format(
+                rel, os.path.relpath(expected_path, ROOT)))
+    print("  {} fixture(s) checked".format(count))
+    return FAIL if failures else PASS
+
+
 HANDLERS = {
     "repo": stage_repo,
     "determinism": stage_determinism,
     "spec-examples": stage_spec_examples,
     "machine-model": stage_machine_model,
+    "parse": stage_parse,
+    "parse-examples": stage_parse_examples,
+    "fmt": stage_fmt,
+    "diag": stage_diag,
 }
 
 

@@ -1,0 +1,20 @@
+module d;
+
+class LegacyShape { }
+
+function main(): int32 {
+    var $a = 1;
+    if $a == 1 {
+    } elseif $a == 2 {
+    }
+    foreach ($a as $v) { }
+    for (;;) { }
+    let $x: i32 = (int)$a;
+    new LegacyShape();
+    let $z: int|string|bool = 0;
+    throw $a;
+    let $w = try { $a };
+    if $a = 1 { }
+    if $a return 1;
+    return 0;
+}

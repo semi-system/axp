@@ -1,0 +1,222 @@
+Module {
+  .path = [
+    "t"
+  ],
+  .uses = [],
+  .items = [
+    Function {
+      .attributes = [],
+      .is_private = false,
+      .is_static = false,
+      .name = "main",
+      .generics = [],
+      .params = [],
+      .return_type = TypePath {
+        .segments = [
+          "int32"
+        ],
+        .type_args = []
+      },
+      .body = Block {
+        .statements = [
+          VarStmt {
+            .name = "$sum",
+            .type = null,
+            .value = IntLit {
+              .text = "0",
+              .value = 0
+            }
+          },
+          ForStmt {
+            .label = null,
+            .is_parallel = false,
+            .index_name = null,
+            .value_name = "$i",
+            .iterable = RangeExpr {
+              .start = IntLit {
+                .text = "0",
+                .value = 0
+              },
+              .end = IntLit {
+                .text = "10",
+                .value = 10
+              },
+              .inclusive = false,
+              .step = IntLit {
+                .text = "2",
+                .value = 2
+              }
+            },
+            .body = Block {
+              .statements = [
+                AssignStmt {
+                  .op = "+=",
+                  .target = VarRef {
+                    .name = "$sum"
+                  },
+                  .value = VarRef {
+                    .name = "$i"
+                  }
+                }
+              ]
+            }
+          },
+          ForStmt {
+            .label = "outer",
+            .is_parallel = false,
+            .index_name = null,
+            .value_name = "$y",
+            .iterable = RangeExpr {
+              .start = IntLit {
+                .text = "0",
+                .value = 0
+              },
+              .end = IntLit {
+                .text = "3",
+                .value = 3
+              },
+              .inclusive = false,
+              .step = null
+            },
+            .body = Block {
+              .statements = [
+                ForStmt {
+                  .label = null,
+                  .is_parallel = false,
+                  .index_name = null,
+                  .value_name = "$x",
+                  .iterable = RangeExpr {
+                    .start = IntLit {
+                      .text = "0",
+                      .value = 0
+                    },
+                    .end = IntLit {
+                      .text = "3",
+                      .value = 3
+                    },
+                    .inclusive = false,
+                    .step = null
+                  },
+                  .body = Block {
+                    .statements = [
+                      IfStmt {
+                        .branches = [
+                          (BinaryExpr {
+                            .op = "==",
+                            .left = VarRef {
+                              .name = "$x"
+                            },
+                            .right = VarRef {
+                              .name = "$y"
+                            }
+                          }, Block {
+                            .statements = [
+                              BreakStmt {
+                                .label = "outer"
+                              }
+                            ]
+                          })
+                        ],
+                        .else_block = null
+                      },
+                      IfStmt {
+                        .branches = [
+                          (BinaryExpr {
+                            .op = ">",
+                            .left = VarRef {
+                              .name = "$x"
+                            },
+                            .right = VarRef {
+                              .name = "$y"
+                            }
+                          }, Block {
+                            .statements = [
+                              ContinueStmt {
+                                .label = "outer"
+                              }
+                            ]
+                          })
+                        ],
+                        .else_block = null
+                      }
+                    ]
+                  }
+                }
+              ]
+            }
+          },
+          VarStmt {
+            .name = "$n",
+            .type = null,
+            .value = IntLit {
+              .text = "5",
+              .value = 5
+            }
+          },
+          WhileStmt {
+            .label = null,
+            .cond = BinaryExpr {
+              .op = ">",
+              .left = VarRef {
+                .name = "$n"
+              },
+              .right = IntLit {
+                .text = "0",
+                .value = 0
+              }
+            },
+            .body = Block {
+              .statements = [
+                AssignStmt {
+                  .op = "-=",
+                  .target = VarRef {
+                    .name = "$n"
+                  },
+                  .value = IntLit {
+                    .text = "1",
+                    .value = 1
+                  }
+                }
+              ]
+            }
+          },
+          LoopStmt {
+            .label = null,
+            .body = Block {
+              .statements = [
+                IfStmt {
+                  .branches = [
+                    (BinaryExpr {
+                      .op = "==",
+                      .left = VarRef {
+                        .name = "$n"
+                      },
+                      .right = IntLit {
+                        .text = "0",
+                        .value = 0
+                      }
+                    }, Block {
+                      .statements = [
+                        BreakStmt {
+                          .label = null
+                        }
+                      ]
+                    })
+                  ],
+                  .else_block = null
+                }
+              ]
+            }
+          },
+          ReturnStmt {
+            .is_become = false,
+            .value = IntLit {
+              .text = "0",
+              .value = 0
+            }
+          }
+        ]
+      }
+    }
+  ]
+}

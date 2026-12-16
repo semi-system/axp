@@ -1,0 +1,7 @@
+module app.util;
+
+use std.mem.Arena as Arn;
+use std.io.{open, read_all as slurp};
+
+const MAX: int = 16;
+static $frames: uint64 = 0;

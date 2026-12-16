@@ -1,0 +1,265 @@
+Module {
+  .path = [
+    "t"
+  ],
+  .uses = [],
+  .items = [
+    Function {
+      .attributes = [],
+      .is_private = false,
+      .is_static = false,
+      .name = "open",
+      .generics = [],
+      .params = [
+        Param {
+          .name = "$path",
+          .type = TypePath {
+            .segments = [
+              "zstring"
+            ],
+            .type_args = []
+          },
+          .default = null,
+          .is_variadic = false
+        }
+      ],
+      .return_type = ErrorUnionType {
+        .ok = TypePath {
+          .segments = [
+            "File"
+          ],
+          .type_args = []
+        },
+        .err = TypePath {
+          .segments = [
+            "IoError"
+          ],
+          .type_args = []
+        }
+      },
+      .body = null
+    },
+    Function {
+      .attributes = [],
+      .is_private = false,
+      .is_static = false,
+      .name = "main",
+      .generics = [],
+      .params = [],
+      .return_type = TypePath {
+        .segments = [
+          "int32"
+        ],
+        .type_args = []
+      },
+      .body = Block {
+        .statements = [
+          LetStmt {
+            .name = "$arena",
+            .type = null,
+            .value = CallExpr {
+              .callee = PathExpr {
+                .segments = [
+                  "Arena",
+                  "reserve"
+                ]
+              },
+              .args = [
+                Arg {
+                  .name = null,
+                  .value = BinaryExpr {
+                    .op = "*",
+                    .left = IntLit {
+                      .text = "1",
+                      .value = 1
+                    },
+                    .right = PathExpr {
+                      .segments = [
+                        "GiB"
+                      ]
+                    }
+                  }
+                }
+              ]
+            }
+          },
+          DeferStmt {
+            .is_err = false,
+            .body = ExprStmt {
+              .expr = CallExpr {
+                .callee = FieldExpr {
+                  .receiver = VarRef {
+                    .name = "$arena"
+                  },
+                  .name = "release"
+                },
+                .args = []
+              }
+            }
+          },
+          UsingStmt {
+            .is_temp = false,
+            .target = VarRef {
+              .name = "$arena"
+            },
+            .body = Block {
+              .statements = [
+                LetStmt {
+                  .name = "$f",
+                  .type = null,
+                  .value = TryExpr {
+                    .operand = CallExpr {
+                      .callee = PathExpr {
+                        .segments = [
+                          "open"
+                        ]
+                      },
+                      .args = [
+                        Arg {
+                          .name = null,
+                          .value = StringLit {
+                            .text = "\"x.bin\"",
+                            .value = b'x.bin'
+                          }
+                        }
+                      ]
+                    }
+                  }
+                },
+                LetStmt {
+                  .name = "$g",
+                  .type = null,
+                  .value = CatchExpr {
+                    .operand = CallExpr {
+                      .callee = PathExpr {
+                        .segments = [
+                          "open"
+                        ]
+                      },
+                      .args = [
+                        Arg {
+                          .name = null,
+                          .value = StringLit {
+                            .text = "\"y.bin\"",
+                            .value = b'y.bin'
+                          }
+                        }
+                      ]
+                    },
+                    .err_name = "$e",
+                    .value = IntLit {
+                      .text = "0",
+                      .value = 0
+                    },
+                    .block = null
+                  }
+                },
+                LetStmt {
+                  .name = "$h",
+                  .type = null,
+                  .value = CatchExpr {
+                    .operand = CallExpr {
+                      .callee = PathExpr {
+                        .segments = [
+                          "open"
+                        ]
+                      },
+                      .args = [
+                        Arg {
+                          .name = null,
+                          .value = StringLit {
+                            .text = "\"z.bin\"",
+                            .value = b'z.bin'
+                          }
+                        }
+                      ]
+                    },
+                    .err_name = "$e",
+                    .value = null,
+                    .block = Block {
+                      .statements = [
+                        ReturnStmt {
+                          .is_become = false,
+                          .value = IntLit {
+                            .text = "1",
+                            .value = 1
+                          }
+                        }
+                      ]
+                    }
+                  }
+                }
+              ]
+            }
+          },
+          TempStmt {
+            .body = Block {
+              .statements = [
+                LetStmt {
+                  .name = "$buf",
+                  .type = null,
+                  .value = GenericCallExpr {
+                    .callee = PathExpr {
+                      .segments = [
+                        "alloc_slice"
+                      ]
+                    },
+                    .type_args = [
+                      TypePath {
+                        .segments = [
+                          "byte"
+                        ],
+                        .type_args = []
+                      }
+                    ],
+                    .args = [
+                      Arg {
+                        .name = null,
+                        .value = IntLit {
+                          .text = "64",
+                          .value = 64
+                        }
+                      }
+                    ]
+                  }
+                }
+              ]
+            }
+          },
+          LetStmt {
+            .name = "$maybe",
+            .type = OptionalType {
+              .inner = TypePath {
+                .segments = [
+                  "int"
+                ],
+                .type_args = []
+              }
+            },
+            .value = NullLit {}
+          },
+          LetStmt {
+            .name = "$v",
+            .type = null,
+            .value = NullCoalesceExpr {
+              .left = VarRef {
+                .name = "$maybe"
+              },
+              .right = IntLit {
+                .text = "0",
+                .value = 0
+              }
+            }
+          },
+          ReturnStmt {
+            .is_become = false,
+            .value = IntLit {
+              .text = "0",
+              .value = 0
+            }
+          }
+        ]
+      }
+    }
+  ]
+}

@@ -1,0 +1,21 @@
+module t;
+
+function open($path: zstring): File|IoError;
+
+function main(): int32 {
+    let $arena = Arena.reserve(1 * GiB);
+    defer $arena.release();
+    using $arena {
+        let $f = try open("x.bin");
+        let $g = open("y.bin") catch $e => 0;
+        let $h = open("z.bin") catch $e {
+            return 1;
+        };
+    }
+    temp {
+        let $buf = alloc_slice<byte>(64);
+    }
+    let $maybe: ?int = null;
+    let $v = $maybe ?? 0;
+    return 0;
+}

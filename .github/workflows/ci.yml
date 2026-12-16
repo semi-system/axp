@@ -45,7 +45,41 @@ jobs:
           rustc --version
       - name: CPU probe (gates needing missing features are SKIPPED)
         run: python3 tools/cpu_probe.py --summary --json build/cpu.json
-      - run: python3 tools/run_tests.py
+      # Split into separate steps (rather than one `run_tests.py` call) so a
+      # failure is visible per stage in the Actions UI without needing to
+      # open the job log -- useful since M1 added several new stages.
+      - name: repo, determinism, spec-examples, machine-model
+        run: python3 tools/run_tests.py --stage repo --stage determinism --stage spec-examples --stage machine-model
+      - name: parse (tests/parse golden ASTs)
+        id: parse_stage
+        continue-on-error: true
+        run: python3 tools/run_tests.py --stage parse
+      - name: parse-examples (every spec code block must parse)
+        id: parse_examples_stage
+        continue-on-error: true
+        run: python3 tools/run_tests.py --stage parse-examples
+      - name: fmt (axp fmt must be idempotent)
+        id: fmt_stage
+        continue-on-error: true
+        run: python3 tools/run_tests.py --stage fmt
+      - name: diag (tests/diag golden diagnostics)
+        id: diag_stage
+        continue-on-error: true
+        run: python3 tools/run_tests.py --stage diag
+      - name: Require every M1 stage to pass
+        if: |
+          steps.parse_stage.outcome != 'success' ||
+          steps.parse_examples_stage.outcome != 'success' ||
+          steps.fmt_stage.outcome != 'success' ||
+          steps.diag_stage.outcome != 'success'
+        run: |
+          echo "parse:          ${{ steps.parse_stage.outcome }}"
+          echo "parse-examples: ${{ steps.parse_examples_stage.outcome }}"
+          echo "fmt:            ${{ steps.fmt_stage.outcome }}"
+          echo "diag:           ${{ steps.diag_stage.outcome }}"
+          exit 1
+      - name: Remaining stages (M2+, currently pending)
+        run: python3 tools/run_tests.py --stage sema --stage layout --stage ir-interp --stage encode --stage native --stage repro
 
   repro-x86_64:
     name: reproducible output (x86_64)

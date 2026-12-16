@@ -1,0 +1,16 @@
+module t;
+
+function max<T>($a: T, $b: T): T {
+    return select($a > $b, $a, $b);
+}
+
+function greet($name: string = "world") {
+    println("hello, ", $name);
+}
+
+function main(): int32 {
+    let $m = max<int64>(1, 2);
+    let $cb: function(int): int = function ($x: int) => $x * 2;
+    let $r = $cb(21);
+    return 0;
+}

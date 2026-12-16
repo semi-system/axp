@@ -1,0 +1,23 @@
+tests/diag/parser_habits.axp:3:1: error: E0116: AXP has no 'class'
+  fix-it: use 'struct LegacyShape'
+tests/diag/parser_habits.axp:8:7: error: E0110: AXP has no 'elseif'
+  fix-it: write 'else if'
+tests/diag/parser_habits.axp:10:5: error: E0111: AXP has no 'foreach'
+  fix-it: write 'for $v in $a { }'
+tests/diag/parser_habits.axp:11:9: error: E0112: AXP has no C-style 'for (;;)'
+  fix-it: use 'for $i in 0 until n { }' or 'loop { }'
+tests/diag/parser_habits.axp:12:13: error: E0114: 'i32' is not an AXP type name
+  fix-it: use 'int32'
+tests/diag/parser_habits.axp:12:19: error: E0113: AXP has no C-style cast
+  fix-it: write '$x as int'
+tests/diag/parser_habits.axp:13:5: error: E0115: AXP has no 'new'
+  fix-it: write 'LegacyShape(...)' for a value, or 'alloc(LegacyShape(...))' for a pointer
+tests/diag/parser_habits.axp:14:13: error: E0117: an error union has exactly two arms
+  fix-it: use a payload enum for more than one error case
+tests/diag/parser_habits.axp:15:5: error: E0118: AXP has no exceptions ('throw')
+  fix-it: return an error value, e.g. 'return Err.X;', or propagate with 'try'
+tests/diag/parser_habits.axp:16:14: error: E0119: 'try' takes an expression, not a block
+  fix-it: write 'let $x = try f();' and handle errors with 'catch'
+tests/diag/parser_habits.axp:17:11: error: E0120: '=' cannot be used as a condition
+  fix-it: use '=='
+tests/diag/parser_habits.axp:18:11: error: E0122: an 'if' body needs '{' '}' around it; braces are mandatory
