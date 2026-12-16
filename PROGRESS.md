@@ -1,18 +1,18 @@
 # AXP — Progress
 
-Last updated: 2026-12-17
+Last updated: 2026-12-17 (M2)
 
 ## Current status
-- **Active milestone:** M1 — lexer, parser, AST, diagnostics, `axp fmt`. M0 is done (spec frozen, repo set up, CI green).
+- **Active milestone:** M2 — Sema (6 passes), layout engine, const-eval, `let`/`var` mutability, interfaces. M0 and M1 are done.
 - **Target:** x86_64. The arm64 track is not started; it waits for x86_64 M9.
-- **Branch:** `m1/lexer`, not yet merged to `main`.
+- **Branch:** `m2/sema`, not yet merged to `main`.
 
 ## x86_64 milestones
 | M | Scope (see PLAN §7) | Status |
 |---|---|---|
 | M0 | Spec split into `docs/spec/*`, machine-model schema, prelude, repo skeleton, CI | Done |
-| M1 | Lexer, parser (§12 syntax), AST, diagnostics with fix-its, `axp fmt` | In progress (core implemented and locally verified; see checklist) |
-| M2 | Sema (6 passes), layout, const-eval, `let/var`, interfaces | Not started |
+| M1 | Lexer, parser (§12 syntax), AST, diagnostics with fix-its, `axp fmt` | Done |
+| M2 | Sema (6 passes), layout, const-eval, `let/var`, interfaces | In progress (core implemented and locally verified; see checklist) |
 | M3 | AXP-IR, Braun SSA, verifier, interpreter | Not started |
 | M4 | x86_64 encoder (base + SSE2 + VEX), relaxation, relocation, ELF writer | Not started |
 | M5 | ISel, two-address, linear scan, frame, AXP-ABI, atomics | Not started |
@@ -69,9 +69,47 @@ Last updated: 2026-12-17
 - [ ] Line-width-aware wrapping / short-body collapsing in `fmt.py` (left for later; current output is
       always fully expanded, which is correct but not maximally compact)
 
+## M2 checklist
+- [x] `bootstrap/axpc0/types.py`: resolved type system (`Primitive`, `Pointer`, `Array`, `FunctionPtr`,
+      `Optional`, `ErrorUnion`, `Vec`, `Mask`, `Atomic`, `TypeVar`, `ErrorType`, `Field`, `Method`,
+      `Struct`, `EnumVariant`, `Enum`, `Interface`); nominal types (`Struct`/`Enum`/`Interface`) compare
+      by `qualified_name` only, never structurally, to avoid infinite recursion on self-referential types
+- [x] `bootstrap/axpc0/layout.py`: pure, memoized layout functions per `docs/spec/layout.md` --
+      `align_up`, struct/enum layout (tag + union payload per variant), optional layout, error-union
+      layout, `offset_of`, `@soa` column layout with 64-byte column boundaries; cycle detection flags
+      only value-cycles (`E0300`), pointer cycles are fine since pointers never recurse into layout
+- [x] `bootstrap/axpc0/sema.py`: `Scope`/`FnContext`/`Program`/`Sema` implementing all 6 passes
+      (Collect, Resolve, Layout, Const-eval, Check bodies, Monomorphize-as-bound-checking); error codes
+      E0300 (layout cycle) and E0400-E0440 (Sema)
+- [x] `driver.py` subcommands `sema` (runs all six passes, exits 0 iff no errors) and `layout` (prints a
+      deterministic struct/enum layout report); `format_layout_report()` factored out so the `layout`
+      test stage reuses the exact same formatting as the CLI, so they can never drift apart
+- [x] Literals are untyped until used (types.md §6): `_check_expr` takes an `expected` type and adapts
+      integer/float literals to it instead of always defaulting to `int64`/`float64`, which was
+      previously a false-positive type mismatch on virtually every `return 0;` in an `int32` function
+- [x] Mutability enforcement: `let`-bound value mutation, assignment-to-`let`, `&` on a SoA element,
+      and calling a method that is inferred to write `$self` through a `let` receiver are all real
+      diagnostics now, not just inferred and silently unchecked
+- [x] Interface conformance checking (missing-method diagnostic with the full list of what's missing),
+      `match` exhaustiveness over enum payloads, and generic bound dispatch (`$self.method()` on a
+      `T: Shape` type parameter falls back to the bound interface's methods)
+- [x] Prelude constants pre-populated (`KiB/MiB/GiB/TiB`, `PI`, `E`) so they're usable without a `use`
+- [x] `tests/sema/*.axp` + `.expected` (4 fixtures: a clean comprehensive positive program, mutability
+      habits, interface/generic errors, and general type errors), `tests/layout/basic.axp` + `.expected`
+      (struct, `@packed`, `@align(16)`, `@soa` with a golden 4-element column layout, integer enum,
+      payload enum)
+- [x] `tools/run_tests.py` stages `sema` and `layout` implemented and wired into CI as separate steps,
+      folded into the same "every M1+M2 stage must pass" gate as the M1 stages
+- [x] Verified locally end to end via WSL2 Ubuntu 22.04 (Python 3.10; CI uses 3.12), including re-running
+      the closure-capture fixture under `PYTHONHASHSEED=1,2,3` to confirm the determinism fix below
+- [ ] `axp check --core` (still not needed until M9)
+- [ ] CI green on `main` for `m2/sema`
+- [ ] Monomorphize pass is bound-checking only for now; actual code generation of generic instances
+      waits for M4+ (there is no backend yet to generate code for)
+
 ## Next steps
-1. Push `m1/lexer`, confirm CI is green, merge to `main`.
-2. Start M2 (Sema: 6 passes, layout engine, const-eval, `let`/`var` mutability checks, interfaces).
+1. Push `m2/sema`, confirm CI is green, merge to `main`.
+2. Start M3 (AXP-IR, Braun SSA construction with block arguments, verifier, interpreter).
 
 ## Environment notes
 - **Development machine:** Windows 10 IoT Enterprise LTSC 2021.
@@ -112,6 +150,20 @@ Last updated: 2026-12-17
 | 2026-12-17 | Range (`until`/`to`/`step`) is a real precedence-level-10 expression reachable from any expression position, not three special-cased call sites; Sema (M2), not the parser, rejects a range used somewhere one is not allowed | syntax.md §7.1, parser.py |
 | 2026-12-17 | `...` as a bare expression/statement/field-list placeholder is accepted in every file, not only snippet-mode ones, since the spec's own "complete" (`module`-headed) examples use it too | syntax.md §10 |
 | 2026-12-17 | Diagnostics always carry a repo-relative path, never the absolute host path used to open the file | determinism.md §1 |
+| 2026-12-17 | Nominal types (`Struct`/`Enum`/`Interface`) compare by qualified name/identity only, never structurally; everything else (`Pointer`/`Array`/`Optional`/`ErrorUnion`/...) compares structurally | types.py |
+| 2026-12-17 | Integer/float literals are untyped until used: `expected` threads through `_check_expr`/`let`/`var`/`return`/assign/call-args instead of literals defaulting to a fixed `int64`/`float64` | types.md §6, sema.py |
+| 2026-12-17 | Prelude constants (`KiB/MiB/GiB/TiB`, `PI`, `E`) are pre-populated into `program.consts` at `Sema.__init__`, not lazily resolved | prelude.md §12.11 |
+| 2026-12-17 | `layout.py` functions are demand-driven and memoized rather than ordered by pass, so `sizeof`/`alignof` can be called from Resolve, Const-eval, or Check-bodies interchangeably | layout.md |
+
+## Bugs found and fixed while writing M2 (kept here as a record, not in code comments, per RULE §9)
+- **Real determinism bug:** `_free_var_refs` returned a raw Python `set` of captured variable names, iterated directly when reporting closure-capture diagnostics; under hash randomization the report order could differ across runs. Fixed by returning `sorted(found)`; verified by running the same fixture under `PYTHONHASHSEED=1,2,3` and diffing identical output.
+- **`_check_assign_target` had a no-op `pass`** where pointer-vs-value mutability logic should have been, so `$p.x = 1` through a `let`-bound pointer was never validated and chained field assignment through a `let` struct value was never flagged. Rewrote using a diagnostic-free `_quiet_type_of()` helper that walks the access chain to tell whether any step crosses a pointer (always writable) from one that requires the root binding to be `var`.
+- **Mutating-method-call-via-`let` was never enforced** despite the `mutates_self` fixpoint inference already existing. Added the actual check plus a `TypeVar`-bound-method dispatch fallback (`$s.area()` on a generic `T: Shape` parameter previously failed with "T has no method area" because `struct_of(TypeVar)` returns `None` and nothing fell back to the bound interface's methods).
+- **Integer/float literals always typed as fixed `int64`/`float64`** instead of "untyped until used" (types.md §6), which was a false-positive type mismatch on almost every `return 0;` inside an `int32`-returning function. Fixed by threading an `expected` type through `_check_expr` and friends.
+- **`Vec3.zero()` struct static-method calls and `Shape.Circle(2.0)` enum-variant construction both failed to parse as calls** ("not declared" / "not callable") because `_check_call` only special-cased 2-segment paths for enum variants, not struct statics, and had no `EnumName.Variant(args)` branch at all. Added both.
+- **`sizeof`/`alignof`/`offsetof` only worked inside `const` declarations**, not as ordinary expressions inside function bodies. Added a static-global fallback for bare `$name` lookups and wired these three builtins into `_check_call` so they reuse `_const_eval`.
+- **`offsetof(Header.len)`'s const-eval branch was dead code:** it assumed the argument parsed as a `FieldExpr`, but `Header.len` actually parses as a 2-segment `PathExpr`. Fixed the detection accordingly and removed the now-redundant duplicate helper.
+- Several smaller dead-code cleanups in Sema (duplicated sub-expression checks in the `&` unary branch, a `pass` branch referencing a nonexistent method, a dead `if False else` ternary) that risked double-reported diagnostics or silently did nothing.
 
 ## Bugs found and fixed while writing M1 (kept here as a record, not in code comments, per RULE §9)
 - **Missing `?` token:** the lexer had no token for a bare `?`, so `?T`/`?*T` optional types could never lex. Added `TokenKind.QUESTION`.

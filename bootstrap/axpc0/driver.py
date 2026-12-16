@@ -1,16 +1,20 @@
-"""`axp` command-line driver (PLAN.md §9 verification commands, M1 subset).
+"""`axp` command-line driver (PLAN.md §9 verification commands, M1/M2 subset).
 
 Usage:
     python3 -m bootstrap.axpc0.driver parse FILE [--snippet]
     python3 -m bootstrap.axpc0.driver ast FILE [--snippet]
     python3 -m bootstrap.axpc0.driver diag FILE [--snippet]
     python3 -m bootstrap.axpc0.driver fmt FILE [--check] [--snippet]
+    python3 -m bootstrap.axpc0.driver sema FILE          (M2: runs all six passes)
+    python3 -m bootstrap.axpc0.driver layout FILE        (M2: prints struct/enum layouts)
     python3 -m bootstrap.axpc0.driver build FILE -o OUT   (not yet: lands in M4)
 
 Every subcommand exits 0 when there are no error-severity diagnostics
 (warnings are fine) and 1 otherwise; a missing feature such as `build`
 says so plainly and exits 2, never crashing or guessing
-(RULE.md §5.1).
+(RULE.md §5.1). `sema` and `layout` do not accept `--snippet`: Sema
+needs a real module (the six passes have nothing to collect from a bag
+of loose statements).
 """
 
 import argparse
@@ -21,6 +25,7 @@ from bootstrap.axpc0.diag import Diagnostics, Severity
 from bootstrap.axpc0.fmt import format_module
 from bootstrap.axpc0.lexer import read_source
 from bootstrap.axpc0.parser import parse as parse_source
+from bootstrap.axpc0.sema import check_module
 
 
 def _parse_file(path, snippet_mode):
@@ -73,6 +78,62 @@ def cmd_fmt(args):
     return 0
 
 
+def cmd_sema(args):
+    module, diags = _parse_file(args.file, snippet_mode=False)
+    if diags.has_errors():
+        return _report(diags)
+    check_module(module, diags, args.file)
+    status = _report(diags)
+    if status == 0:
+        print("{}: checked cleanly".format(args.file))
+    return status
+
+
+def format_layout_report(program):
+    """Deterministic text report of every struct/enum layout (docs/spec
+    layout.md), shared between `axp layout` and the `layout` test stage
+    (tools/run_tests.py) so the two can never drift apart."""
+    from bootstrap.axpc0 import layout as lay
+
+    diags_sink = Diagnostics()
+    lines = []
+    for name in sorted(program.structs):
+        s = program.structs[name]
+        offsets = ", ".join("{}@{}".format(f.name, s.layout.offsets[f.name]) for f in s.fields)
+        lines.append("struct {}: size={} align={} fields=[{}]".format(name, s.layout.size, s.layout.align, offsets))
+        if s.is_soa:
+            # A representative element count (4), printed to pin the
+            # column layout (docs/spec/layout.md §5) in a golden test.
+            soa = lay.soa_layout(s, 4, diags_sink, None)
+            cols = ", ".join("{}@{}(x4)".format(f.name, soa.column_offset[f.name]) for f in s.fields)
+            lines.append("  @soa[4]: align={} total_size={} columns=[{}]".format(soa.align, soa.total_size, cols))
+    for name in sorted(program.enums):
+        e = program.enums[name]
+        if e.is_integer_enum:
+            lines.append("enum {}: size={} align={} (integer enum)".format(name, e.layout.size, e.layout.align))
+            continue
+        variants = []
+        for v in e.variants:
+            voffsets = e.layout.variant_offsets.get(v.name, {})
+            variants.append("{}[{}]".format(
+                v.name, ", ".join("{}@{}".format(k, off) for k, off in sorted(voffsets.items()))))
+        lines.append("enum {}: size={} align={} tag_size={} payload_offset={} payload_size={} variants=[{}]".format(
+            name, e.layout.size, e.layout.align, e.layout.tag_size, e.layout.payload_offset,
+            e.layout.payload_size, ", ".join(variants)))
+    return "\n".join(lines)
+
+
+def cmd_layout(args):
+    module, diags = _parse_file(args.file, snippet_mode=False)
+    if diags.has_errors():
+        return _report(diags)
+    program = check_module(module, diags, args.file)
+    if diags.has_errors():
+        return _report(diags)
+    print(format_layout_report(program))
+    return 0
+
+
 def cmd_build(args):
     print("'build' is not implemented yet; the native pipeline lands in M4 (PLAN.md §7)")
     return 2
@@ -95,6 +156,11 @@ def main(argv=None):
     add_file_cmd("ast", cmd_ast)
     add_file_cmd("diag", cmd_diag)
     add_file_cmd("fmt", cmd_fmt, lambda p: p.add_argument("--check", action="store_true"))
+
+    for name, func in (("sema", cmd_sema), ("layout", cmd_layout)):
+        p = sub.add_parser(name)
+        p.add_argument("file")
+        p.set_defaults(func=func)
 
     build = sub.add_parser("build")
     build.add_argument("file")

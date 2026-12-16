@@ -1,0 +1,8 @@
+tests/sema/mutability_habits.axp:13:5: error: E0425: 'bump' calls a method that writes '$self', but this value was declared with 'let'
+  fix-it: declare it with 'var' instead
+tests/sema/mutability_habits.axp:14:5: error: E0424: cannot assign to a field of '$a': it was declared with 'let'
+  fix-it: declare it with 'var' instead
+tests/sema/mutability_habits.axp:21:16: error: E0430: cannot take the address of an element of an @soa array
+  fix-it: access a column instead, e.g. &array[i].field
+tests/sema/mutability_habits.axp:25:21: error: E0427: this function refers to the outer variable '$n'
+  fix-it: AXP-core closures cannot capture; pass it as a parameter instead

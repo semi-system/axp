@@ -436,6 +436,85 @@ def stage_diag():
     return FAIL if failures else PASS
 
 
+def stage_sema():
+    """Golden Sema-diagnostic tests: tests/sema/*.axp vs *.expected (M2):
+    the six passes (docs/spec/syntax.md §1.7), run end to end."""
+    from bootstrap.axpc0.diag import Diagnostics
+    from bootstrap.axpc0.lexer import read_source
+    from bootstrap.axpc0.parser import parse
+    from bootstrap.axpc0.sema import check_module
+
+    failures = 0
+    count = 0
+    for path in _fixture_pairs("sema", ".axp"):
+        count += 1
+        expected_path = path[:-len(".axp")] + ".expected"
+        rel = os.path.relpath(path, ROOT)
+        diags = Diagnostics()
+        text = read_source(path, diags)
+        module = parse(text, rel, diags, snippet_mode=False)
+        if not diags.has_errors():
+            check_module(module, diags, rel)
+        actual = "\n".join(d.render() for d in diags) if diags else rel + ": checked cleanly"
+        if not os.path.isfile(expected_path):
+            failures += 1
+            print("  {}: missing {}".format(rel, os.path.relpath(expected_path, ROOT)))
+            continue
+        with open(expected_path, encoding="utf-8") as handle:
+            expected = handle.read()
+        if actual.rstrip("\n") != expected.rstrip("\n"):
+            failures += 1
+            print("  {}: diagnostics do not match {}".format(rel, os.path.relpath(expected_path, ROOT)))
+    print("  {} fixture(s) checked".format(count))
+    return FAIL if failures else PASS
+
+
+def stage_layout():
+    """Golden layout tests: tests/layout/*.axp vs *.expected (M2,
+    docs/spec/layout.md): every fixture must be a valid program (no
+    diagnostics), since layout is only meaningful once Sema accepts it."""
+    from bootstrap.axpc0.diag import Diagnostics
+    from bootstrap.axpc0.driver import format_layout_report
+    from bootstrap.axpc0.lexer import read_source
+    from bootstrap.axpc0.parser import parse
+    from bootstrap.axpc0.sema import check_module
+
+    failures = 0
+    count = 0
+    for path in _fixture_pairs("layout", ".axp"):
+        count += 1
+        expected_path = path[:-len(".axp")] + ".expected"
+        rel = os.path.relpath(path, ROOT)
+        diags = Diagnostics()
+        text = read_source(path, diags)
+        module = parse(text, rel, diags, snippet_mode=False)
+        if diags.has_errors():
+            failures += 1
+            print("  {}: unexpected diagnostics:".format(rel))
+            for d in diags:
+                print("    " + d.render().replace("\n", "\n    "))
+            continue
+        program = check_module(module, diags, rel)
+        if diags.has_errors():
+            failures += 1
+            print("  {}: unexpected Sema diagnostics:".format(rel))
+            for d in diags:
+                print("    " + d.render().replace("\n", "\n    "))
+            continue
+        actual = format_layout_report(program)
+        if not os.path.isfile(expected_path):
+            failures += 1
+            print("  {}: missing {}".format(rel, os.path.relpath(expected_path, ROOT)))
+            continue
+        with open(expected_path, encoding="utf-8") as handle:
+            expected = handle.read()
+        if actual.rstrip("\n") != expected.rstrip("\n"):
+            failures += 1
+            print("  {}: layout does not match {}".format(rel, os.path.relpath(expected_path, ROOT)))
+    print("  {} fixture(s) checked".format(count))
+    return FAIL if failures else PASS
+
+
 HANDLERS = {
     "repo": stage_repo,
     "determinism": stage_determinism,
@@ -445,6 +524,8 @@ HANDLERS = {
     "parse-examples": stage_parse_examples,
     "fmt": stage_fmt,
     "diag": stage_diag,
+    "sema": stage_sema,
+    "layout": stage_layout,
 }
 
 

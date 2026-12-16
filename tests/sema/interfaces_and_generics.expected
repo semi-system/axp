@@ -1,0 +1,1 @@
+tests/sema/interfaces_and_generics.axp:12:1: error: E0428: 'NotAShape' is missing method(s) required by interface 'Shape': area
