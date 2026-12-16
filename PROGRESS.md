@@ -1,16 +1,17 @@
 # AXP — Progress
 
-Last updated: 2026-12-16
+Last updated: 2026-12-17
 
 ## Current status
-- **Active milestone:** M0 — freeze the spec and set up the repository.
+- **Active milestone:** M1 — lexer, parser, AST, diagnostics, `axp fmt`. M0 is done (spec frozen, repo set up, CI green).
 - **Target:** x86_64. The arm64 track is not started; it waits for x86_64 M9.
+- **Branch:** `m1/lexer`, not yet merged to `main`.
 
 ## x86_64 milestones
 | M | Scope (see PLAN §7) | Status |
 |---|---|---|
-| M0 | Spec split into `docs/spec/*`, machine-model schema, prelude, repo skeleton, CI | In progress |
-| M1 | Lexer, parser (§12 syntax), AST, diagnostics with fix-its, `axp fmt` | Not started |
+| M0 | Spec split into `docs/spec/*`, machine-model schema, prelude, repo skeleton, CI | Done |
+| M1 | Lexer, parser (§12 syntax), AST, diagnostics with fix-its, `axp fmt` | In progress (core implemented and locally verified; see checklist) |
 | M2 | Sema (6 passes), layout, const-eval, `let/var`, interfaces | Not started |
 | M3 | AXP-IR, Braun SSA, verifier, interpreter | Not started |
 | M4 | x86_64 encoder (base + SSE2 + VEX), relaxation, relocation, ELF writer | Not started |
@@ -31,25 +32,52 @@ Last updated: 2026-12-16
 |---|---|---|
 | ARM-0 … ARM-5 | arm64 ABI, encoder, backend, self-host, SIMD, tuning | Blocked until x86_64 M9 |
 
-## M0 checklist
+## M0 checklist (done)
 - [x] PLAN.md, RULE.md, PROGRESS.md committed
 - [x] CI workflow: x86_64 test job, repro job, commit-message check, benchmark job (placeholder), arm64 job disabled
 - [x] `tools/run_tests.py`, `tools/bench.py`, `tools/check_commits.py` skeletons
 - [x] `docs/spec/syntax.md` (lexical grammar, EBNF, precedence, patterns, diagnostics)
 - [x] The rest of `docs/spec/`: types, semantics, memory, layout, abi, ir, elf, altinstr, determinism, asm, aliasing, attributes, mitigations, bench, machine-model, prelude
 - [x] `bootstrap/axpc0/target/x86_64/machine/schema.json` + skeleton files for skylake, icelake, sapphirerapids, zen3, zen4, zen5 (validated by the `machine-model` stage)
-- [x] Spec-example extraction into `build/spec_examples/` at test time (`spec-examples` stage). Parsing them is enabled at M1
-- [ ] CI green on `main` with all M0 stages
-- [ ] User review of `docs/spec/`. **M0 is declared done only after this review.**
+- [x] Spec-example extraction into `build/spec_examples/` at test time (`spec-examples` stage)
+- [x] User review of `docs/spec/` and explicit go-ahead to start coding (2026-12-17)
+
+## M1 checklist
+- [x] `bootstrap/axpc0/lexer.py`: full tokenizer for docs/spec/syntax.md §2, including the forbidden-token
+      habits (`-> :: \ && || ! .. #[`), each recovering into a valid token with one diagnostic
+- [x] `bootstrap/axpc0/diag.py`: `Diagnostic`/`Span`/`Diagnostics`, sorted rendering
+- [x] `bootstrap/axpc0/ast.py`: node classes for §3-§7, plus a span-free `dump()` for golden tests
+- [x] `bootstrap/axpc0/parser.py`: recursive-descent items/statements + a 16-level Pratt expression
+      parser (§7.1), the `try`-binds-looser-than-postfix rule, the generic-call-vs-comparison
+      lookahead (§7.2), range as a real precedence-10 expression (not three special cases), snippet
+      mode (§10), and ~20 of the §9/§12.7 "common habit" diagnostics with fix-its
+- [x] `bootstrap/axpc0/fmt.py`: canonical printer; indentation is tracked on the `Printer` itself
+      (`p.indent`), not threaded as a parameter, after that was the cause of a real mis-indentation bug
+- [x] `bootstrap/axpc0/driver.py`: `parse` / `ast` / `diag` / `fmt` subcommands; `build` reports
+      "not implemented yet" (M4) rather than crashing (RULE §5.1)
+- [x] `tests/parse/*.axp` + `.expected` (7 fixtures), `tests/diag/*.axp` + `.expected` (2 fixtures,
+      ~20 habits), `tests/fmt/*.axp` (4 fixtures)
+- [x] `tools/run_tests.py` stages `parse`, `parse-examples`, `fmt`, `diag` implemented and wired into CI
+      as separate steps (so a failure is visible per stage without opening the job log)
+- [x] Every `axp` code block extracted from the committed spec actually parses (the spec-drift check
+      promised by syntax.md §10 is now real, not just a TODO) -- this caught two real spec/parser
+      mismatches, listed in the decision log below
+- [x] Verified locally end to end via WSL2 Ubuntu 22.04 (Python 3.10; CI uses 3.12) -- CI alone is still
+      the authoritative source of truth (RULE §1), this was just much faster iteration
+- [ ] `axp check --core` (not needed until M9; `compiler/` does not exist yet)
+- [ ] CI green on `main` for `m1/lexer`
+- [ ] Line-width-aware wrapping / short-body collapsing in `fmt.py` (left for later; current output is
+      always fully expanded, which is correct but not maximally compact)
 
 ## Next steps
-1. User reviews `docs/spec/*`. Any change goes through RULE §8.
-2. After approval, start M1 (lexer, parser, diagnostics, `axp fmt`) on branch `m1/lexer`. **Do not start before approval.**
+1. Push `m1/lexer`, confirm CI is green, merge to `main`.
+2. Start M2 (Sema: 6 passes, layout engine, const-eval, `let`/`var` mutability checks, interfaces).
 
 ## Environment notes
-- **Development machine:** Windows 10 IoT Enterprise LTSC 2021, with no Python and no WSL distribution yet.
-- **Local Linux:** WSL2 Ubuntu 22.04 with a 50 GB virtual-disk limit. Requested; installation needs administrator rights. `%USERPROFILE%\.wslconfig` already sets `defaultVhdSize=50GB`.
-- **CI** is the source of truth for tests and benchmarks.
+- **Development machine:** Windows 10 IoT Enterprise LTSC 2021.
+- **Local Linux:** WSL2 Ubuntu 22.04 installed (2026-12-16), passwordless sudo, Python 3.10.12 available.
+  Used for fast local iteration during M1; CI (Python 3.12) remains the authoritative check (RULE §1).
+- **Docker inside WSL2** is still needed to register the `bench-x86_64` self-hosted runner (open item below).
 
 ## Decision log
 | Date | Decision | Sections |
@@ -81,6 +109,18 @@ Last updated: 2026-12-16
 | 2026-12-16 | Zig added as a baseline (0.17.1 pinned, `ReleaseFast` and `ReleaseSafe`); function benchmarks are AXP vs C vs Rust vs Zig, and gates use the fastest | PLAN §10.H, bench.md §2, §4 |
 | 2026-12-16 | Benchmarks run in one pinned Docker image (Ubuntu 24.04 by digest, gcc 14, clang 18, Rust 1.100.1, Zig 0.17.1) with identical limits: cpuset pinning (no CFS quota), memory cap without swap, no network | bench.md §10, RULE §7 |
 | 2026-12-16 | Benchmark results render as Markdown on the GitHub Actions run summary, and are also kept as `report.md`/`report.json` artifacts | bench.md §9 |
+| 2026-12-17 | Range (`until`/`to`/`step`) is a real precedence-level-10 expression reachable from any expression position, not three special-cased call sites; Sema (M2), not the parser, rejects a range used somewhere one is not allowed | syntax.md §7.1, parser.py |
+| 2026-12-17 | `...` as a bare expression/statement/field-list placeholder is accepted in every file, not only snippet-mode ones, since the spec's own "complete" (`module`-headed) examples use it too | syntax.md §10 |
+| 2026-12-17 | Diagnostics always carry a repo-relative path, never the absolute host path used to open the file | determinism.md §1 |
+
+## Bugs found and fixed while writing M1 (kept here as a record, not in code comments, per RULE §9)
+- **Missing `?` token:** the lexer had no token for a bare `?`, so `?T`/`?*T` optional types could never lex. Added `TokenKind.QUESTION`.
+- **`for (;;)` habit was unreachable:** the C-style-for check ran before the `for` keyword itself was consumed, so it was comparing `KW_FOR` against `LPAREN` and could never trigger. Fixed the order.
+- **asm `in` direction collided with the keyword `KW_IN`:** `in(reg) $ptr` failed to parse because `in` is a reserved word (`for ... in`), so the direction-word check (which only matched plain `IDENT`) never matched it. Found via the real `asm.md` spec example failing the `parse-examples` stage.
+- **`try { ... }` recovery only skipped the opening `{`:** left the block's body and closing `}` in the token stream, which then got consumed as the *enclosing* block's closer -- corrupting everything parsed after it for the rest of the file. Fixed to skip the whole balanced `{ }` group.
+- **`axp fmt` mis-indented any block nested inside an expression** (a `catch { }`, an anonymous function body, a `match` arm) whenever that expression was rendered through the `_expr_text` string-building helper, because that helper built its scratch buffer at indent 0 instead of the real current indent. Fixed by moving indent tracking onto the `Printer` itself (`p.indent`) instead of threading it as a parameter through dozens of functions, which removes the whole class of "forgot to pass the right value" bugs.
+- **asm register names were double-quoted on reformat:** `out("eax")` stored the register as the raw string token text (quotes included), and the printer quoted it again. Fixed to store the decoded value.
+- All five caught either by a local smoke test (first three) or by the real `parse-examples`/`fmt` stages running against the committed spec and test fixtures (last two) -- concrete evidence for why both exist.
 
 ## Open questions
 - **AMX hardware for the M13 GEMM gate:** not available. AMX gates stay SKIPPED until one exists.

@@ -1,0 +1,64 @@
+Module {
+  .path = [
+    "app",
+    "util"
+  ],
+  .uses = [
+    Use {
+      .path = [
+        "std",
+        "mem",
+        "Arena"
+      ],
+      .alias = "Arn",
+      .group = null
+    },
+    Use {
+      .path = [
+        "std",
+        "io"
+      ],
+      .alias = null,
+      .group = [
+        UseItem {
+          .name = "open",
+          .alias = null
+        },
+        UseItem {
+          .name = "read_all",
+          .alias = "slurp"
+        }
+      ]
+    }
+  ],
+  .items = [
+    ConstDecl {
+      .is_private = false,
+      .name = "MAX",
+      .type = TypePath {
+        .segments = [
+          "int"
+        ],
+        .type_args = []
+      },
+      .value = IntLit {
+        .text = "16",
+        .value = 16
+      }
+    },
+    StaticDecl {
+      .is_private = false,
+      .name = "$frames",
+      .type = TypePath {
+        .segments = [
+          "uint64"
+        ],
+        .type_args = []
+      },
+      .value = IntLit {
+        .text = "0",
+        .value = 0
+      }
+    }
+  ]
+}

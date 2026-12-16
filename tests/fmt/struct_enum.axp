@@ -1,0 +1,29 @@
+module t;
+
+interface Shape {
+    function area(): float;
+}
+
+struct Circle: Shape {
+    $r: float;
+    $tag: byte = 1;
+
+    function area(): float {
+        return PI * $self.r * $self.r;
+    }
+
+    static function unit(): Circle {
+        return Circle(r: 1.0);
+    }
+}
+
+enum Op: uint8 {
+    Add = 1,
+    Sub = 2
+}
+
+enum Expr {
+    Int($v: int),
+    Bin($op: Op, $l: int, $r: int),
+    Nil
+}

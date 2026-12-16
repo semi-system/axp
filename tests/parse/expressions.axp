@@ -1,0 +1,15 @@
+module t;
+
+function main(): int32 {
+    let $a = 1 + 2 * 3 - 4 / 2;
+    let $b = (1 + 2) * 3;
+    let $c = 1 & 2 | 4 ^ 8;
+    let $d = 1 << 2 >> 1;
+    let $e = $a > $b and $c < $d or not $a == $b;
+    let $f = $a as float;
+    let $g = max<int64>($a, $b);
+    let $h = $a < $b;
+    let $i = &$a;
+    let $j = *alloc($a);
+    return 0;
+}

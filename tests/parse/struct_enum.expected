@@ -1,0 +1,254 @@
+Module {
+  .path = [
+    "t"
+  ],
+  .uses = [],
+  .items = [
+    Interface {
+      .is_private = false,
+      .name = "Shape",
+      .generics = [],
+      .methods = [
+        Function {
+          .attributes = [],
+          .is_private = false,
+          .is_static = false,
+          .name = "area",
+          .generics = [],
+          .params = [],
+          .return_type = TypePath {
+            .segments = [
+              "float"
+            ],
+            .type_args = []
+          },
+          .body = null
+        }
+      ]
+    },
+    Struct {
+      .attributes = [],
+      .is_private = false,
+      .name = "Circle",
+      .generics = [],
+      .bounds = [
+        TypePath {
+          .segments = [
+            "Shape"
+          ],
+          .type_args = []
+        }
+      ],
+      .fields = [
+        Field {
+          .attributes = [],
+          .name = "$r",
+          .type = TypePath {
+            .segments = [
+              "float"
+            ],
+            .type_args = []
+          },
+          .default = null
+        },
+        Field {
+          .attributes = [],
+          .name = "$tag",
+          .type = TypePath {
+            .segments = [
+              "byte"
+            ],
+            .type_args = []
+          },
+          .default = IntLit {
+            .text = "1",
+            .value = 1
+          }
+        }
+      ],
+      .methods = [
+        Function {
+          .attributes = [],
+          .is_private = false,
+          .is_static = false,
+          .name = "area",
+          .generics = [],
+          .params = [],
+          .return_type = TypePath {
+            .segments = [
+              "float"
+            ],
+            .type_args = []
+          },
+          .body = Block {
+            .statements = [
+              ReturnStmt {
+                .is_become = false,
+                .value = BinaryExpr {
+                  .op = "*",
+                  .left = BinaryExpr {
+                    .op = "*",
+                    .left = PathExpr {
+                      .segments = [
+                        "PI"
+                      ]
+                    },
+                    .right = FieldExpr {
+                      .receiver = VarRef {
+                        .name = "$self"
+                      },
+                      .name = "r"
+                    }
+                  },
+                  .right = FieldExpr {
+                    .receiver = VarRef {
+                      .name = "$self"
+                    },
+                    .name = "r"
+                  }
+                }
+              }
+            ]
+          }
+        },
+        Function {
+          .attributes = [],
+          .is_private = false,
+          .is_static = true,
+          .name = "unit",
+          .generics = [],
+          .params = [],
+          .return_type = TypePath {
+            .segments = [
+              "Circle"
+            ],
+            .type_args = []
+          },
+          .body = Block {
+            .statements = [
+              ReturnStmt {
+                .is_become = false,
+                .value = CallExpr {
+                  .callee = PathExpr {
+                    .segments = [
+                      "Circle"
+                    ]
+                  },
+                  .args = [
+                    Arg {
+                      .name = "r",
+                      .value = FloatLit {
+                        .text = "1.0",
+                        .value = 1.0
+                      }
+                    }
+                  ]
+                }
+              }
+            ]
+          }
+        }
+      ]
+    },
+    Enum {
+      .attributes = [],
+      .is_private = false,
+      .name = "Op",
+      .generics = [],
+      .repr_type = TypePath {
+        .segments = [
+          "uint8"
+        ],
+        .type_args = []
+      },
+      .variants = [
+        EnumVariant {
+          .name = "Add",
+          .fields = [],
+          .value = IntLit {
+            .text = "1",
+            .value = 1
+          }
+        },
+        EnumVariant {
+          .name = "Sub",
+          .fields = [],
+          .value = IntLit {
+            .text = "2",
+            .value = 2
+          }
+        }
+      ]
+    },
+    Enum {
+      .attributes = [],
+      .is_private = false,
+      .name = "Expr",
+      .generics = [],
+      .repr_type = null,
+      .variants = [
+        EnumVariant {
+          .name = "Int",
+          .fields = [
+            Field {
+              .attributes = [],
+              .name = "$v",
+              .type = TypePath {
+                .segments = [
+                  "int"
+                ],
+                .type_args = []
+              },
+              .default = null
+            }
+          ],
+          .value = null
+        },
+        EnumVariant {
+          .name = "Bin",
+          .fields = [
+            Field {
+              .attributes = [],
+              .name = "$op",
+              .type = TypePath {
+                .segments = [
+                  "Op"
+                ],
+                .type_args = []
+              },
+              .default = null
+            },
+            Field {
+              .attributes = [],
+              .name = "$l",
+              .type = TypePath {
+                .segments = [
+                  "int"
+                ],
+                .type_args = []
+              },
+              .default = null
+            },
+            Field {
+              .attributes = [],
+              .name = "$r",
+              .type = TypePath {
+                .segments = [
+                  "int"
+                ],
+                .type_args = []
+              },
+              .default = null
+            }
+          ],
+          .value = null
+        },
+        EnumVariant {
+          .name = "Nil",
+          .fields = [],
+          .value = null
+        }
+      ]
+    }
+  ]
+}

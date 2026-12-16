@@ -1,0 +1,277 @@
+Module {
+  .path = [
+    "t"
+  ],
+  .uses = [],
+  .items = [
+    Function {
+      .attributes = [],
+      .is_private = false,
+      .is_static = false,
+      .name = "main",
+      .generics = [],
+      .params = [],
+      .return_type = TypePath {
+        .segments = [
+          "int32"
+        ],
+        .type_args = []
+      },
+      .body = Block {
+        .statements = [
+          LetStmt {
+            .name = "$a",
+            .type = null,
+            .value = BinaryExpr {
+              .op = "-",
+              .left = BinaryExpr {
+                .op = "+",
+                .left = IntLit {
+                  .text = "1",
+                  .value = 1
+                },
+                .right = BinaryExpr {
+                  .op = "*",
+                  .left = IntLit {
+                    .text = "2",
+                    .value = 2
+                  },
+                  .right = IntLit {
+                    .text = "3",
+                    .value = 3
+                  }
+                }
+              },
+              .right = BinaryExpr {
+                .op = "/",
+                .left = IntLit {
+                  .text = "4",
+                  .value = 4
+                },
+                .right = IntLit {
+                  .text = "2",
+                  .value = 2
+                }
+              }
+            }
+          },
+          LetStmt {
+            .name = "$b",
+            .type = null,
+            .value = BinaryExpr {
+              .op = "*",
+              .left = GroupExpr {
+                .inner = BinaryExpr {
+                  .op = "+",
+                  .left = IntLit {
+                    .text = "1",
+                    .value = 1
+                  },
+                  .right = IntLit {
+                    .text = "2",
+                    .value = 2
+                  }
+                }
+              },
+              .right = IntLit {
+                .text = "3",
+                .value = 3
+              }
+            }
+          },
+          LetStmt {
+            .name = "$c",
+            .type = null,
+            .value = BinaryExpr {
+              .op = "|",
+              .left = BinaryExpr {
+                .op = "&",
+                .left = IntLit {
+                  .text = "1",
+                  .value = 1
+                },
+                .right = IntLit {
+                  .text = "2",
+                  .value = 2
+                }
+              },
+              .right = BinaryExpr {
+                .op = "^",
+                .left = IntLit {
+                  .text = "4",
+                  .value = 4
+                },
+                .right = IntLit {
+                  .text = "8",
+                  .value = 8
+                }
+              }
+            }
+          },
+          LetStmt {
+            .name = "$d",
+            .type = null,
+            .value = BinaryExpr {
+              .op = ">>",
+              .left = BinaryExpr {
+                .op = "<<",
+                .left = IntLit {
+                  .text = "1",
+                  .value = 1
+                },
+                .right = IntLit {
+                  .text = "2",
+                  .value = 2
+                }
+              },
+              .right = IntLit {
+                .text = "1",
+                .value = 1
+              }
+            }
+          },
+          LetStmt {
+            .name = "$e",
+            .type = null,
+            .value = BinaryExpr {
+              .op = "or",
+              .left = BinaryExpr {
+                .op = "and",
+                .left = BinaryExpr {
+                  .op = ">",
+                  .left = VarRef {
+                    .name = "$a"
+                  },
+                  .right = VarRef {
+                    .name = "$b"
+                  }
+                },
+                .right = BinaryExpr {
+                  .op = "<",
+                  .left = VarRef {
+                    .name = "$c"
+                  },
+                  .right = VarRef {
+                    .name = "$d"
+                  }
+                }
+              },
+              .right = UnaryExpr {
+                .op = "not",
+                .operand = BinaryExpr {
+                  .op = "==",
+                  .left = VarRef {
+                    .name = "$a"
+                  },
+                  .right = VarRef {
+                    .name = "$b"
+                  }
+                }
+              }
+            }
+          },
+          LetStmt {
+            .name = "$f",
+            .type = null,
+            .value = CastExpr {
+              .operand = VarRef {
+                .name = "$a"
+              },
+              .type = TypePath {
+                .segments = [
+                  "float"
+                ],
+                .type_args = []
+              }
+            }
+          },
+          LetStmt {
+            .name = "$g",
+            .type = null,
+            .value = GenericCallExpr {
+              .callee = PathExpr {
+                .segments = [
+                  "max"
+                ]
+              },
+              .type_args = [
+                TypePath {
+                  .segments = [
+                    "int64"
+                  ],
+                  .type_args = []
+                }
+              ],
+              .args = [
+                Arg {
+                  .name = null,
+                  .value = VarRef {
+                    .name = "$a"
+                  }
+                },
+                Arg {
+                  .name = null,
+                  .value = VarRef {
+                    .name = "$b"
+                  }
+                }
+              ]
+            }
+          },
+          LetStmt {
+            .name = "$h",
+            .type = null,
+            .value = BinaryExpr {
+              .op = "<",
+              .left = VarRef {
+                .name = "$a"
+              },
+              .right = VarRef {
+                .name = "$b"
+              }
+            }
+          },
+          LetStmt {
+            .name = "$i",
+            .type = null,
+            .value = UnaryExpr {
+              .op = "&",
+              .operand = VarRef {
+                .name = "$a"
+              }
+            }
+          },
+          LetStmt {
+            .name = "$j",
+            .type = null,
+            .value = UnaryExpr {
+              .op = "*",
+              .operand = CallExpr {
+                .callee = PathExpr {
+                  .segments = [
+                    "alloc"
+                  ]
+                },
+                .args = [
+                  Arg {
+                    .name = null,
+                    .value = VarRef {
+                      .name = "$a"
+                    }
+                  }
+                ]
+              }
+            }
+          },
+          ReturnStmt {
+            .is_become = false,
+            .value = IntLit {
+              .text = "0",
+              .value = 0
+            }
+          }
+        ]
+      }
+    }
+  ]
+}

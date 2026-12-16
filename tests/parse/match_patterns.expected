@@ -1,0 +1,363 @@
+Module {
+  .path = [
+    "t"
+  ],
+  .uses = [],
+  .items = [
+    Enum {
+      .attributes = [],
+      .is_private = false,
+      .name = "Shape",
+      .generics = [],
+      .repr_type = null,
+      .variants = [
+        EnumVariant {
+          .name = "Circle",
+          .fields = [
+            Field {
+              .attributes = [],
+              .name = "$r",
+              .type = TypePath {
+                .segments = [
+                  "float"
+                ],
+                .type_args = []
+              },
+              .default = null
+            }
+          ],
+          .value = null
+        },
+        EnumVariant {
+          .name = "Rect",
+          .fields = [
+            Field {
+              .attributes = [],
+              .name = "$w",
+              .type = TypePath {
+                .segments = [
+                  "float"
+                ],
+                .type_args = []
+              },
+              .default = null
+            },
+            Field {
+              .attributes = [],
+              .name = "$h",
+              .type = TypePath {
+                .segments = [
+                  "float"
+                ],
+                .type_args = []
+              },
+              .default = null
+            }
+          ],
+          .value = null
+        },
+        EnumVariant {
+          .name = "Empty",
+          .fields = [],
+          .value = null
+        }
+      ]
+    },
+    Function {
+      .attributes = [],
+      .is_private = false,
+      .is_static = false,
+      .name = "describe",
+      .generics = [],
+      .params = [
+        Param {
+          .name = "$s",
+          .type = TypePath {
+            .segments = [
+              "Shape"
+            ],
+            .type_args = []
+          },
+          .default = null,
+          .is_variadic = false
+        }
+      ],
+      .return_type = TypePath {
+        .segments = [
+          "string"
+        ],
+        .type_args = []
+      },
+      .body = Block {
+        .statements = [
+          ReturnStmt {
+            .is_become = false,
+            .value = MatchExpr {
+              .scrutinee = VarRef {
+                .name = "$s"
+              },
+              .arms = [
+                MatchArm {
+                  .pattern = CtorPattern {
+                    .path = [
+                      "Circle"
+                    ],
+                    .args = [
+                      BindPattern {
+                        .name = "$r",
+                        .by_ref = false
+                      }
+                    ]
+                  },
+                  .is_else = false,
+                  .body = StringLit {
+                    .text = "\"circle\"",
+                    .value = b'circle'
+                  }
+                },
+                MatchArm {
+                  .pattern = CtorPattern {
+                    .path = [
+                      "Rect"
+                    ],
+                    .args = [
+                      WildcardPattern {},
+                      WildcardPattern {}
+                    ]
+                  },
+                  .is_else = false,
+                  .body = StringLit {
+                    .text = "\"rect\"",
+                    .value = b'rect'
+                  }
+                },
+                MatchArm {
+                  .pattern = CtorPattern {
+                    .path = [
+                      "Empty"
+                    ],
+                    .args = []
+                  },
+                  .is_else = false,
+                  .body = StringLit {
+                    .text = "\"empty\"",
+                    .value = b'empty'
+                  }
+                }
+              ]
+            }
+          }
+        ]
+      }
+    },
+    Function {
+      .attributes = [],
+      .is_private = false,
+      .is_static = false,
+      .name = "classify",
+      .generics = [],
+      .params = [
+        Param {
+          .name = "$code",
+          .type = TypePath {
+            .segments = [
+              "int"
+            ],
+            .type_args = []
+          },
+          .default = null,
+          .is_variadic = false
+        }
+      ],
+      .return_type = TypePath {
+        .segments = [
+          "string"
+        ],
+        .type_args = []
+      },
+      .body = Block {
+        .statements = [
+          ReturnStmt {
+            .is_become = false,
+            .value = MatchExpr {
+              .scrutinee = VarRef {
+                .name = "$code"
+              },
+              .arms = [
+                MatchArm {
+                  .pattern = LiteralPattern {
+                    .value = IntLit {
+                      .text = "0",
+                      .value = 0
+                    }
+                  },
+                  .is_else = false,
+                  .body = StringLit {
+                    .text = "\"ok\"",
+                    .value = b'ok'
+                  }
+                },
+                MatchArm {
+                  .pattern = OrPattern {
+                    .alternatives = [
+                      LiteralPattern {
+                        .value = IntLit {
+                          .text = "1",
+                          .value = 1
+                        }
+                      },
+                      LiteralPattern {
+                        .value = IntLit {
+                          .text = "2",
+                          .value = 2
+                        }
+                      }
+                    ]
+                  },
+                  .is_else = false,
+                  .body = StringLit {
+                    .text = "\"retry\"",
+                    .value = b'retry'
+                  }
+                },
+                MatchArm {
+                  .pattern = RangePattern {
+                    .start = IntLit {
+                      .text = "3",
+                      .value = 3
+                    },
+                    .end = IntLit {
+                      .text = "9",
+                      .value = 9
+                    },
+                    .inclusive = true
+                  },
+                  .is_else = false,
+                  .body = StringLit {
+                    .text = "\"client\"",
+                    .value = b'client'
+                  }
+                },
+                MatchArm {
+                  .pattern = null,
+                  .is_else = true,
+                  .body = StringLit {
+                    .text = "\"unknown\"",
+                    .value = b'unknown'
+                  }
+                }
+              ]
+            }
+          }
+        ]
+      }
+    },
+    Function {
+      .attributes = [],
+      .is_private = false,
+      .is_static = false,
+      .name = "main",
+      .generics = [],
+      .params = [],
+      .return_type = TypePath {
+        .segments = [
+          "int32"
+        ],
+        .type_args = []
+      },
+      .body = Block {
+        .statements = [
+          LetStmt {
+            .name = "$s",
+            .type = null,
+            .value = CallExpr {
+              .callee = PathExpr {
+                .segments = [
+                  "Shape",
+                  "Circle"
+                ]
+              },
+              .args = [
+                Arg {
+                  .name = null,
+                  .value = FloatLit {
+                    .text = "2.0",
+                    .value = 2.0
+                  }
+                }
+              ]
+            }
+          },
+          IfStmt {
+            .branches = [
+              (BinaryExpr {
+                .op = "and",
+                .left = IsExpr {
+                  .scrutinee = VarRef {
+                    .name = "$s"
+                  },
+                  .pattern = CtorPattern {
+                    .path = [
+                      "Circle"
+                    ],
+                    .args = [
+                      BindPattern {
+                        .name = "$r",
+                        .by_ref = false
+                      }
+                    ]
+                  }
+                },
+                .right = BinaryExpr {
+                  .op = ">",
+                  .left = VarRef {
+                    .name = "$r"
+                  },
+                  .right = FloatLit {
+                    .text = "1.0",
+                    .value = 1.0
+                  }
+                }
+              }, Block {
+                .statements = []
+              })
+            ],
+            .else_block = null
+          },
+          IfStmt {
+            .branches = [
+              (InExpr {
+                .value = IntLit {
+                  .text = "5",
+                  .value = 5
+                },
+                .range = RangeExpr {
+                  .start = IntLit {
+                    .text = "0",
+                    .value = 0
+                  },
+                  .end = IntLit {
+                    .text = "10",
+                    .value = 10
+                  },
+                  .inclusive = true,
+                  .step = null
+                }
+              }, Block {
+                .statements = []
+              })
+            ],
+            .else_block = null
+          },
+          ReturnStmt {
+            .is_become = false,
+            .value = IntLit {
+              .text = "0",
+              .value = 0
+            }
+          }
+        ]
+      }
+    }
+  ]
+}

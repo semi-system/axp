@@ -1,0 +1,23 @@
+tests/diag/lexer_habits.axp:3:8: error: E0018: identifier 'my__bad' contains '__', which is reserved for name mangling
+  fix-it: pick a name without two consecutive underscores
+tests/diag/lexer_habits.axp:5:1: error: E0017: '#[' is not AXP attribute syntax
+  fix-it: write '@name' or '@name(args)' instead of '#[name]'
+tests/diag/lexer_habits.axp:5:3: error: E0100: expected an item (function, struct, enum, interface, const, static), found 'inline'
+tests/diag/lexer_habits.axp:11:8: error: E0010: '->' is not an AXP operator
+  fix-it: use '.' for field and method access
+tests/diag/lexer_habits.axp:12:8: error: E0011: '::' is not an AXP operator
+  fix-it: use '.' for namespaced access, e.g. Shape.Circle
+tests/diag/lexer_habits.axp:12:13: error: E0011: '::' is not an AXP operator
+  fix-it: use '.' for namespaced access, e.g. Shape.Circle
+tests/diag/lexer_habits.axp:13:8: error: E0121: no '$' after '.'
+  fix-it: for field/method access write '.bar'; to join strings at runtime use fmt.cat(...)
+tests/diag/lexer_habits.axp:14:11: error: E0013: '&&' is not an AXP operator
+  fix-it: use 'and'
+tests/diag/lexer_habits.axp:15:11: error: E0014: '||' is not an AXP operator
+  fix-it: use 'or'
+tests/diag/lexer_habits.axp:16:8: error: E0015: '!' is not an AXP operator
+  fix-it: use 'not'
+tests/diag/lexer_habits.axp:17:16: error: E0016: '..' is not an AXP operator
+  fix-it: write 'a until b' (b excluded) or 'a to b' (b included), with an optional 'step'
+tests/diag/lexer_habits.axp:18:14: warning: W0001: AXP strings do not interpolate; '$name' here is just text
+  fix-it: use print("...", $name, ...) or fmt.cat(...) to build the text at runtime

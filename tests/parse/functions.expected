@@ -1,0 +1,268 @@
+Module {
+  .path = [
+    "t"
+  ],
+  .uses = [],
+  .items = [
+    Function {
+      .attributes = [],
+      .is_private = false,
+      .is_static = false,
+      .name = "max",
+      .generics = [
+        GenericParam {
+          .name = "T",
+          .bounds = [],
+          .is_const = false,
+          .const_type = null
+        }
+      ],
+      .params = [
+        Param {
+          .name = "$a",
+          .type = TypePath {
+            .segments = [
+              "T"
+            ],
+            .type_args = []
+          },
+          .default = null,
+          .is_variadic = false
+        },
+        Param {
+          .name = "$b",
+          .type = TypePath {
+            .segments = [
+              "T"
+            ],
+            .type_args = []
+          },
+          .default = null,
+          .is_variadic = false
+        }
+      ],
+      .return_type = TypePath {
+        .segments = [
+          "T"
+        ],
+        .type_args = []
+      },
+      .body = Block {
+        .statements = [
+          ReturnStmt {
+            .is_become = false,
+            .value = CallExpr {
+              .callee = PathExpr {
+                .segments = [
+                  "select"
+                ]
+              },
+              .args = [
+                Arg {
+                  .name = null,
+                  .value = BinaryExpr {
+                    .op = ">",
+                    .left = VarRef {
+                      .name = "$a"
+                    },
+                    .right = VarRef {
+                      .name = "$b"
+                    }
+                  }
+                },
+                Arg {
+                  .name = null,
+                  .value = VarRef {
+                    .name = "$a"
+                  }
+                },
+                Arg {
+                  .name = null,
+                  .value = VarRef {
+                    .name = "$b"
+                  }
+                }
+              ]
+            }
+          }
+        ]
+      }
+    },
+    Function {
+      .attributes = [],
+      .is_private = false,
+      .is_static = false,
+      .name = "greet",
+      .generics = [],
+      .params = [
+        Param {
+          .name = "$name",
+          .type = TypePath {
+            .segments = [
+              "string"
+            ],
+            .type_args = []
+          },
+          .default = StringLit {
+            .text = "\"world\"",
+            .value = b'world'
+          },
+          .is_variadic = false
+        }
+      ],
+      .return_type = null,
+      .body = Block {
+        .statements = [
+          ExprStmt {
+            .expr = CallExpr {
+              .callee = PathExpr {
+                .segments = [
+                  "println"
+                ]
+              },
+              .args = [
+                Arg {
+                  .name = null,
+                  .value = StringLit {
+                    .text = "\"hello, \"",
+                    .value = b'hello, '
+                  }
+                },
+                Arg {
+                  .name = null,
+                  .value = VarRef {
+                    .name = "$name"
+                  }
+                }
+              ]
+            }
+          }
+        ]
+      }
+    },
+    Function {
+      .attributes = [],
+      .is_private = false,
+      .is_static = false,
+      .name = "main",
+      .generics = [],
+      .params = [],
+      .return_type = TypePath {
+        .segments = [
+          "int32"
+        ],
+        .type_args = []
+      },
+      .body = Block {
+        .statements = [
+          LetStmt {
+            .name = "$m",
+            .type = null,
+            .value = GenericCallExpr {
+              .callee = PathExpr {
+                .segments = [
+                  "max"
+                ]
+              },
+              .type_args = [
+                TypePath {
+                  .segments = [
+                    "int64"
+                  ],
+                  .type_args = []
+                }
+              ],
+              .args = [
+                Arg {
+                  .name = null,
+                  .value = IntLit {
+                    .text = "1",
+                    .value = 1
+                  }
+                },
+                Arg {
+                  .name = null,
+                  .value = IntLit {
+                    .text = "2",
+                    .value = 2
+                  }
+                }
+              ]
+            }
+          },
+          LetStmt {
+            .name = "$cb",
+            .type = FunctionType {
+              .params = [
+                TypePath {
+                  .segments = [
+                    "int"
+                  ],
+                  .type_args = []
+                }
+              ],
+              .return_type = TypePath {
+                .segments = [
+                  "int"
+                ],
+                .type_args = []
+              }
+            },
+            .value = AnonFn {
+              .params = [
+                Param {
+                  .name = "$x",
+                  .type = TypePath {
+                    .segments = [
+                      "int"
+                    ],
+                    .type_args = []
+                  },
+                  .default = null,
+                  .is_variadic = false
+                }
+              ],
+              .return_type = null,
+              .expr_body = BinaryExpr {
+                .op = "*",
+                .left = VarRef {
+                  .name = "$x"
+                },
+                .right = IntLit {
+                  .text = "2",
+                  .value = 2
+                }
+              },
+              .block_body = null
+            }
+          },
+          LetStmt {
+            .name = "$r",
+            .type = null,
+            .value = CallExpr {
+              .callee = VarRef {
+                .name = "$cb"
+              },
+              .args = [
+                Arg {
+                  .name = null,
+                  .value = IntLit {
+                    .text = "21",
+                    .value = 21
+                  }
+                }
+              ]
+            }
+          },
+          ReturnStmt {
+            .is_become = false,
+            .value = IntLit {
+              .text = "0",
+              .value = 0
+            }
+          }
+        ]
+      }
+    }
+  ]
+}
