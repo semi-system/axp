@@ -80,9 +80,10 @@ If `docs/spec/` and PLAN.md disagree, `docs/spec/` wins, and PLAN.md is fixed in
   - noise from shared runners alone never fails the build.
 - **Stop rule:** a kernel that meets its ceiling threshold is not optimised further. Work moves to the benchmark furthest from its ceiling.
 - **Baselines:**
-  - every benchmark has a C baseline built with `gcc -O3 -march=native`, and a Rust baseline (`rustc -C opt-level=3 -C target-cpu=native`) where one exists, plus a reference library where §10.H lists one;
-  - function benchmarks (`bench/fn/`) **must** have AXP, C and Rust versions with matching checksums, following the fairness rules in `docs/spec/bench.md` §4.1.
+  - every benchmark has a C baseline built with `gcc -O3 -march=native`, a Rust baseline (`rustc -C opt-level=3 -C target-cpu=native`) and a Zig baseline (`zig -O ReleaseFast`, version pinned in `tools/install_zig.sh`) where they exist, plus a reference library where §10.H lists one;
+  - function benchmarks (`bench/fn/`) **must** have AXP, C, Rust and Zig versions with matching checksums, following the fairness rules in `docs/spec/bench.md` §4.1.
 - **Runners:** no paid cloud runners. Results from different CPU models are never compared.
+- **Docker:** benchmarks run only through `tools/bench_docker.sh`, inside the pinned image with identical limits for every language (`docs/spec/bench.md` §10). Numbers measured outside the container are not reported as results.
 
 ## 8. Changing a frozen decision
 Decisions in PLAN.md and `docs/spec/` are frozen once M0 is done. To change one:

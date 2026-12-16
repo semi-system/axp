@@ -13,6 +13,7 @@ concurrency:
   group: ci-${{ github.ref }}
   cancel-in-progress: true
 
+
 jobs:
   commits:
     name: commit messages (RULE §3)
@@ -72,13 +73,38 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
+      - uses: docker/setup-buildx-action@v3
+      - name: Build benchmark image (pinned gcc, clang, rustc, zig; cached)
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          file: docker/bench.Dockerfile
+          tags: axp-bench
+          load: true
+          cache-from: type=gha,scope=axp-bench
+          cache-to: type=gha,scope=axp-bench,mode=max
       - name: CPU probe
-        run: python3 tools/cpu_probe.py --summary
-      - run: python3 tools/bench.py --vs gcc-O3,clang-O3,rustc-O3 --out build/bench/report.json
+        run: python3 tools/cpu_probe.py
+      - name: Benchmarks in Docker (identical limits for every language)
+        run: sh tools/bench_docker.sh
+        env:
+          AXP_BENCH_BUILD: "0"
+          AXP_BENCH_CPUSET: "1"
+          AXP_BENCH_MEMORY: 4g
+      - name: Publish report to the run summary
+        if: always()
+        run: |
+          if [ -f build/bench/report.md ]; then
+            cat build/bench/report.md >> "$GITHUB_STEP_SUMMARY"
+          else
+            echo "Benchmark report missing (see the job log)." >> "$GITHUB_STEP_SUMMARY"
+          fi
       - uses: actions/upload-artifact@v4
         with:
           name: bench-x86_64
-          path: build/bench/report.json
+          path: |
+            build/bench/report.json
+            build/bench/report.md
 
   # Free dedicated runner (bench.md §6): the maintainer's AVX-512 laptop registered
   # as a self-hosted runner under WSL2 with labels [self-hosted, bench-x86_64].
@@ -92,12 +118,21 @@ jobs:
       AXP_BENCH_RUNNER: bench-x86_64
     steps:
       - uses: actions/checkout@v4
-      - run: python3 tools/cpu_probe.py --summary
-      - run: python3 tools/bench.py --vs gcc-O3,clang-O3,rustc-O3 --out build/bench/report.json
+      - run: python3 tools/cpu_probe.py
+      - name: Benchmarks in Docker (identical limits for every language)
+        run: sh tools/bench_docker.sh
+        env:
+          AXP_BENCH_CPUSET: "2"
+          AXP_BENCH_MEMORY: 8g
+      - name: Publish report to the run summary
+        if: always()
+        run: cat build/bench/report.md >> "$GITHUB_STEP_SUMMARY"
       - uses: actions/upload-artifact@v4
         with:
           name: bench-dedicated
-          path: build/bench/report.json
+          path: |
+            build/bench/report.json
+            build/bench/report.md
 
   # arm64 track (PLAN §13) — disabled until ARM-0, after x86_64 M9.
   test-arm64:

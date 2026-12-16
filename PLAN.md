@@ -582,11 +582,11 @@ axp/
 | M4 | Encoder **base x86-64 + SSE2 + VEX**, relaxation, relocation, ELF writer (no EVEX) | Hello world runs natively on the x86_64 CI runner; encodings match `objdump`; `repro` passes |
 | M5 | ISel, two-address/fixed-reg, linear scan, frame, AXP-ABI (CF error union, syscall), atomics, `become`, `select`, runtime `asm` subset | Every `tests/run` matches the interpreter natively; atomics litmus tests pass |
 | M6 | Runtime + core std (Context, r14 cold path, VM arena, `using`, `temp`, defer, panic, static, constructors), vDSO, hugepage/prefault, debug allocator, single-thread `Heap`, scalar `std.math`, MXCSR default + `@denormal` | 10⁸ allocations; 16 MiB costs exactly one `mprotect` (`strace`); `openat` takes a literal without copying; `try` through `defer` + `using` is correct; `clock_gettime` makes no syscall; debug catches double-free |
-| M7 | Core optimizer (§10.B) | Scalar benches ≤ 1.3× `gcc -O3`; function benches ≤ 1.3× the faster of C and Rust |
+| M7 | Core optimizer (§10.B) | Scalar benches ≤ 1.3× `gcc -O3`; function benches ≤ 1.3× the fastest of C, Rust and Zig |
 | M8 | Full SIMD (§10.C), EVEX, `.altinstructions`, `@cpu_dispatch`, vector `std.math` | saxpy/dot/stencil ≥ 90% of FMA peak; memcpy-nt ≥ 90% of STREAM; softmax ≥ 70% of FMA peak with `math.fast.exp`; vector and scalar `std.math` bit-identical; all % numbers measured on `bench-x86_64` |
 | M9 | Self-host | `axpc2 == axpc3`; seed committed; `axp check --core` passes |
 | M10a | Calling conventions + IPRA, RegAlloc upgrade (splitting, rematerialisation, graph colouring for hot functions) | Scalar benches ≤ 1.15× `gcc -O3 -march=native` |
-| M10b | Machine-model data, scheduling, x86 peepholes, alignment/JCC, code layout; calibration loop: predicted vs measured cycles on 20 kernels within ±15% | Scalar benches ≤ 1.0× `gcc -O3 -march=native`; function benches ≤ 1.0× the faster of C and Rust (median, none > 1.5×) |
+| M10b | Machine-model data, scheduling, x86 peepholes, alignment/JCC, code layout; calibration loop: predicted vs measured cycles on 20 kernels within ±15% | Scalar benches ≤ 1.0× `gcc -O3 -march=native`; function benches ≤ 1.0× the fastest of C, Rust and Zig (median, none > 1.5×) |
 | M11 | PGO (§10.E) | PGO gains ≥ 10% on the self-hosted compiler |
 | M12 | Multicore + I/O (§10.F), per-thread `Heap` with remote free and transfer cache | Parallel scaling ≥ 90%; allocator-contention bench scales ≥ 90% and is within 10% of mimalloc; io_uring reaches NVMe bandwidth |
 | M13 | Accelerators (§10.G) | GEMM ≥ 80% of CPU peak; a `@gpu` kernel runs on Vulkan |
@@ -617,6 +617,7 @@ axp/
   - Its limits (laptop thermals, little or no PMU in WSL2, no core isolation) are recorded in every report.
   - **AMX gates (M13)** stay SKIPPED until an AMX machine exists.
   - Details are in `docs/spec/bench.md` §6.
+- **Benchmarks run in Docker:** one pinned image (gcc 14, clang 18, Rust 1.100.1, Zig 0.17.1) with identical limits for every language: fixed cpuset, memory cap without swap, no network (`docker/bench.Dockerfile`, `tools/bench_docker.sh`, `bench.md` §10).
 - **CPU feature detection:** `tools/cpu_probe.py` runs in every CI job. Gates needing a feature the runner lacks are SKIPPED, never failed or faked.
 - **Correctness of AVX-512/AMX code** on runners without those features is checked through Intel SDE emulation.
 - **Spec drift:** every ```` ```axp ```` block in `docs/spec/`, PLAN.md and README.md is extracted at test time into `build/spec_examples/` and parsed in CI from M1. Blocks without `module` are parsed in snippet mode (`syntax.md` §10).
@@ -631,7 +632,7 @@ All commands run on the CI Linux runner (or locally in WSL Ubuntu 22.04):
 - `objdump -d build/hello` shows `lea rsp`/`clc`/`stc` in epilogues and correct rel32 and RIP-relative targets.
 - `python3 tools/check_commits.py` confirms that no commit message carries AI names or attribution lines.
 - Self-host check: `sha256(axpc2) == sha256(axpc3)`.
-- Benchmarks (§10.H): `python3 tools/bench.py --vs gcc-O3,clang-O3,rustc-O3`, measured with `perf stat --topdown` where the PMU is available, reported as % of the ceiling (§11.6) and as ratios against C and Rust.
+- Benchmarks (§10.H): `python3 tools/bench.py --vs gcc-O3,clang-O3,rustc-O3,zig-ReleaseFast --summary`, measured with `perf stat --topdown` where the PMU is available, reported as % of the ceiling (§11.6) and as ratios against C, Rust and Zig; the Markdown report renders on the Actions run summary (`bench.md` §9).
 
 ---
 
@@ -739,7 +740,7 @@ See §1.8.
 | Accelerators | GEMM fp32/bf16, AES-GCM, SHA-256 | OpenBLAS/oneDNN, OpenSSL |
 | I/O | Sequential/random reads via io_uring | fio |
 | Real code | json-parse, regex (compile-time DFA), interpreter loop (threaded via `become`), swiss hashmap, sort | simdjson, RE2/Hyperscan, Lua 5.4 / LuaJIT `-joff`, abseil, pdqsort/vqsort |
-| **Function level** | ~17 single functions (sum, dot, saxpy, memchr, utf8-validate, parse-u64, fnv1a, crc32c, binary search, small sort, 4×4 matmul, fib, tail dispatch, error path, arena alloc) implemented identically in AXP, C and Rust, measured in ns and cycles per call, with matching checksums (`bench.md` §4) | `gcc -O3`, `clang -O3`, `rustc -C opt-level=3 -C target-cpu=native` (safe and unchecked variants) |
+| **Function level** | ~17 single functions (sum, dot, saxpy, memchr, utf8-validate, parse-u64, fnv1a, crc32c, binary search, small sort, 4×4 matmul, fib, tail dispatch, error path, arena alloc) implemented identically in AXP, C, Rust and Zig, measured in ns and cycles per call, with matching checksums (`bench.md` §4) | `gcc -O3`, `clang -O3`, `rustc -C opt-level=3 -C target-cpu=native` (safe and unchecked), `zig -O ReleaseFast/ReleaseSafe` (0.17.1, pinned) |
 
 Each benchmark reports time, IPC, top-down metrics and % of its ceiling (§11.6). CI blocks commits that regress more than 2%.
 
@@ -852,7 +853,7 @@ Each benchmark reports time, IPC, top-down metrics and % of its ceiling (§11.6)
 | I/O-bound | `fio` | ≥ 95% |
 | Multicore | Linear scaling up to physical cores | ≥ 90% |
 | Real code | Best library (simdjson, RE2, LuaJIT `-joff`, ...) | Within 5% |
-| Function | The faster of the C and Rust versions of the same function | ≤ 1.0× per call (M10b); ≤ 1.3× (M7) |
+| Function | The fastest of the C, Rust and Zig versions of the same function | ≤ 1.0× per call (M10b); ≤ 1.3× (M7) |
 
 **Stop rule:** once a kernel meets its threshold, stop optimising it and move to the benchmark furthest from its ceiling.
 

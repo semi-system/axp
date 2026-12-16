@@ -78,7 +78,11 @@ Last updated: 2026-12-16
 | 2026-12-16 | Panic prints a symbolised address and exits with status 134; no unwinding | semantics.md §9 |
 | 2026-12-16 | No paid cloud runners. `bench-x86_64` = maintainer's i5-11400H (Tiger Lake-H, AVX-512, no AMX) as a WSL2 self-hosted runner, registered before M8; `tools/cpu_probe.py` makes missing-feature gates SKIPPED | PLAN §8, bench.md §6 |
 | 2026-12-16 | Rust (`rustc -O3 -C target-cpu=native`) is a baseline everywhere; function-level benchmarks compare AXP, C and Rust per call (gates: ≤ 1.3× at M7, ≤ 1.0× at M10b) | PLAN §7, §10.H, §11.6, bench.md §4 |
+| 2026-12-16 | Zig added as a baseline (0.17.1 pinned, `ReleaseFast` and `ReleaseSafe`); function benchmarks are AXP vs C vs Rust vs Zig, and gates use the fastest | PLAN §10.H, bench.md §2, §4 |
+| 2026-12-16 | Benchmarks run in one pinned Docker image (Ubuntu 24.04 by digest, gcc 14, clang 18, Rust 1.100.1, Zig 0.17.1) with identical limits: cpuset pinning (no CFS quota), memory cap without swap, no network | bench.md §10, RULE §7 |
+| 2026-12-16 | Benchmark results render as Markdown on the GitHub Actions run summary, and are also kept as `report.md`/`report.json` artifacts | bench.md §9 |
 
 ## Open questions
 - **AMX hardware for the M13 GEMM gate:** not available. AMX gates stay SKIPPED until one exists.
-- **Registering the laptop as `bench-x86_64`:** needs WSL2 Ubuntu 22.04 installed (admin rights) and the GitHub runner set up there. Due before M8.
+- **Registering the laptop as `bench-x86_64`:** needs WSL2 Ubuntu 22.04 installed (admin rights), Docker inside WSL, and the GitHub runner set up there. Due before M8.
+- **clang 18 vs newer LLVM in rustc/zig:** the Ubuntu 24.04 clang is older than the LLVM inside Rust 1.100 and Zig 0.17. If this skews C results, switch to a pinned apt.llvm.org clang (recorded as a decision).

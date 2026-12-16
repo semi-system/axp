@@ -40,7 +40,8 @@ Tests and benchmarks run on GitHub Actions. To run them locally on Linux or WSL:
 
 ```sh
 python3 tools/run_tests.py
-python3 tools/bench.py
+sh tools/bench_docker.sh        # benchmarks in the pinned Docker image
+python3 tools/bench.py           # benchmark plan without Docker (not comparable)
 python3 tools/check_commits.py
 ```
 

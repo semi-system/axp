@@ -149,7 +149,7 @@ def main():
         for name, ok in report["groups"].items():
             lines.append("| {} | {} |".format(name, "yes" if ok else "no"))
         lines.append("")
-        lines.append("Gates needing a missing feature are reported as SKIPPED (docs/spec/bench.md §5).")
+        lines.append("Gates needing a missing feature are reported as SKIPPED (docs/spec/bench.md §6).")
         with open(summary_path, "a", encoding="utf-8") as handle:
             handle.write("\n".join(lines) + "\n")
     return 0
