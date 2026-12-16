@@ -19,7 +19,8 @@ Last updated: 2026-12-16
 | M7 | Core optimizer | Not started |
 | M8 | SIMD, EVEX, `.altinstructions`, `@cpu_dispatch` | Not started |
 | M9 | Self-host (`axpc2 == axpc3`) | Not started |
-| M10 | Microarchitecture-aware codegen | Not started |
+| M10a | Calling conventions + IPRA, RegAlloc upgrade | Not started |
+| M10b | Machine-model data, scheduling, peepholes, layout, calibration | Not started |
 | M11 | PGO | Not started |
 | M12 | Multicore + I/O | Not started |
 | M13 | Accelerators | Not started |
@@ -63,6 +64,12 @@ Last updated: 2026-12-16
 | 2026-12-16 | x86_64 first; arm64 as a separate track after M9 | §13 |
 | 2026-12-16 | CI (GitHub Actions) is the source of truth for tests and benchmarks | §0, RULE §1 |
 | 2026-12-16 | Repository content is English only; no AI attribution in commits | RULE §2, §3 |
+| 2026-12-16 | `std.math` with accurate/fast tiers, scalar and vector forms bit-identical; scalar in M6, vector in M8 | PLAN §1.6, §10.C, §10.H |
+| 2026-12-16 | `@denormal(fast\|ieee)` separate from `@fast_math`; MXCSR intrinsics; default `0x1F80`; MXCSR control bits preserved across calls | PLAN §1.8, §3, §4.6, §13.2 |
+| 2026-12-16 | General-purpose `Heap`: size classes, per-thread heaps, remote free, transfer cache; single-thread in M6, multi-thread in M12; allocator-contention bench | PLAN §2, §10.F, §10.H |
+| 2026-12-16 | `bench-x86_64` self-hosted runner: AVX-512 (AMX by M13), fixed frequency, isolated cores, online before M8 | PLAN §8 |
+| 2026-12-16 | Generic-vs-comparison rule is token-based (whitespace-insensitive); `axp fmt` normalises spacing | PLAN §12.4, syntax.md §7.2, §8 |
+| 2026-12-16 | M10 split into M10a (CC/IPRA/RegAlloc) and M10b (machine model, scheduling, calibration) | PLAN §7 |
 
 ## Open questions
-- Self-hosted benchmark runner (`bench-x86_64`) hardware: not decided. Until it exists, benchmark numbers from shared runners are relative only.
+- **`bench-x86_64` runner hardware:** the requirements are fixed (PLAN §8), but no machine has been chosen yet. It must be online before M8. Until then, benchmark numbers from shared runners are relative only.

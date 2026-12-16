@@ -394,6 +394,8 @@ anon_fn     = "function" "(" [ params ] ")" ( "=>" expr | [ ":" type ] block ) ;
 - **Struct construction** uses call syntax: `Vec3(1.0, 2.0)` or `Vec3(x: 1.0, y: 2.0)`. Positional arguments must come before named ones.
 - **Generic calls** are written `name<T, ...>(...)`. After an identifier without `$`, the parser tries to read `<` type_args `>`.
   - If that succeeds **and** the next token is `(`, `.` or `{`, it is a generic argument list; otherwise `<` is a comparison. So `MAX < N` between constants is a comparison.
+  - **"Next token" ignores whitespace:** `max<int64> ($a)` is a generic call, and the decision never depends on spacing.
+  - **This rule never changes the meaning of a valid program.** The only competing reading, `A < B > (x)`, is a chained comparison, which is already an error (§7.1).
   - In type position, `<` always opens type arguments.
 - **Type-taking intrinsics:** the arguments of `sizeof`, `alignof` and `offsetof` are parsed as types (`sizeof([4]int)`, `offsetof(Vec3.x)`). These prelude names cannot be shadowed.
 - **Anonymous functions** may not reference enclosing `$` variables in AXP-core. Capturing with `use (...)` arrives in M14.
@@ -422,6 +424,7 @@ asm_reg     = ident | string_lit ;                          (* reg class or expl
 - **One canonical style, no options.** `axp fmt` is idempotent.
 - **Layout:** 4-space indentation, a soft line limit of 100 columns, and opening braces on the same line.
 - **Rewrites:** `axp fmt` removes redundant parentheses around conditions and adds trailing commas to multi-line lists.
+- **Spacing around `<` and `>`:** generic arguments are written tight (`max<int64>(`, `vec<float32, 8>`), and comparison operators get one space on each side (`$a < $b`).
 
 ---
 

@@ -147,6 +147,9 @@ function main(): int32 {
 - Length is the `.len` property on slices, arrays and strings.
 - The `cpu.*` module provides `prefetch`, `popcnt`, `lzcnt`, `tzcnt`, `rdtsc`, `cpuid`, `nt_store`, `sfence`, `pause`, `clflushopt`, `clwb`.
 - `unreachable()` and `assume()` live in the prelude (§12.11).
+- **`std.math`** (§10.C) provides transcendental functions (`exp`, `exp2`, `log`, `log2`, `pow`, `sin`, `cos`, `tan`, `atan2`, `tanh`, `erf`, ...) for scalars and for every `vec<float32|float64, N>`.
+  - **Two accuracy tiers** per function, SLEEF-style: `math.exp` is accurate (≤ 1.0 ULP); `math.fast.exp` is fast (≤ 3.5 ULP, with documented input ranges).
+  - **Scalar and vector forms run the same algorithm**, so vectorizing a loop never changes its results.
 
 ### 1.7 Modules and multi-pass Sema
 - **Modules ↔ directories:**
@@ -186,6 +189,15 @@ These decisions unlock optimisation and are expensive to change after M0.
   - reordering reductions so they vectorize;
   - FMA contraction;
   - `rcpps`/`rsqrtps` plus one Newton step.
+- **Denormals are a separate switch from `@fast_math`.**
+  - `@denormal(fast)` on a function or block sets **FTZ + DAZ** in MXCSR on entry and restores the previous MXCSR on exit.
+  - Because `ldmxcsr` is expensive, the compiler hoists the switch to the outermost function or block that carries the attribute. It is never placed inside a loop.
+  - `@denormal(ieee)` forces the default back inside a fast region.
+- **MXCSR intrinsics:** `cpu.get_mxcsr(): uint32`, `cpu.set_mxcsr($v: uint32)`, plus the named helpers `cpu.set_rounding(Rounding.Nearest|Down|Up|Zero)` and `cpu.set_ftz_daz($on: bool)`.
+- **Defaults:**
+  - `_start` and every new thread set MXCSR to `0x1F80`: round-to-nearest, all exceptions masked, FTZ/DAZ off (strict IEEE);
+  - the arm64 equivalent is FPCR with FZ = 0.
+- **ABI rule:** the MXCSR control bits are **preserved across calls** (§3). A function that changes them restores them before returning; `@denormal` does this automatically.
 
 **Memory model**
 - C11-style. `atomic<T>` provides:
@@ -272,7 +284,15 @@ mov  r14, rdx
 - `reserve` = `mmap(PROT_NONE, MAP_PRIVATE|MAP_ANONYMOUS|MAP_NORESERVE)`.
 - `grow` = `mprotect(RW)` in 2 MiB steps, plus `madvise(MADV_HUGEPAGE)`.
 - `reset` resets the cursor, and adds `madvise(MADV_DONTNEED)` for large regions.
-- std also provides a pool allocator, a TLSF heap and a page allocator.
+- **General-purpose heap (`std.mem.Heap`):** the default `ctx.alloc` once threads exist. It follows the mimalloc/tcmalloc design.
+  - **Size classes:** ~48 classes up to 32 KiB, served from per-class pages. Larger blocks go straight to the page allocator.
+  - **Per-thread heaps:** each thread's Context points to its own heap, so the fast path takes **no lock and no atomic** (pop from a thread-local free list).
+  - **Cross-thread free:** a block freed by another thread is pushed with one CAS onto the owning page's *remote-free list*. The owner drains that list lazily during its own allocations.
+  - **Transfer cache** between thread heaps and a global pool, so producer/consumer patterns do not hoard memory. An empty page returns to the page allocator after a delay (`madvise(MADV_DONTNEED)`).
+  - **Milestones:**
+    - **M6** ships the single-thread version (no atomics);
+    - **M12** adds per-thread heaps, remote free and the transfer cache, gated by the allocator-contention benchmark (§10.H).
+- **Other std allocators:** a pool allocator (fixed size), a TLSF heap (O(1) worst case, for real-time use) and a page allocator.
 
 ### Aliasing and layout
 - **`noalias` by default** for pointer and slice parameters; `@may_alias` opts out.
@@ -305,6 +325,7 @@ mov  r14, rdx
 | Callee-saved | rbx, rbp, r12, r13 |
 | **Globally reserved** | **r15 = \*Context**, **r14 = temp cursor** (never allocatable) |
 | Stack | 16-byte aligned at `call`. **No red zone**: nothing lives below `rsp` |
+| MXCSR control bits | **Preserved across calls**: a callee that changes rounding or FTZ/DAZ restores them (§1.8). Status flags are volatile |
 
 ### 3.1 Returning error unions, optionals, enums
 - **In types, `|` only forms a two-armed error union `T|E`**, with **`sizeof(E) ≤ 8`**. `E` is usually an integer enum or a pointer.
@@ -457,7 +478,7 @@ The success path does the same with `clc`. The MIR verifier enforces the flag-pr
 - **`_start` (`@naked`):**
   1. read argc/argv/envp/auxv;
   2. build the root Context and the root temp arena;
-  3. load r15/r14;
+  3. load r15/r14 and set MXCSR to `0x1F80` (§1.8);
   4. patch altinstr;
   5. run the `@constructor` functions;
   6. call `main`;
@@ -536,7 +557,7 @@ axp/
     elf/{layout,reloc,writer,altinstr}.py   driver.py
   runtime/x86_64/ start.axp syscall.axp altinstr.axp
   runtime/        ctx.axp arena.axp panic.axp
-  std/            prelude/ mem/ fmt/ io/ collections/ cpu/ simd/ thread/
+  std/            prelude/ mem/ math/ fmt/ io/ collections/ cpu/ simd/ thread/
   compiler/       self-hosted compiler (.axp, AXP-core only)
   tests/          parse/ diag/ sema/ layout/ ir/ encode/ abi/ run/ repro/
   bench/          nbody spectral-norm mandelbrot memcpy-nt json-parse ... (+ C baselines)
@@ -560,13 +581,14 @@ axp/
 | M3 | AXP-IR, Braun SSA, verifier, interpreter | `tests/run/*` pass on the interpreter |
 | M4 | Encoder **base x86-64 + SSE2 + VEX**, relaxation, relocation, ELF writer (no EVEX) | Hello world runs natively on the x86_64 CI runner; encodings match `objdump`; `repro` passes |
 | M5 | ISel, two-address/fixed-reg, linear scan, frame, AXP-ABI (CF error union, syscall), atomics, `become`, `select`, runtime `asm` subset | Every `tests/run` matches the interpreter natively; atomics litmus tests pass |
-| M6 | Runtime + core std (Context, r14 cold path, VM arena, `using`, `temp`, defer, panic, static, constructors), vDSO, hugepage/prefault, debug allocator | 10⁸ allocations; 16 MiB costs exactly one `mprotect` (`strace`); `openat` takes a literal without copying; `try` through `defer` + `using` is correct; `clock_gettime` makes no syscall; debug catches double-free |
+| M6 | Runtime + core std (Context, r14 cold path, VM arena, `using`, `temp`, defer, panic, static, constructors), vDSO, hugepage/prefault, debug allocator, single-thread `Heap`, scalar `std.math`, MXCSR default + `@denormal` | 10⁸ allocations; 16 MiB costs exactly one `mprotect` (`strace`); `openat` takes a literal without copying; `try` through `defer` + `using` is correct; `clock_gettime` makes no syscall; debug catches double-free |
 | M7 | Core optimizer (§10.B) | Scalar benches ≤ 1.3× `gcc -O3` |
-| M8 | Full SIMD (§10.C), EVEX, `.altinstructions`, `@cpu_dispatch` | saxpy/dot/stencil ≥ 90% of FMA peak; memcpy-nt ≥ 90% of STREAM |
+| M8 | Full SIMD (§10.C), EVEX, `.altinstructions`, `@cpu_dispatch`, vector `std.math` | saxpy/dot/stencil ≥ 90% of FMA peak; memcpy-nt ≥ 90% of STREAM; softmax ≥ 70% of FMA peak with `math.fast.exp`; vector and scalar `std.math` bit-identical; all % numbers measured on `bench-x86_64` |
 | M9 | Self-host | `axpc2 == axpc3`; seed committed; `axp check --core` passes |
-| M10 | Codegen quality (§10.D), machine-model data | Scalar benches ≤ 1.0× `gcc -O3 -march=native` |
+| M10a | Calling conventions + IPRA, RegAlloc upgrade (splitting, rematerialisation, graph colouring for hot functions) | Scalar benches ≤ 1.15× `gcc -O3 -march=native` |
+| M10b | Machine-model data, scheduling, x86 peepholes, alignment/JCC, code layout; calibration loop: predicted vs measured cycles on 20 kernels within ±15% | Scalar benches ≤ 1.0× `gcc -O3 -march=native` |
 | M11 | PGO (§10.E) | PGO gains ≥ 10% on the self-hosted compiler |
-| M12 | Multicore + I/O (§10.F) | Parallel scaling ≥ 90%; io_uring reaches NVMe bandwidth |
+| M12 | Multicore + I/O (§10.F), per-thread `Heap` with remote free and transfer cache | Parallel scaling ≥ 90%; allocator-contention bench scales ≥ 90% and is within 10% of mimalloc; io_uring reaches NVMe bandwidth |
 | M13 | Accelerators (§10.G) | GEMM ≥ 80% of CPU peak; a `@gpu` kernel runs on Vulkan |
 | M14 | DWARF, C FFI, stack-capturing closures, LSP, range types `int(a to b)` | gdb steps by line; C variadic calls work; layout golden tests for range types |
 
@@ -587,7 +609,18 @@ axp/
 - **Test hardware:** AVX-512/AMX/GPU need real machines. Intel SDE is used for correctness only.
 - **Noisy benchmarks on shared CI runners:**
   - the regression gate is > 2% **and** reproducible (median of 5 runs);
-  - absolute %-of-peak numbers need a fixed-hardware self-hosted runner labelled `bench-x86_64`.
+  - absolute %-of-peak numbers come only from the self-hosted runner `bench-x86_64` (below).
+- **The `bench-x86_64` runner** (a self-hosted GitHub Actions runner):
+  - **Hardware:**
+    - an AVX-512 CPU (Sapphire Rapids or newer, for AMX in M13; Zen 4/5 is acceptable until M13);
+    - fixed RAM configuration, recorded in the report.
+  - **OS setup:**
+    - Linux with the `performance` governor, turbo and C-states off, SMT off for single-thread benches;
+    - isolated cores (`isolcpus`/`nohz_full`), and the runner runs no other jobs.
+  - **Recording:** every report includes the CPU model, microcode, kernel, frequency and the `cpuid` features used.
+  - **Deadline:** it must be online **before M8 starts**.
+    - Until then, CI reports relative numbers only and marks %-of-peak gates as SKIPPED.
+    - On GitHub-hosted runners, the bench job detects CPU features. Gates needing AVX-512/AMX are SKIPPED when the features are absent, never failed or faked.
 - **Spec drift:** every example in `docs/spec/` is extracted into `tests/parse/spec_examples/` and parsed in CI.
 
 ---
@@ -640,6 +673,10 @@ See §1.8.
 - **Special instructions:** gather/scatter, compress/expand, `vpermb/vpshufb/vpermt2*`, `vpternlog`, conflict detection.
 - **Masks** are a first-class type, `mask<16>`.
 - **Vector width:** 256-bit by default; 512-bit with `@vectorize(512)` or on CPUs that do not downclock.
+- **Vector math library (`std.math`, M8):**
+  - Every transcendental has `vec<float32, 4|8|16>` and `vec<float64, 2|4|8>` forms in both accuracy tiers (§1.6), written in AXP with `@cpu_dispatch(avx512, avx2, sse2)`.
+  - The loop vectorizer maps scalar `math.*` calls in a loop to the vector forms, so `exp` inside softmax never falls back to a scalar call.
+  - **Accuracy is tested** against a high-precision reference (exhaustive for float32 unary functions, randomised for float64). ULP bounds are CI gates.
 
 ### 10.D Microarchitecture-aware codegen (M10)
 - **Calling conventions:** `internal` functions get custom conventions plus IPRA. The frozen ABI applies only at `abi_frozen` boundaries.
@@ -672,6 +709,7 @@ See §1.8.
 - **Threads:**
   - raw `clone`, with a per-thread Context (r15) and temp arena (r14) in `fs:` TLS;
   - futex;
+  - per-thread `Heap` (§2), with no lock on the fast path;
   - Chase-Lev work stealing;
   - `parallel for $i, $v in $a { }` (`parallel` is contextual) for block-partitioned loops;
   - `sched_setaffinity`, with the topology read from `cpuid` and `/sys`.
@@ -695,9 +733,11 @@ See §1.8.
 | Class | Benchmarks | Baseline |
 |---|---|---|
 | Scalar | nbody, spectral-norm, fannkuch, binary-trees (arena), self-hosted compiler | gcc/clang `-O3 -march=native` |
-| SIMD | saxpy, dot, 2D stencil, mandelbrot, softmax | % of FMA peak |
+| SIMD | saxpy, dot, 2D stencil, mandelbrot, softmax (uses `math.fast.exp`), spectral-norm | % of FMA peak |
+| Vector math | throughput of `exp/log/pow/sin/tanh` over 1M floats, both tiers; ULP error | SLEEF, glibc libmvec |
 | Memory | STREAM copy/triad, memcpy-nt, GUPS | % of STREAM; TLB misses |
 | Multicore | parallel sort, parallel stencil, histogram | Scaling efficiency |
+| Allocator contention | N threads × alloc/free mixes (16 B – 4 KiB), producer/consumer cross-thread free, larson-style | mimalloc, jemalloc; scaling efficiency |
 | Accelerators | GEMM fp32/bf16, AES-GCM, SHA-256 | OpenBLAS/oneDNN, OpenSSL |
 | I/O | Sequential/random reads via io_uring | fio |
 | Real code | json-parse, regex (compile-time DFA), interpreter loop (threaded via `become`), swiss hashmap, sort | simdjson, RE2/Hyperscan, Lua 5.4 / LuaJIT `-joff`, abseil, pdqsort/vqsort |
@@ -788,7 +828,7 @@ Each benchmark reports time, IPC, top-down metrics and % of its ceiling (§11.6)
 | `@pure` / `@const` / `@malloc_like` / `@nocapture` / `@may_alias` | Inferred by the compiler; user assertions are checked in debug where possible |
 | `@optimize("size" \| "speed")` | Per-function optimisation level |
 | `@soa` / `@packed` / `@align(N)` (struct) | Layout (§2, §11.10) |
-| `@overflow(trap)`, `@fast_math(...)`, `@unroll(N)`, `@vectorize(W)`, `@prefetch(...)` | §1.8 |
+| `@overflow(trap)`, `@fast_math(...)`, `@denormal(fast\|ieee)`, `@unroll(N)`, `@vectorize(W)`, `@prefetch(...)` | §1.8 |
 | `@when(arch: "x86_64")` | Conditional compilation per architecture (§13) |
 
 ### 11.5 CET and retpoline (`mitigations.md`)
@@ -984,7 +1024,10 @@ let $n = $a.len() as int;
   - Anonymous functions reuse the `function` keyword. The function-pointer type is `function(A, B): R`.
 - **Generic calls are written `name<T>(...)`, with no turbofish:**
   - Because variables always start with `$`, `max<int64>($a, $b)` cannot be confused with `$a < $b`.
-  - Parser rule: when an identifier without `$` is followed by `<`, try to parse a type list. If that succeeds **and** the closing `>` is directly followed by `(`, `.` or `{`, it is a generic; otherwise it is a comparison. So `MAX < N` between two constants is still a comparison.
+  - Parser rule: when an identifier without `$` is followed by `<`, try to parse a type list. If that succeeds **and** the next token after the closing `>` is `(`, `.` or `{`, it is a generic; otherwise it is a comparison. So `MAX < N` between two constants is still a comparison.
+  - **Adjacency means the next token**, so whitespace is insignificant: `max<int64> ($a)` is still a generic call.
+  - **No valid program changes meaning under this rule.** The comparison reading `A < B > (x)` would be a chained comparison, which is already an error (§12.5b).
+  - `axp fmt` writes generic arguments without spaces (`max<int64>(`) and comparisons with spaces (`$a < $b`).
   - In type position (after `:`), `<...>` is always generic.
 - **Casts:** only `$x as T`. `bitcast<T>($x)` is a separate function.
 - **Type intrinsics:** `sizeof(T)`, `alignof(T)`, `offsetof(T.field)`.
@@ -1101,7 +1144,7 @@ Diagnostics use the format `file:line:col`, underline the span, and always carry
 `self` is not a keyword: `$self` is an implicitly declared method variable.
 
 ### 12.9 Tools
-- **`axp fmt`** (from M1): one style, no options.
+- **`axp fmt`** (from M1): one style, no options. It normalises spacing around `<`/`>` (generic arguments tight, comparisons spaced; §12.4).
 - **`axp explain E0123`:** explains an error code with examples.
 - **`axp check --core`:** enforces the AXP-core subset in `compiler/` (§5).
 - **Golden tests** for every row of §12.7 live in `tests/diag/`.
@@ -1131,7 +1174,7 @@ Diagnostics use the format `file:line:col`, underline the span, and always carry
 - **Errors and hints:** `panic`, `assert`, `unreachable`, `assume`, `likely`, `unlikely`, `select`.
 - **Maths:** `min`, `max`, `abs`, `sqrt`, `floor`, `ceil`, `is_nan`.
 - **Parsing:** `parse<T>`.
-- **Modules available by prefix** without `use`: `fmt`, `mem`, `cpu`.
+- **Modules available by prefix** without `use`: `fmt`, `mem`, `cpu`, `math`.
 
 Other modules (`io`, `collections`, `simd`, `thread`, `gpu`, `mmio`) need an explicit `use`.
 
@@ -1168,6 +1211,7 @@ Other modules (`io`, `collections`, `simd`, `thread`, `gpu`, `mmio`) need an exp
 | Red zone | none | none |
 | SIMD | SSE/AVX/AVX-512 | NEON, SVE/SVE2 (scalable vectors) |
 | Runtime code patching | `mprotect` + write | `mprotect` + write + `dc cvau; ic ivau; dsb ish; isb` (I-cache sync required) |
+| FP control | MXCSR (FTZ/DAZ, rounding), preserved across calls | FPCR (FZ, RMode), preserved across calls; `@denormal(fast)` sets FPCR.FZ |
 | ELF | `EM_X86_64` | `EM_AARCH64` |
 
 ### 13.3 arm64 track milestones (after M9)
