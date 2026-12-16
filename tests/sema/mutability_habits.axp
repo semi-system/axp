@@ -1,0 +1,29 @@
+module t;
+
+@soa
+struct Particle { $x: float32; $y: float32; }
+
+struct Vec3 {
+    $x: float;
+    function bump() { $self.x += 1.0; }
+}
+
+function main(): int32 {
+    let $a = Vec3(x: 1.0);
+    $a.bump();
+    $a.x = 2.0;
+
+    let $p = alloc(Vec3(x: 1.0));
+    $p.bump();
+    $p.x = 2.0;
+
+    var $ps = alloc_slice<Particle>(4);
+    let $one = &$ps[0];
+    let $onex = &$ps[0].x;
+
+    let $n = 5;
+    let $captures = function ($x: int) => $x + $n;
+    let $clean = function ($x: int) => $x + 1;
+
+    return 0;
+}

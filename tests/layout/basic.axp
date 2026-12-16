@@ -1,0 +1,33 @@
+module t;
+
+struct Header {
+    $magic: uint32;
+    $kind: uint16;
+    $flags: byte;
+}
+
+@packed
+struct Tight {
+    $a: byte;
+    $b: int32;
+    $c: byte;
+}
+
+@align(16)
+struct Aligned {
+    $a: byte;
+}
+
+@soa
+struct Particle {
+    $x: float32;
+    $y: float32;
+}
+
+enum Op: uint8 { Add = 1, Sub = 2 }
+
+enum Expr {
+    Int($v: int64),
+    Bin($op: Op, $l: uint32, $r: uint32),
+    Nil,
+}

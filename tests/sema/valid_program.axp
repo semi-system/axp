@@ -1,0 +1,59 @@
+module t;
+
+interface Shape {
+    function area(): float;
+}
+
+struct Circle: Shape {
+    $r: float;
+    function area(): float { return PI * $self.r * $self.r; }
+}
+
+struct Counter {
+    $n: int32;
+    function bump() { $self.n += 1; }
+    static function zero(): Counter { return Counter(n: 0); }
+}
+
+enum Expr {
+    Int($v: int),
+    Bin($op: byte, $l: int, $r: int),
+    Nil,
+}
+
+function eval($e: Expr): int {
+    return match $e {
+        Int($v) => $v,
+        Bin($op, $l, $r) => $l + $r,
+        Nil => 0,
+    };
+}
+
+function total<T: Shape>($items: []T): float {
+    var $sum = 0.0;
+    for $s in $items { $sum += $s.area(); }
+    return $sum;
+}
+
+function open($path: string): int|byte { return 1; }
+
+function main(): int32 {
+    let $c = Circle(r: 2.0);
+    var $counter = Counter.zero();
+    $counter.bump();
+
+    let $shapes: [2]Circle = [Circle(r: 1.0), Circle(r: 2.0)];
+    println("area = ", total<Circle>($shapes));
+
+    let $e = Expr.Int(5);
+    println("eval = ", eval($e));
+
+    let $v = try open("x.bin");
+    let $w = open("y.bin") catch $err => 0;
+
+    for $i in 0 until 10 step 2 { }
+    let $opt: ?int = null;
+    let $r = $opt ?? 0;
+
+    return 0;
+}

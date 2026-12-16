@@ -1,0 +1,26 @@
+module t;
+
+interface Shape {
+    function area(): float;
+}
+
+struct Circle: Shape {
+    $r: float;
+    function area(): float { return 3.14 * $self.r * $self.r; }
+}
+
+struct NotAShape: Shape {
+    $w: float;
+}
+
+function total<T: Shape>($items: []T): float {
+    var $sum = 0.0;
+    for $s in $items { $sum += $s.area(); }
+    return $sum;
+}
+
+function main(): int32 {
+    let $xs: []NotAShape = alloc_slice<NotAShape>(1);
+    let $bad = total<NotAShape>($xs);
+    return 0;
+}
