@@ -1,0 +1,68 @@
+# AXP — Progress
+
+Last updated: 2026-12-16
+
+## Current status
+- **Active milestone:** M0 — freeze the spec and set up the repository.
+- **Target:** x86_64. The arm64 track is not started; it waits for x86_64 M9.
+
+## x86_64 milestones
+| M | Scope (see PLAN §7) | Status |
+|---|---|---|
+| M0 | Spec split into `docs/spec/*`, machine-model schema, prelude, repo skeleton, CI | In progress |
+| M1 | Lexer, parser (§12 syntax), AST, diagnostics with fix-its, `axp fmt` | Not started |
+| M2 | Sema (6 passes), layout, const-eval, `let/var`, interfaces | Not started |
+| M3 | AXP-IR, Braun SSA, verifier, interpreter | Not started |
+| M4 | x86_64 encoder (base + SSE2 + VEX), relaxation, relocation, ELF writer | Not started |
+| M5 | ISel, two-address, linear scan, frame, AXP-ABI, atomics | Not started |
+| M6 | Runtime + core std, vDSO, debug allocator | Not started |
+| M7 | Core optimizer | Not started |
+| M8 | SIMD, EVEX, `.altinstructions`, `@cpu_dispatch` | Not started |
+| M9 | Self-host (`axpc2 == axpc3`) | Not started |
+| M10 | Microarchitecture-aware codegen | Not started |
+| M11 | PGO | Not started |
+| M12 | Multicore + I/O | Not started |
+| M13 | Accelerators | Not started |
+| M14 | DWARF, C FFI, capturing closures, LSP, range types | Not started |
+
+## arm64 track (PLAN §13)
+| M | Scope | Status |
+|---|---|---|
+| ARM-0 … ARM-5 | arm64 ABI, encoder, backend, self-host, SIMD, tuning | Blocked until x86_64 M9 |
+
+## M0 checklist
+- [x] PLAN.md, RULE.md, PROGRESS.md committed
+- [x] CI workflow: x86_64 test job, repro job, commit-message check, benchmark job (placeholder), arm64 job disabled
+- [x] `tools/run_tests.py`, `tools/bench.py`, `tools/check_commits.py` skeletons
+- [x] `docs/spec/syntax.md` (lexical grammar, EBNF, precedence, patterns, diagnostics)
+- [ ] Split the rest of the PLAN into `docs/spec/`: types, semantics, memory, layout, abi, ir, elf, altinstr, determinism, asm, aliasing, attributes, mitigations, bench, machine-model, prelude
+- [ ] `target/x86_64/machine/schema.json` + empty per-target JSON files
+- [ ] Extract every spec code block into `tests/parse/spec_examples/` (consumed from M1)
+- [ ] CI green on `main`
+
+## Next steps
+1. Write `docs/spec/*` from PLAN §1–§13.
+2. Add the machine-model schema and the skeleton target files.
+3. Add the spec-example extractor to `tools/run_tests.py`.
+4. Start M1 on branch `m1/lexer`.
+
+## Environment notes
+- **Development machine:** Windows 10 IoT Enterprise LTSC 2021, with no Python and no WSL distribution yet.
+- **Local Linux:** WSL2 Ubuntu 22.04 with a 50 GB virtual-disk limit. Requested; installation needs administrator rights. `%USERPROFILE%\.wslconfig` already sets `defaultVhdSize=50GB`.
+- **CI** is the source of truth for tests and benchmarks.
+
+## Decision log
+| Date | Decision | Sections |
+|---|---|---|
+| 2026-12-16 | Syntax: `$` variables, braces, mandatory `;`, reads like English, not PHP-compatible | PLAN §0, §12 |
+| 2026-12-16 | `let` immutable / `var` mutable; mutating methods inferred | §12.2 |
+| 2026-12-16 | Ranges: `until` / `to` + optional `step`; no `down` | §12.5 |
+| 2026-12-16 | Errors: `T\|E` + `try`, tag in CF; `struct` only; explicit pointers; no runtime string concat/interpolation | §3.1, §12 |
+| 2026-12-16 | Type names `int32/uint8/float32`; `int`/`float` defaults; range types deferred to M14 | §12.3 |
+| 2026-12-16 | `use ... as` import aliases | §12.2 |
+| 2026-12-16 | x86_64 first; arm64 as a separate track after M9 | §13 |
+| 2026-12-16 | CI (GitHub Actions) is the source of truth for tests and benchmarks | §0, RULE §1 |
+| 2026-12-16 | Repository content is English only; no AI attribution in commits | RULE §2, §3 |
+
+## Open questions
+- Self-hosted benchmark runner (`bench-x86_64`) hardware: not decided. Until it exists, benchmark numbers from shared runners are relative only.

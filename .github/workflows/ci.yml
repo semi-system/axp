@@ -1,0 +1,87 @@
+name: ci
+
+on:
+  push:
+    branches: [main, "m*/**"]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  commits:
+    name: commit messages (RULE §3)
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: python3 tools/check_commits.py
+
+  test-x86_64:
+    name: tests (x86_64)
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Toolchain info (oracles only, never used by the compiler)
+        run: |
+          uname -m
+          objdump --version | head -n 1
+          readelf --version | head -n 1
+          gcc --version | head -n 1
+      - run: python3 tools/run_tests.py
+
+  repro-x86_64:
+    name: reproducible output (x86_64)
+    needs: test-x86_64
+    runs-on: ubuntu-24.04
+    strategy:
+      matrix:
+        hashseed: ["1", "2"]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: python3 tools/run_tests.py --stage determinism --stage repro
+        env:
+          PYTHONHASHSEED: ${{ matrix.hashseed }}
+
+  bench-x86_64:
+    name: benchmarks (x86_64)
+    needs: test-x86_64
+    if: github.event_name == 'workflow_dispatch' || (github.event_name == 'push' && github.ref == 'refs/heads/main')
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: python3 tools/bench.py --vs gcc-O3,clang-O3 --out build/bench/report.json
+      - uses: actions/upload-artifact@v4
+        with:
+          name: bench-x86_64
+          path: build/bench/report.json
+
+  # arm64 track (PLAN §13) — disabled until ARM-0, after x86_64 M9.
+  test-arm64:
+    name: tests (arm64)
+    if: false
+    runs-on: ubuntu-24.04-arm
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: python3 tools/run_tests.py
