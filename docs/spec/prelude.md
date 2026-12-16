@@ -52,4 +52,4 @@ Before M6, "M3" functions run in the IR interpreter and later natively. Printing
 | `cpu` | intrinsics (`prefetch`, `popcnt`, `lzcnt`, `tzcnt`, `rdtsc`, `cpuid`, `nt_store`, `sfence`, `pause`, `clflushopt`, `clwb`, `get_mxcsr`, `set_mxcsr`, `set_rounding`, `set_ftz_daz`), `features` |
 | `math` | transcendental functions, scalar and vector, accurate and `math.fast.*` tiers |
 
-All other modules (`io`, `collections`, `simd`, `thread`, `gpu`, `mmio`, ...) need `use`.
+All other modules (`io`, `collections`, `simd`, `thread`, `gpu`, `mmio`, `bench`, ...) need `use`. `std.bench` provides `black_box<T>($v: T): T` (an optimisation barrier built on `asm`) and the timing harness for function benchmarks (`bench.md` §4).

@@ -79,7 +79,10 @@ If `docs/spec/` and PLAN.md disagree, `docs/spec/` wins, and PLAN.md is fixed in
   - a commit fails when a benchmark regresses by more than 2% **and** the regression reproduces (median of 5 runs);
   - noise from shared runners alone never fails the build.
 - **Stop rule:** a kernel that meets its ceiling threshold is not optimised further. Work moves to the benchmark furthest from its ceiling.
-- **Baselines:** every benchmark has a C baseline built with `gcc -O3 -march=native`, plus a reference library where §10.H lists one.
+- **Baselines:**
+  - every benchmark has a C baseline built with `gcc -O3 -march=native`, and a Rust baseline (`rustc -C opt-level=3 -C target-cpu=native`) where one exists, plus a reference library where §10.H lists one;
+  - function benchmarks (`bench/fn/`) **must** have AXP, C and Rust versions with matching checksums, following the fairness rules in `docs/spec/bench.md` §4.1.
+- **Runners:** no paid cloud runners. Results from different CPU models are never compared.
 
 ## 8. Changing a frozen decision
 Decisions in PLAN.md and `docs/spec/` are frozen once M0 is done. To change one:

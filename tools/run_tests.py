@@ -29,6 +29,7 @@ REQUIRED_FILES = [
     "tools/run_tests.py",
     "tools/bench.py",
     "tools/check_commits.py",
+    "tools/cpu_probe.py",
 ]
 
 SPEC_DOCS = [

@@ -40,6 +40,10 @@ jobs:
           objdump --version | head -n 1
           readelf --version | head -n 1
           gcc --version | head -n 1
+          clang --version | head -n 1
+          rustc --version
+      - name: CPU probe (gates needing missing features are SKIPPED)
+        run: python3 tools/cpu_probe.py --summary --json build/cpu.json
       - run: python3 tools/run_tests.py
 
   repro-x86_64:
@@ -68,10 +72,31 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
-      - run: python3 tools/bench.py --vs gcc-O3,clang-O3 --out build/bench/report.json
+      - name: CPU probe
+        run: python3 tools/cpu_probe.py --summary
+      - run: python3 tools/bench.py --vs gcc-O3,clang-O3,rustc-O3 --out build/bench/report.json
       - uses: actions/upload-artifact@v4
         with:
           name: bench-x86_64
+          path: build/bench/report.json
+
+  # Free dedicated runner (bench.md §6): the maintainer's AVX-512 laptop registered
+  # as a self-hosted runner under WSL2 with labels [self-hosted, bench-x86_64].
+  # Disabled until that runner is registered. No paid cloud runners.
+  bench-dedicated:
+    name: benchmarks (dedicated runner)
+    needs: test-x86_64
+    if: false
+    runs-on: [self-hosted, bench-x86_64]
+    env:
+      AXP_BENCH_RUNNER: bench-x86_64
+    steps:
+      - uses: actions/checkout@v4
+      - run: python3 tools/cpu_probe.py --summary
+      - run: python3 tools/bench.py --vs gcc-O3,clang-O3,rustc-O3 --out build/bench/report.json
+      - uses: actions/upload-artifact@v4
+        with:
+          name: bench-dedicated
           path: build/bench/report.json
 
   # arm64 track (PLAN §13) — disabled until ARM-0, after x86_64 M9.

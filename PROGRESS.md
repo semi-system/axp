@@ -76,6 +76,9 @@ Last updated: 2026-12-16
 | 2026-12-16 | Spec code blocks: `module`-headed blocks are complete files, others parse in snippet mode with `...` placeholders | syntax.md §10 |
 | 2026-12-16 | Frame pointers: off in release, on in debug (`--frame-pointers`); stack probes for frames > 4 KiB | abi.md §1, §6 |
 | 2026-12-16 | Panic prints a symbolised address and exits with status 134; no unwinding | semantics.md §9 |
+| 2026-12-16 | No paid cloud runners. `bench-x86_64` = maintainer's i5-11400H (Tiger Lake-H, AVX-512, no AMX) as a WSL2 self-hosted runner, registered before M8; `tools/cpu_probe.py` makes missing-feature gates SKIPPED | PLAN §8, bench.md §6 |
+| 2026-12-16 | Rust (`rustc -O3 -C target-cpu=native`) is a baseline everywhere; function-level benchmarks compare AXP, C and Rust per call (gates: ≤ 1.3× at M7, ≤ 1.0× at M10b) | PLAN §7, §10.H, §11.6, bench.md §4 |
 
 ## Open questions
-- **`bench-x86_64` runner hardware:** the requirements are fixed (PLAN §8), but no machine has been chosen yet. It must be online before M8. Until then, benchmark numbers from shared runners are relative only.
+- **AMX hardware for the M13 GEMM gate:** not available. AMX gates stay SKIPPED until one exists.
+- **Registering the laptop as `bench-x86_64`:** needs WSL2 Ubuntu 22.04 installed (admin rights) and the GitHub runner set up there. Due before M8.
