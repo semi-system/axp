@@ -458,7 +458,15 @@ Every row is a golden test in `tests/diag/`.
 
 ---
 
-## 10. Complete example
+## 10. Spec examples and snippet mode
+Every fenced code block tagged `axp` in `docs/spec/*.md`, `PLAN.md` and `README.md` is a parse test (PLAN §8). `tools/run_tests.py` extracts them into `build/spec_examples/` at test time; the extracted files are never committed.
+- **Complete files:** a block whose first non-comment line is `module ...;` is extracted as `<doc>-<n>.axp` and must parse as a complete file (§3).
+- **Snippets:** any other block is extracted as `<doc>-<n>.axps` and parsed in **snippet mode**, a test-only mode of the parser with two differences:
+  - items and statements may be interleaved at the top level;
+  - `...` is accepted as a placeholder wherever an expression, a statement, a block body or a list of fields is expected.
+- **Error rows:** rows of the diagnostic tables (§9, PLAN §12.7, §12.10) are not code blocks and are not extracted. Statements marked `// ERROR` inside examples must still *parse*; they are expected to fail in Sema, not in the parser.
+
+## 11. Complete example
 ```axp
 module app;
 

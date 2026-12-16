@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 """Layered test runner for AXP (RULE.md §6, PLAN.md §9).
 
-Stages run in order: repo, determinism, parse, diag, sema, layout,
-ir-interp, encode, native, repro. A stage becomes active when its
+Stages run in order: repo, determinism, spec-examples, machine-model,
+parse, diag, sema, layout, ir-interp, encode, native, repro. A stage becomes active when its
 milestone lands; until then it is reported as PENDING. The native and
 repro stages need Linux; elsewhere they are reported as SKIPPED with a
 warning, never silently.
@@ -31,10 +31,27 @@ REQUIRED_FILES = [
     "tools/check_commits.py",
 ]
 
+SPEC_DOCS = [
+    "syntax", "types", "semantics", "memory", "layout", "abi", "ir", "elf",
+    "altinstr", "determinism", "asm", "aliasing", "attributes", "mitigations",
+    "bench", "machine-model", "prelude",
+]
+REQUIRED_FILES += ["docs/spec/{}.md".format(name) for name in SPEC_DOCS]
+
+MACHINE_DIR = "bootstrap/axpc0/target/x86_64/machine"
+MACHINE_TARGETS = ["skylake", "icelake", "sapphirerapids", "zen3", "zen4", "zen5"]
+REQUIRED_FILES += ["{}/{}.json".format(MACHINE_DIR, name) for name in ["schema"] + MACHINE_TARGETS]
+
+# Documents whose ```axp blocks are parse tests (docs/spec/syntax.md §10).
+EXAMPLE_SOURCES = ["PLAN.md", "README.md"] + ["docs/spec/{}.md".format(name) for name in SPEC_DOCS]
+EXAMPLE_OUT = os.path.join("build", "spec_examples")
+
 # (stage name, milestone that activates it, needs Linux)
 STAGES = [
     ("repo", "M0", False),
     ("determinism", "M0", False),
+    ("spec-examples", "M0", False),
+    ("machine-model", "M0", False),
     ("parse", "M1", False),
     ("diag", "M1", False),
     ("sema", "M2", False),
@@ -90,6 +107,163 @@ def stage_determinism():
     return FAIL if failures else PASS
 
 
+def extract_axp_blocks(text):
+    """Return the bodies of ```axp fenced blocks, or raise ValueError on an unclosed fence."""
+    blocks = []
+    current = None
+    for lineno, line in enumerate(text.splitlines(), start=1):
+        stripped = line.strip()
+        if current is None:
+            if stripped == "```axp":
+                current = (lineno, [])
+        elif stripped == "```":
+            blocks.append(current)
+            current = None
+        else:
+            current[1].append(line)
+    if current is not None:
+        raise ValueError("unclosed ```axp fence opened at line {}".format(current[0]))
+    return [(start, "\n".join(lines) + "\n") for start, lines in blocks]
+
+
+def is_complete_file(body):
+    for line in body.splitlines():
+        stripped = line.strip()
+        if not stripped or stripped.startswith("//"):
+            continue
+        return stripped.startswith("module ")
+    return False
+
+
+def stage_spec_examples():
+    """Extract every ```axp block into build/spec_examples (parsed from M1)."""
+    out_dir = os.path.join(ROOT, EXAMPLE_OUT)
+    os.makedirs(out_dir, exist_ok=True)
+    for name in sorted(os.listdir(out_dir)):
+        if name.endswith((".axp", ".axps")):
+            os.remove(os.path.join(out_dir, name))
+    failures = 0
+    files = snippets = 0
+    for rel in EXAMPLE_SOURCES:
+        path = os.path.join(ROOT, rel)
+        if not os.path.isfile(path):
+            continue
+        with open(path, encoding="utf-8") as handle:
+            text = handle.read()
+        try:
+            blocks = extract_axp_blocks(text)
+        except ValueError as exc:
+            print("  {}: {}".format(rel, exc))
+            failures += 1
+            continue
+        stem = rel.replace("/", "_").replace(".md", "")
+        for index, (start, body) in enumerate(blocks, start=1):
+            if not body.strip():
+                print("  {}:{}: empty axp block".format(rel, start))
+                failures += 1
+                continue
+            complete = is_complete_file(body)
+            ext = ".axp" if complete else ".axps"
+            target = os.path.join(out_dir, "{}-{:03d}{}".format(stem, index, ext))
+            with open(target, "w", encoding="utf-8", newline="\n") as handle:
+                handle.write("// extracted from {}:{}\n".format(rel, start))
+                handle.write(body)
+            if complete:
+                files += 1
+            else:
+                snippets += 1
+    print("  extracted {} complete file(s) and {} snippet(s) into {}".format(
+        files, snippets, EXAMPLE_OUT.replace(os.sep, "/")))
+    print("  parsing them is enabled by the parse stage (M1)")
+    return FAIL if failures else PASS
+
+
+# Minimal JSON Schema subset (type, enum, required, properties,
+# additionalProperties: false, items, local $ref) — stdlib only (RULE §5.1).
+def _type_ok(value, name):
+    if name == "null":
+        return value is None
+    if name == "boolean":
+        return isinstance(value, bool)
+    if name == "integer":
+        return isinstance(value, int) and not isinstance(value, bool)
+    if name == "number":
+        return isinstance(value, (int, float)) and not isinstance(value, bool)
+    if name == "string":
+        return isinstance(value, str)
+    if name == "array":
+        return isinstance(value, list)
+    if name == "object":
+        return isinstance(value, dict)
+    raise ValueError("unsupported schema type: " + name)
+
+
+def validate(value, schema, root, path, errors):
+    if "$ref" in schema:
+        ref = schema["$ref"]
+        if not ref.startswith("#/"):
+            raise ValueError("only local $ref is supported: " + ref)
+        target = root
+        for part in ref[2:].split("/"):
+            target = target[part]
+        validate(value, target, root, path, errors)
+        return
+    if "type" in schema:
+        names = schema["type"] if isinstance(schema["type"], list) else [schema["type"]]
+        if not any(_type_ok(value, name) for name in names):
+            errors.append("{}: expected {}, got {!r}".format(path, "/".join(names), value))
+            return
+    if "enum" in schema and value not in schema["enum"]:
+        errors.append("{}: {!r} not in {}".format(path, value, schema["enum"]))
+        return
+    if isinstance(value, dict):
+        props = schema.get("properties", {})
+        for key in schema.get("required", []):
+            if key not in value:
+                errors.append("{}: missing required key '{}'".format(path, key))
+        if schema.get("additionalProperties") is False:
+            for key in value:
+                if key not in props:
+                    errors.append("{}: unexpected key '{}'".format(path, key))
+        for key in props:
+            if key in value:
+                validate(value[key], props[key], root, "{}.{}".format(path, key), errors)
+    if isinstance(value, list) and "items" in schema:
+        for index, item in enumerate(value):
+            validate(item, schema["items"], root, "{}[{}]".format(path, index), errors)
+
+
+def stage_machine_model():
+    """Validate target machine-model files against schema.json (docs/spec/machine-model.md)."""
+    import json
+    base = os.path.join(ROOT, MACHINE_DIR)
+    try:
+        with open(os.path.join(base, "schema.json"), encoding="utf-8") as handle:
+            schema = json.load(handle)
+    except (OSError, ValueError) as exc:
+        print("  cannot load schema.json: {}".format(exc))
+        return FAIL
+    failures = 0
+    for name in MACHINE_TARGETS:
+        path = os.path.join(base, name + ".json")
+        try:
+            with open(path, encoding="utf-8") as handle:
+                data = json.load(handle)
+        except (OSError, ValueError) as exc:
+            print("  {}.json: {}".format(name, exc))
+            failures += 1
+            continue
+        errors = []
+        validate(data, schema, schema, name, errors)
+        if data.get("name") != name:
+            errors.append("{}: 'name' must equal the file name".format(name))
+        for error in errors:
+            print("  " + error)
+        failures += len(errors)
+    print("  {} target file(s) checked".format(len(MACHINE_TARGETS)))
+    return FAIL if failures else PASS
+
+
 def stage_pending():
     return PENDING
 
@@ -97,6 +271,8 @@ def stage_pending():
 HANDLERS = {
     "repo": stage_repo,
     "determinism": stage_determinism,
+    "spec-examples": stage_spec_examples,
+    "machine-model": stage_machine_model,
 }
 
 

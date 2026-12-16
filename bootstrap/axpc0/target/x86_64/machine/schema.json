@@ -1,0 +1,70 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/semi-system/axp/machine-model.schema.json",
+  "title": "AXP x86_64 machine model (docs/spec/machine-model.md)",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "name", "vendor", "features", "decode_width", "issue_width", "rob_size", "ports",
+    "l1d", "l2", "l3", "uop_cache_size", "branch_mispredict_penalty",
+    "avx512_downclock", "jcc_erratum", "fusion", "instructions"
+  ],
+  "properties": {
+    "name": { "type": "string" },
+    "vendor": { "enum": ["intel", "amd"] },
+    "features": { "type": "array", "items": { "type": "string" } },
+    "decode_width": { "type": ["integer", "null"] },
+    "issue_width": { "type": ["integer", "null"] },
+    "rob_size": { "type": ["integer", "null"] },
+    "ports": { "type": ["array", "null"], "items": { "type": "string" } },
+    "l1d": { "$ref": "#/$defs/cache" },
+    "l2": { "$ref": "#/$defs/cache" },
+    "l3": { "$ref": "#/$defs/cache" },
+    "uop_cache_size": { "type": ["integer", "null"] },
+    "branch_mispredict_penalty": { "type": ["integer", "null"] },
+    "avx512_downclock": { "enum": ["none", "light", "heavy", null] },
+    "jcc_erratum": { "type": "boolean" },
+    "fusion": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["macro", "cmp_jcc", "test_jcc"],
+      "properties": {
+        "macro": { "type": ["boolean", "null"] },
+        "cmp_jcc": { "type": ["boolean", "null"] },
+        "test_jcc": { "type": ["boolean", "null"] }
+      }
+    },
+    "instructions": { "type": "array", "items": { "$ref": "#/$defs/instruction" } }
+  },
+  "$defs": {
+    "cache": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["size", "latency", "line"],
+      "properties": {
+        "size": { "type": ["integer", "null"] },
+        "latency": { "type": ["integer", "null"] },
+        "line": { "type": ["integer", "null"] }
+      }
+    },
+    "instruction": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "mnemonic", "operands", "uops", "ports", "latency", "recip_throughput",
+        "macro_fusible", "zero_idiom", "false_dep"
+      ],
+      "properties": {
+        "mnemonic": { "type": "string" },
+        "operands": { "type": "string" },
+        "uops": { "type": "integer" },
+        "ports": { "type": "string" },
+        "latency": { "type": ["number", "null"] },
+        "recip_throughput": { "type": ["number", "null"] },
+        "macro_fusible": { "type": "boolean" },
+        "zero_idiom": { "type": "boolean" },
+        "false_dep": { "type": "boolean" }
+      }
+    }
+  }
+}

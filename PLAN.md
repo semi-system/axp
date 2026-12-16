@@ -454,7 +454,7 @@ The success path does the same with `clc`. The MIR verifier enforces the flag-pr
 ### 4.5 `.altinstructions` & `@cpu_dispatch` (M8)
 - **Entry layout:**
   ```axp
-  struct {
+  struct AltEntry {
       $orig_off: int32; $repl_off: int32; $cpu_feature: uint16;
       $orig_len: uint8; $repl_len: uint8; $pad: uint8;
   }
@@ -621,7 +621,7 @@ axp/
   - **Deadline:** it must be online **before M8 starts**.
     - Until then, CI reports relative numbers only and marks %-of-peak gates as SKIPPED.
     - On GitHub-hosted runners, the bench job detects CPU features. Gates needing AVX-512/AMX are SKIPPED when the features are absent, never failed or faked.
-- **Spec drift:** every example in `docs/spec/` is extracted into `tests/parse/spec_examples/` and parsed in CI.
+- **Spec drift:** every ```` ```axp ```` block in `docs/spec/`, PLAN.md and README.md is extracted at test time into `build/spec_examples/` and parsed in CI from M1. Blocks without `module` are parsed in snippet mode (`syntax.md` §10).
 
 ---
 

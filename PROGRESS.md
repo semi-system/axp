@@ -36,16 +36,15 @@ Last updated: 2026-12-16
 - [x] CI workflow: x86_64 test job, repro job, commit-message check, benchmark job (placeholder), arm64 job disabled
 - [x] `tools/run_tests.py`, `tools/bench.py`, `tools/check_commits.py` skeletons
 - [x] `docs/spec/syntax.md` (lexical grammar, EBNF, precedence, patterns, diagnostics)
-- [ ] Split the rest of the PLAN into `docs/spec/`: types, semantics, memory, layout, abi, ir, elf, altinstr, determinism, asm, aliasing, attributes, mitigations, bench, machine-model, prelude
-- [ ] `target/x86_64/machine/schema.json` + empty per-target JSON files
-- [ ] Extract every spec code block into `tests/parse/spec_examples/` (consumed from M1)
-- [ ] CI green on `main`
+- [x] The rest of `docs/spec/`: types, semantics, memory, layout, abi, ir, elf, altinstr, determinism, asm, aliasing, attributes, mitigations, bench, machine-model, prelude
+- [x] `bootstrap/axpc0/target/x86_64/machine/schema.json` + skeleton files for skylake, icelake, sapphirerapids, zen3, zen4, zen5 (validated by the `machine-model` stage)
+- [x] Spec-example extraction into `build/spec_examples/` at test time (`spec-examples` stage). Parsing them is enabled at M1
+- [ ] CI green on `main` with all M0 stages
+- [ ] User review of `docs/spec/`. **M0 is declared done only after this review.**
 
 ## Next steps
-1. Write `docs/spec/*` from PLAN §1–§13.
-2. Add the machine-model schema and the skeleton target files.
-3. Add the spec-example extractor to `tools/run_tests.py`.
-4. Start M1 on branch `m1/lexer`.
+1. User reviews `docs/spec/*`. Any change goes through RULE §8.
+2. After approval, start M1 (lexer, parser, diagnostics, `axp fmt`) on branch `m1/lexer`. **Do not start before approval.**
 
 ## Environment notes
 - **Development machine:** Windows 10 IoT Enterprise LTSC 2021, with no Python and no WSL distribution yet.
@@ -70,6 +69,13 @@ Last updated: 2026-12-16
 | 2026-12-16 | `bench-x86_64` self-hosted runner: AVX-512 (AMX by M13), fixed frequency, isolated cores, online before M8 | PLAN §8 |
 | 2026-12-16 | Generic-vs-comparison rule is token-based (whitespace-insensitive); `axp fmt` normalises spacing | PLAN §12.4, syntax.md §7.2, §8 |
 | 2026-12-16 | M10 split into M10a (CC/IPRA/RegAlloc) and M10b (machine model, scheduling, calibration) | PLAN §7 |
+| 2026-12-16 | Spec split into 17 documents; `docs/spec/` wins over PLAN.md on conflict | RULE §1 |
+| 2026-12-16 | `void` type (implicit return type; `void\|E` for error-only functions) | types.md §5 |
+| 2026-12-16 | Float→int out of range is an unspecified value in release, not UB; `int → bool` disallowed | types.md §7.2 |
+| 2026-12-16 | Error-set embedding via `@error_of(Enum)`; `@test` attribute | types.md §7.3, attributes.md §6 |
+| 2026-12-16 | Spec code blocks: `module`-headed blocks are complete files, others parse in snippet mode with `...` placeholders | syntax.md §10 |
+| 2026-12-16 | Frame pointers: off in release, on in debug (`--frame-pointers`); stack probes for frames > 4 KiB | abi.md §1, §6 |
+| 2026-12-16 | Panic prints a symbolised address and exits with status 134; no unwinding | semantics.md §9 |
 
 ## Open questions
 - **`bench-x86_64` runner hardware:** the requirements are fixed (PLAN §8), but no machine has been chosen yet. It must be online before M8. Until then, benchmark numbers from shared runners are relative only.
