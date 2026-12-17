@@ -224,7 +224,7 @@ def _verify_scope_balance(func):
                 else:
                     local_stack.pop()
         term = b.terminator()
-        if term is not None and term.op in ("ret", "ret.err", "unreachable"):
+        if term is not None and term.op in ("ret", "ret.err", "unreachable", "musttail"):
             if local_stack:
                 problems.append(
                     "@{}:{}: {} scopes left open on exit via '{}'".format(

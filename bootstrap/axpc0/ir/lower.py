@@ -137,13 +137,32 @@ class Lower:
 
     def _lower_function(self, name, method):
         param_irtypes = []
+        param_names = []
+        expansions = []  # ("scalar", name, ir_ty, axp_type) | ("struct", name, (struct, n))
         for p in method.params:
-            ir_ty = ir_scalar_type(p.type)
-            if ir_ty is None or ir_ty == "void":
-                raise LowerError(
-                    "function '{}': parameter '{}' has a type M3 does not lower by value yet "
-                    "('{}') -- only scalars and pointers are".format(name, p.name, t.display(p.type)))
-            param_irtypes.append(ir_ty)
+            if isinstance(p.type, t.Struct):
+                slayout = layout.ensure_struct_layout(p.type, None, None)
+                if slayout.size == 0 or slayout.size > 32 or slayout.size % 8 != 0:
+                    raise LowerError(
+                        "function '{}': parameter '{}' struct type '{}' is not passed by value in M5 "
+                        "(needs <=32 bytes and a multiple of 8, abi.md §2's eightbyte classification; "
+                        "anything else needs the hidden-pointer ABI, not yet implemented)".format(
+                            name, p.name, p.type.qualified_name))
+                n = slayout.size // 8
+                for i in range(n):
+                    param_irtypes.append("i64")
+                    param_names.append("{}.{}".format(p.name, i))
+                expansions.append(("struct", p.name, (p.type, n)))
+            else:
+                ir_ty = ir_scalar_type(p.type)
+                if ir_ty is None or ir_ty == "void":
+                    raise LowerError(
+                        "function '{}': parameter '{}' has a type M3 does not lower by value yet "
+                        "('{}') -- only scalars, pointers and small structs are".format(
+                            name, p.name, t.display(p.type)))
+                param_irtypes.append(ir_ty)
+                param_names.append(p.name)
+                expansions.append(("scalar", p.name, ir_ty, p.type))
 
         err_ir = None
         if isinstance(method.return_type, t.ErrorUnion):
@@ -160,7 +179,7 @@ class Lower:
                     name, t.display(method.return_type)))
 
         attrs = {"err_type": err_ir} if err_ir is not None else None
-        func = ir.Function(name, param_irtypes, [p.name for p in method.params], ret_ir, attrs)
+        func = ir.Function(name, param_irtypes, param_names, ret_ir, attrs)
         b = Builder(func)
         entry = b.new_block("entry")
         b.set_block(entry)
@@ -168,19 +187,38 @@ class Lower:
         fl = FnLower(self.program, b, ret_ir, err_ir)
         addr_taken = _address_taken_vars(method.ast_node.body)
 
-        for p, ir_ty in zip(method.params, param_irtypes):
-            param = ir.BlockParam(ir_ty, p.name)
-            entry.params.append(param)
-            param.block = entry
-            if p.name in addr_taken:
-                slot = b.alloca(_align_of_ir(ir_ty), _align_of_ir(ir_ty))
-                b.emit("store", None, [slot, param], {"align": _align_of_ir(ir_ty)})
-                fl.mem[p.name] = (slot, ir_ty)
+        flat_i = 0
+        for expansion in expansions:
+            if expansion[0] == "struct":
+                _kind, p_name, (struct, n) = expansion
+                flat_params = []
+                for _ in range(n):
+                    param = ir.BlockParam("i64", param_names[flat_i])
+                    entry.params.append(param)
+                    param.block = entry
+                    flat_params.append(param)
+                    flat_i += 1
+                slayout = layout.ensure_struct_layout(struct, None, None)
+                addr = b.alloca(slayout.size, slayout.align)
+                for i, param in enumerate(flat_params):
+                    eightbyte_addr = b.emit("gep", "ptr", [addr], {"offset": i * 8})
+                    b.emit("store", None, [eightbyte_addr, param], {"align": 8})
+                fl.mem[p_name] = (addr, struct)
             else:
-                b.declare_var(p.name, ir_ty)
-                b.write_var(p.name, entry, param)
-                if isinstance(p.type, t.Pointer):
-                    fl.ptr_pointee[p.name] = fl.field_kind(p.type.inner)
+                _kind, p_name, ir_ty, p_type = expansion
+                param = ir.BlockParam(ir_ty, param_names[flat_i])
+                entry.params.append(param)
+                param.block = entry
+                flat_i += 1
+                if p_name in addr_taken:
+                    slot = b.alloca(_align_of_ir(ir_ty), _align_of_ir(ir_ty))
+                    b.emit("store", None, [slot, param], {"align": _align_of_ir(ir_ty)})
+                    fl.mem[p_name] = (slot, ir_ty)
+                else:
+                    b.declare_var(p_name, ir_ty)
+                    b.write_var(p_name, entry, param)
+                    if isinstance(p_type, t.Pointer):
+                        fl.ptr_pointee[p_name] = fl.field_kind(p_type.inner)
         b.seal_block(entry)
 
         fl.addr_taken = addr_taken
@@ -222,8 +260,8 @@ class FnLower:
             self.lower_expr(stmt.expr, None)
         elif isinstance(stmt, ast.ReturnStmt):
             if stmt.is_become:
-                raise LowerError("`return become` is not lowered until M9 (self-host tail calls)")
-            if stmt.value is None:
+                self._lower_become(stmt.value)
+            elif stmt.value is None:
                 b.ret(None)
             elif self.err_ir is not None:
                 arm = self._classify_return_arm(stmt.value)
@@ -302,7 +340,41 @@ class FnLower:
             return call_expr.callee.segments[0]
         raise LowerError("'try'/'catch' is only lowered directly on a call to a known free function in M5")
 
+    def _lower_become(self, value_expr):
+        """`return become f(...);` -- a guaranteed tail call (ir.md:
+        `musttail call`). Scoped to exactly what's checkable without a
+        general error-coercion story: the callee's return type (both
+        arms, if any) must match the enclosing function's own exactly,
+        so the callee's own `ret`/`ret.err` -- which `codegen.py`
+        reaches by `jmp` instead of `call`, see the module docstring --
+        already leaves the right value (and the right Carry Flag, for
+        an error union) for *our* caller without this function doing
+        anything more."""
+        if not isinstance(value_expr, ast.CallExpr):
+            raise LowerError("'return become' is only lowered directly on a call in M5 (e.g. "
+                              "'return become f()')")
+        name = self._call_name(value_expr)
+        method, args = self._prepare_call(name, value_expr)
+        if isinstance(method.return_type, t.ErrorUnion):
+            callee_ok_ir = ir_scalar_type(method.return_type.ok)
+            callee_err_ir = ir_scalar_type(method.return_type.err)
+        else:
+            callee_ok_ir = ir_scalar_type(method.return_type)
+            callee_err_ir = None
+        if callee_ok_ir != self.return_ir or callee_err_ir != self.err_ir:
+            raise LowerError(
+                "'return become {}(...)': its return type must match the enclosing function's "
+                "exactly (including whether it returns 'T|E') in M5".format(name))
+        self.b.musttail(ir.Global("fn", name), args)
+
     def _prepare_call(self, name, call_expr):
+        """Returns `(method, flat_args)`, `flat_args` already expanded
+        to one entry per eightbyte for any struct-by-value argument
+        (abi.md §2) -- matching exactly how `_lower_function` expands
+        a struct *parameter* on the callee side, so every caller of
+        this helper (`_lower_direct_call`, `_lower_try`/`_lower_catch`,
+        `_lower_become`) can treat `flat_args` as plain scalars without
+        knowing or caring that some of them came from a struct."""
         method = self.program.functions[name]
         if len(call_expr.args) != len(method.params):
             raise LowerError("'{}' expects {} argument(s), found {}".format(
@@ -311,10 +383,22 @@ class FnLower:
         for arg, param in zip(call_expr.args, method.params):
             if arg.name is not None:
                 raise LowerError("named call arguments are not lowered in M5")
-            ir_ty = ir_scalar_type(param.type)
-            if ir_ty is None:
-                raise LowerError("'{}': parameter '{}' type is not lowered in M5".format(name, param.name))
-            args.append(self.lower_expr(arg.value, ir_ty))
+            if isinstance(param.type, t.Struct):
+                struct_addr, kind = self._resolve_base(arg.value)
+                if not isinstance(kind, t.Struct) or kind.qualified_name != param.type.qualified_name:
+                    raise LowerError(
+                        "'{}': the argument for struct parameter '{}' must be a struct lvalue of "
+                        "exactly that type in M5".format(name, param.name))
+                slayout = layout.ensure_struct_layout(kind, None, None)
+                for i in range(slayout.size // 8):
+                    eightbyte_addr = self.b.emit("gep", "ptr", [struct_addr], {"offset": i * 8})
+                    args.append(self.b.emit("load", "i64", [eightbyte_addr], {"align": 8}))
+            else:
+                ir_ty = ir_scalar_type(param.type)
+                if ir_ty is None:
+                    raise LowerError(
+                        "'{}': parameter '{}' type is not lowered in M5".format(name, param.name))
+                args.append(self.lower_expr(arg.value, ir_ty))
         return method, args
 
     def _error_union_arms(self, name, method):
@@ -840,11 +924,17 @@ class FnLower:
                 return self._lower_select(expr)
             if name in _ATOMIC_BUILTINS:
                 return self._lower_atomic(name, expr)
+            if name == "syscall6" and len(expr.args) == 7:
+                return self._lower_syscall6(expr)
             if name in self.program.functions:
                 return self._lower_direct_call(name, expr, expected)
         raise LowerError("call to an unsupported callee ({}) is not lowered in M5; only direct calls "
-                          "to known free functions, print/println, select and the atomic_* builtins "
-                          "are".format(type(expr.callee).__name__))
+                          "to known free functions, print/println, select, syscall6 and the atomic_* "
+                          "builtins are".format(type(expr.callee).__name__))
+
+    def _lower_syscall6(self, expr):
+        args = [self.lower_expr(a.value, "i64") for a in expr.args]
+        return self.b.emit("syscall", "i64", args)
 
     def _lower_select(self, expr):
         b = self.b

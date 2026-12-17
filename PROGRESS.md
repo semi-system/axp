@@ -213,11 +213,11 @@ Last updated: 2026-12-17 (M5)
       cross-process, cross-seed SHA-256 comparison, since same-seed-twice alone cannot catch a hash-order
       bug that is merely *consistent within* one seed)
 - [ ] EVEX (AVX-512) -- explicitly out of scope until M8, per PLAN's own milestone table
-- [x] Real instruction selection, register allocation (linear scan), struct/aggregate ABI
-      classification, `syscall6`, `become`/tail calls and inline `asm` -- M5 implements error unions via
-      the Carry Flag and atomics instead (see the M5 checklist); the rest is still carried forward, now
-      explicitly to "whenever M7/M10's performance work or M14's FFI actually need it" rather than a
-      blanket "M5"
+- [x] Error unions via the Carry Flag, atomics, `become`/tail calls, `syscall6`, and struct-by-value
+      parameters (eightbyte ABI, <=32 bytes) -- all real, native, and tested (see the M5 checklist).
+      Real instruction selection / register allocation and struct-by-value *returns* are still carried
+      forward, now explicitly to "whenever M7/M10's performance work or M14's FFI actually need it"
+      rather than a blanket "M5"
 - [ ] `axp check --core` (still not needed until M9)
 - [x] CI green on `main` for `m4/encoder` (merged `--no-ff`, run 49987447239, 2026-12-17)
 
@@ -248,20 +248,46 @@ Last updated: 2026-12-17 (M5)
       (57 cases now, up from 50)
 - [x] `tests/run/error_union.axp` and `atomics.axp`: two new fixtures exercising all of the above,
       verified identical between the interpreter and a real native binary (exit 17 and 253)
-- [ ] Real ISel/RegAlloc replacing M4's naive "everything on the stack" tier: **not done in this round**.
-      Every function, error-union-returning or not, still goes through the same per-value stack slot
-      scheme; this round only added the new terminators/instructions (`call.err`/`ret.err`/atomics) to
-      that same naive tier. A real linear-scan allocator stays carried forward until it actually starts
-      mattering for speed (M7/M10), consistent with M4's own "naive codegen" decision
-- [ ] `become`/tail calls: still raises `LowerError` exactly as M3 left it ("not lowered until M9"); not
-      attempted this round
+- [x] CI green on `main` for `m5/isel` (merged `--no-ff`, run 49993259841, 2026-12-17)
+
+### M5, continued: `become`, `syscall6`, struct-by-value parameters
+- [x] `musttail` added to the IR itself (ir.md: "`musttail call`") -- a new terminator with no successor
+      edges of its own (`ir.py`, `builder.py`, `verify.py`'s ScopeBalance, `interp.py`: whatever the
+      callee returns, plain value or `ErrVal`, becomes *this* function's own return value directly).
+      `lower.py`'s `_lower_become` requires the callee's return type (both arms, if any) to match the
+      caller's exactly, and `codegen.py` does a *real* tail call: restore the frame (`leave`) first, then
+      `jmp` the callee instead of `call`-ing it, so no new return address is ever pushed -- verified by
+      disassembly, not just by the result being right (`tests/run/become.axp`, a tail-recursive sum,
+      exit 55)
+- [x] `syscall6($nr, $a..$f): int` (abi.md §5): a new IR `syscall` instruction. Native codegen puts the
+      4th argument in `r10` (not the usual AXP-ABI `rcx`), exactly as abi.md requires, byte-verified by
+      disassembly. The interpreter simulates only the two syscall numbers `tests/run/syscall6.axp`
+      exercises (`write` on fd 1/2, `close` always returning `-EBADF` since nothing is ever really open)
+      -- a real virtual OS (ir.md §7) is far more than M5 needs; anything else is a clear `InterpError`.
+      `tests/run/syscall6.axp` calls the real `close(999)` both natively (the actual kernel) and through
+      the simulation, and both agree (exit 9, i.e. `-(-EBADF)`)
+- [x] Struct-by-value **parameters** (abi.md §2's eightbyte classification, integer eightbytes only --
+      no float-eightbyte/xmm classification exists since M5 lowers no floats at all): a struct parameter
+      of <=32 bytes whose size is a multiple of 8 is split into `size/8` eightbyte registers on the
+      caller side and reassembled into the callee's own local storage on entry -- which, once
+      reassembled, is just an ordinary struct local as far as the rest of `lower.py` is concerned, so
+      field access needed no new code at all. Verified by disassembly (`tests/run/struct_param.axp`,
+      exit 90) that the registers really do land at the right field offsets
+- [ ] Struct-by-value **returns**: still not implemented -- needs `ret` to carry more than one value
+      (packed into rax/rdx/rcx/rsi) or a hidden `sret` pointer, neither of which exists in the IR yet.
+      Narrower than it sounds: only the >32-byte-or-not-multiple-of-8 case needs `sret`; returns are the
+      one side of this still left undone
+- [ ] Real ISel/RegAlloc replacing M4's naive "everything on the stack" tier: still not done. Every
+      function, however many of the above features it uses, still goes through the same per-value stack
+      slot scheme. A real linear-scan allocator stays carried forward until it actually starts mattering
+      for speed (M7/M10), consistent with M4's own "naive codegen" decision -- **attempting it now is
+      the next step**, scoped to the classical (non-SSA-direct) linear-scan algorithm, see the decision
+      log
 - [ ] Inline `asm` in `runtime/`: no `runtime/` files exist yet (that's M6), so there is nothing to lower
       yet either; deferred until M6 actually writes some
-- [ ] The `$x.fetch_add()` atomic *method* syntax PLAN's own examples use (see above)
-- [ ] Struct/aggregate ABI classification (eightbyte splitting, `sret`), `syscall6`, the full
-      `abi_frozen`/FFI boundary: still not exercised by anything (no struct-by-value params/returns, no
-      `@extern` lowering yet)
-- [x] CI green on `main` for `m5/isel` (merged `--no-ff`, run 49993259841, 2026-12-17)
+- [ ] The `$x.fetch_add()` atomic *method* syntax and the full `abi_frozen`/`@extern` FFI boundary: still
+      not exercised by anything
+- [ ] CI green on `main` for this round
 
 ## Next steps
 1. Push `m5/isel`, confirm CI is green, merge to `main`.
@@ -325,6 +351,10 @@ Last updated: 2026-12-17 (M5)
 | 2026-12-17 | A `call.err` target's result lives in `params[0]`, set directly by `lower.py` (never through the edge's own phi/`args` list); DCE treats that specific param as always-live so removing it can never shift every other param at that target down by one | ir.md §3, builder.py, dce.py |
 | 2026-12-17 | `return <expr>;` inside a `T|E`-returning function picks ok vs. err by the expression's own statically-known type (an explicit `as` cast settles it outright; a bare literal defaults to ok) -- sema.py accepts either arm without recording which one was meant (a pre-existing hole, see the M5 bug list), so lowering has to decide on its own | lower.py |
 | 2026-12-17 | M5's atomics are prelude-style builtin functions over a `*T` pointer (`atomic_load($p)`, ...), not PLAN's own `$x.fetch_add()` method syntax; every op is unconditionally SeqCst | ir.md §3, lower.py, sema.py |
+| 2026-12-17 | `return become f(...)` requires the callee's return type to match the caller's exactly (including whether both return `T|E`); error coercion between a tail call's differing error types is deferred | lower.py |
+| 2026-12-17 | The interpreter's `syscall6` support simulates only `write`(fd 1/2) and `close` (always `-EBADF`); any other syscall number is a clear `InterpError`, never a silently-wrong simulated result | ir.md §7, interp.py |
+| 2026-12-17 | Struct-by-value parameters are limited in M5 to <=32 bytes *and* a size that is a multiple of 8 -- avoids any partial-eightbyte-width classification entirely, at the cost of rejecting oddly-sized structs until that's worth handling | abi.md §2, lower.py |
+| 2026-12-17 | Struct-by-value *returns* are not implemented in M5 (only parameters); `ret` would need to carry more than one value, or `sret`, neither of which exists yet | abi.md §2 |
 
 ## Bugs found and fixed while writing M5 (kept here as a record, not in code comments, per RULE §9)
 - **`verify.py` required every `call.err` target to have a non-empty `params` list, which is wrong**:

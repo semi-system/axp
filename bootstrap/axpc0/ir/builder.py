@@ -213,6 +213,11 @@ class Builder:
         self.current.append(instr)
         return instr
 
+    def musttail(self, callee, args):
+        instr = ir.Instr("musttail", None, [callee] + list(args))
+        self.current.append(instr)
+        return instr
+
     def call_err(self, callee, args, ok_target, ok_args, err_target, err_args):
         ok_args = list(ok_args)
         err_args = list(err_args)

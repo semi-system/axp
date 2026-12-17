@@ -259,7 +259,20 @@ class FuncCodegen:
         if op == "fence":
             self.ops.append(("mfence",))
             return
+        if op == "syscall":
+            self._emit_syscall(instr)
+            return
         raise CodegenError("instruction '{}' is not lowered to native code in M5".format(op))
+
+    _SYSCALL_REGS = (R.RDI, R.RSI, R.RDX, R.R10, R.R8, R.R9)  # abi.md §5: the 4th arg goes in r10, not rcx
+
+    def _emit_syscall(self, instr):
+        nr, a, b, c, d, e, f = instr.operands
+        self.load_into(R.RAX, nr)
+        for reg, value in zip(self._SYSCALL_REGS, (a, b, c, d, e, f)):
+            self.load_into(reg, value)
+        self.ops.append(("syscall",))
+        self.store_from(R.RAX, instr)
 
     def _emit_div(self, instr, op):
         w = _width(instr.ty)
@@ -356,10 +369,28 @@ class FuncCodegen:
         if op == "call.err":
             self._emit_call_err(term)
             return
+        if op == "musttail":
+            self._emit_musttail(term)
+            return
         if op == "unreachable":
             self.ops.append(("int3",))
             return
         raise CodegenError("terminator '{}' is not lowered to native code in M5".format(op))
+
+    def _emit_musttail(self, term):
+        """A guaranteed tail call: restore *our* frame first (`leave`,
+        exactly as an ordinary `ret` would), then `jmp` into the callee
+        instead of `call`-ing it, so the callee's own eventual `ret`
+        returns straight to whoever called *us* -- no new return
+        address is ever pushed."""
+        callee = self.name_map[term.operands[0].name]
+        args = term.operands[1:]
+        if len(args) > len(R.ARG_REGS):
+            raise CodegenError("more than {} call arguments are not lowered in M5".format(len(R.ARG_REGS)))
+        for reg, arg in zip(R.ARG_REGS, args):
+            self.load_into(reg, arg)
+        self.ops.append(("leave",))
+        self.ops.append(("tailjmp", callee))
 
     def _emit_call_err(self, term):
         """abi.md §3-4: `call` then `jc` *immediately* after it, with
@@ -470,6 +501,13 @@ def _encode_one(op, local_offset, label_offsets, fixups_out):
         return _patch_rel32(data, patch, rel)
     if kind == "call":
         data, patch = E.call_rel32(0)
+        fixups_out.append((local_offset + patch, "call", op[1]))
+        return data
+    if kind == "tailjmp":
+        # Resolved exactly like "call" (both need the target function's
+        # text address, via the same `link.py` fixup machinery) -- only
+        # the opcode differs (`jmp`, not `call`, see _emit_musttail).
+        data, patch = E.jmp_rel32(0)
         fixups_out.append((local_offset + patch, "call", op[1]))
         return data
     if kind == "leave":

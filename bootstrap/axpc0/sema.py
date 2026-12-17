@@ -912,6 +912,16 @@ class Sema:
                 return a_ty
             if name in _ATOMIC_BUILTINS:
                 return self._check_atomic_call(name, expr, scope, ctx)
+            if name == "syscall6":
+                if len(expr.args) != 7:
+                    self.diags.error(WRONG_ARG_COUNT, _span_of(expr),
+                                      "'syscall6' expects 7 argument(s) ($nr plus 6), found {}".format(
+                                          len(expr.args)))
+                for arg in expr.args:
+                    arg_ty = self._check_expr(arg.value, scope, ctx, t.INT)
+                    if not self._assignable(arg_ty, t.INT):
+                        self._type_error(arg.value, t.INT, arg_ty)
+                return t.INT
             if name == "alloc" and len(expr.args) == 1:
                 return t.Pointer(self._check_expr(expr.args[0].value, scope, ctx))
             if name in ("sizeof", "alignof", "offsetof") and len(expr.args) == 1:

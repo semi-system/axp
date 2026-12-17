@@ -1,0 +1,6 @@
+module run.syscall6;
+
+function main(): int32 {
+    let $r = syscall6(3, 999, 0, 0, 0, 0, 0);
+    return (0 - $r) as int32;
+}

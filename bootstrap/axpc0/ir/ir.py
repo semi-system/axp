@@ -21,7 +21,10 @@ FLOAT_TYPES = ("f32", "f64")
 
 # Instructions whose result is produced in every reachable block of a
 # well-formed function -- i.e. everything that is not a terminator.
-TERMINATORS = ("br", "cbr", "switch", "ret", "ret.err", "call.err", "unreachable")
+# `musttail` (M5): a guaranteed tail call (PLAN §1.8's `return become`)
+# -- it has no successor edges of its own; control passes to the
+# callee, which returns directly to *our* caller.
+TERMINATORS = ("br", "cbr", "switch", "ret", "ret.err", "call.err", "unreachable", "musttail")
 
 
 class Instr:
