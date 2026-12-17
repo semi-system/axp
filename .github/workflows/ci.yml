@@ -78,7 +78,19 @@ jobs:
         id: ir_interp_stage
         continue-on-error: true
         run: python3 tools/run_tests.py --stage ir-interp
-      - name: Require every M1+M2+M3 stage to pass
+      - name: encode (encoder golden bytes vs. a verified objdump disassembly)
+        id: encode_stage
+        continue-on-error: true
+        run: python3 tools/run_tests.py --stage encode
+      - name: native (tests/run built to real ELF64 binaries and executed)
+        id: native_stage
+        continue-on-error: true
+        run: python3 tools/run_tests.py --stage native
+      - name: repro (two in-process builds must be byte-identical)
+        id: repro_stage
+        continue-on-error: true
+        run: python3 tools/run_tests.py --stage repro
+      - name: Require every M1-M4 stage to pass
         if: |
           steps.parse_stage.outcome != 'success' ||
           steps.parse_examples_stage.outcome != 'success' ||
@@ -86,7 +98,10 @@ jobs:
           steps.diag_stage.outcome != 'success' ||
           steps.sema_stage.outcome != 'success' ||
           steps.layout_stage.outcome != 'success' ||
-          steps.ir_interp_stage.outcome != 'success'
+          steps.ir_interp_stage.outcome != 'success' ||
+          steps.encode_stage.outcome != 'success' ||
+          steps.native_stage.outcome != 'success' ||
+          steps.repro_stage.outcome != 'success'
         run: |
           echo "parse:          ${{ steps.parse_stage.outcome }}"
           echo "parse-examples: ${{ steps.parse_examples_stage.outcome }}"
@@ -95,9 +110,15 @@ jobs:
           echo "sema:           ${{ steps.sema_stage.outcome }}"
           echo "layout:         ${{ steps.layout_stage.outcome }}"
           echo "ir-interp:      ${{ steps.ir_interp_stage.outcome }}"
+          echo "encode:         ${{ steps.encode_stage.outcome }}"
+          echo "native:         ${{ steps.native_stage.outcome }}"
+          echo "repro:          ${{ steps.repro_stage.outcome }}"
           exit 1
-      - name: Remaining stages (M4+, currently pending)
-        run: python3 tools/run_tests.py --stage encode --stage native --stage repro
+      - name: Build and run hello world natively (PLAN §9 verification)
+        run: |
+          python3 -m bootstrap.axpc0.driver build tests/run/hello.axp -o build/hello
+          ./build/hello
+          readelf -a build/hello
 
   repro-x86_64:
     name: reproducible output (x86_64)

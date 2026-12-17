@@ -1,12 +1,13 @@
 # AXP — Progress
 
-Last updated: 2026-12-17 (M3)
+Last updated: 2026-12-17 (M4)
 
 ## Current status
-- **Active milestone:** M4 — x86_64 encoder (base + SSE2 + VEX), branch relaxation, relocation, ELF
-  writer. M0 through M3 are done.
+- **Active milestone:** M4 — x86_64 encoder (base + SSE2 + VEX), relocation, ELF writer. M0 through M3
+  are done; M4's core is implemented and locally verified (`tests/run/*.axp` now build to real, working
+  ELF64 executables), see the checklist below.
 - **Target:** x86_64. The arm64 track is not started; it waits for x86_64 M9.
-- **Branch:** `main` (`m3/ir` merged with `--no-ff`, CI green on `main`).
+- **Branch:** `m4/encoder`, not yet merged to `main`.
 
 ## x86_64 milestones
 | M | Scope (see PLAN §7) | Status |
@@ -15,7 +16,7 @@ Last updated: 2026-12-17 (M3)
 | M1 | Lexer, parser (§12 syntax), AST, diagnostics with fix-its, `axp fmt` | Done |
 | M2 | Sema (6 passes), layout, const-eval, `let/var`, interfaces | Done |
 | M3 | AXP-IR, Braun SSA, verifier, interpreter | Done |
-| M4 | x86_64 encoder (base + SSE2 + VEX), relaxation, relocation, ELF writer | Not started |
+| M4 | x86_64 encoder (base + SSE2 + VEX), relocation, ELF writer | In progress (core implemented and locally verified; see checklist) |
 | M5 | ISel, two-address, linear scan, frame, AXP-ABI, atomics | Not started |
 | M6 | Runtime + core std, vDSO, debug allocator | Not started |
 | M7 | Core optimizer | Not started |
@@ -160,9 +161,66 @@ Last updated: 2026-12-17 (M3)
 - [ ] `axp check --core` (still not needed until M9)
 - [x] CI green on `main` for `m3/ir` (merged `--no-ff`, run 49982029248, 2026-12-17)
 
+## M4 checklist
+- [x] `bootstrap/axpc0/target/x86_64/regs.py`: GP register encodings (abi.md §1); `r14`/`r15` marked
+      reserved and never handed out by `codegen.py`'s register use
+- [x] `bootstrap/axpc0/target/x86_64/encode.py`: the base x86-64 encoder (REX/ModRM/SIB, mov/alu/shift/
+      div/setcc/jcc/call/push/pop/syscall) plus one representative SSE2 instruction (`movsd`/`addsd`) and
+      one VEX instruction (`vaddsd`, 3-byte VEX prefix) -- M4's "SSE2 + VEX" requirement is about the
+      *encoder* supporting those forms, proven byte-for-byte against `objdump`; real float/vector
+      *codegen* (selecting them for AXP's `float32`/`float64`/`vec<>`) is M5/M8, so nothing in
+      `lower.py`/`codegen.py` emits them yet
+- [x] `bootstrap/axpc0/target/x86_64/codegen.py`: a deliberately naive tier ("every SSA value and every
+      `alloca` lives on the stack", no register allocation) that lowers M3's exact IR subset to real
+      machine code -- just enough to make M4's own gate ("hello world runs native") real, not a preview
+      of M5's actual ISel/RegAlloc/ABI lowering
+- [x] `bootstrap/axpc0/target/x86_64/link.py`: whole-program linking -- concatenates every function's
+      encoded bytes plus `_start` (hand-written ops calling `main`, exit-ing with its return value),
+      resolves `call`/RIP-relative-data fixups once every function's address (and, once `.text`'s size is
+      known, `.rodata`'s own base address) is fixed (elf.md §3)
+- [x] `bootstrap/axpc0/elf/writer.py`: a real, from-scratch ELF64 `ET_EXEC` writer -- two `PT_LOAD`
+      segments (`.text` R-X, `.rodata`+`.note.axp.abi` R) plus a `PT_NOTE`, a minimal but correct section
+      header table, and a `.symtab`/`.strtab` following elf.md §7's local-before-global,
+      sorted-by-address-then-name ordering. The third (`.data`/`.bss`, R-W) `PT_LOAD` segment elf.md §2
+      lists is not written: nothing is in it yet, since no `static` global is lowered before M6's runtime
+      exists
+- [x] `bootstrap/axpc0/elf/mangle.py`: name mangling (elf.md §6) -- only the part M4 needs, joining
+      `module a.b;`'s path and a free function's name with `__`; generic-instance suffixes and alias
+      normalisation have nothing to mangle yet (no generic/method lowering until M5+)
+- [x] Branch relaxation (ir.md/PLAN §4.4's rel8-then-widen-to-rel32 algorithm) is **not** implemented:
+      every `jmp`/`jcc` this tier emits is unconditionally `rel32`, always correct, just not space-optimal
+      -- a real, explicitly deferred optimisation (alongside the rest of code quality, M7/M10), not a
+      correctness gap
+- [x] `axp build FILE -o OUT` now writes a real, executable ELF64 file instead of the M1-M3 "not
+      implemented yet" stub
+- [x] `tests/encode/instructions.py` + `.expected` (50 cases): encoder output checked byte-for-byte
+      against bytes verified once, by hand, against a real `objdump -D -b binary -m i386:x86-64 -M intel`
+      disassembly during development -- the committed stage itself needs no `objdump`/Linux dependency
+      (`needs_linux = False`), only Python, since it diffs against that already-verified golden text
+- [x] `tools/run_tests.py` stages `encode` (portable byte-diff), `native` (every `tests/run/*.axp` built
+      to a real ELF64 binary and *executed*, differentially checked against the exact same `.expected`
+      files the `ir-interp` stage already uses -- PLAN §8's "differential test native <-> IR interpreter
+      cho moi test"), and `repro` (two in-process builds of the same program must be byte-identical)
+      implemented and wired into CI, folded into the same "every stage must pass" gate as M1-M3's stages;
+      a new CI step also builds and runs `tests/run/hello.axp` directly and dumps it with `readelf -a`
+      (PLAN §9's own verification command)
+- [x] Verified locally end to end via WSL2 Ubuntu 22.04: all 5 `tests/run/*.axp` programs build to real
+      ELF64 executables and produce the exact same stdout/exit code as the M3 interpreter oracle (0,
+      100, 41, 55, 36); the produced bytes are also verified byte-identical across
+      `PYTHONHASHSEED=1,2,3` (both via the `repro` stage's own in-process double-build *and* a one-off
+      cross-process, cross-seed SHA-256 comparison, since same-seed-twice alone cannot catch a hash-order
+      bug that is merely *consistent within* one seed)
+- [ ] EVEX (AVX-512) -- explicitly out of scope until M8, per PLAN's own milestone table
+- [ ] Real instruction selection, register allocation (linear scan), the full AXP-ABI calling convention
+      (struct/aggregate classification, `T|E` via the Carry Flag, `syscall6`, `become`/tail calls),
+      atomics and inline `asm` -- all M5
+- [ ] `axp check --core` (still not needed until M9)
+- [ ] CI green on `main` for `m4/encoder`
+
 ## Next steps
-1. Start M4 (x86_64 encoder: base + SSE2 + VEX, branch relaxation, relocation, ELF writer) on a new
-   `m4/encoder` branch.
+1. Push `m4/encoder`, confirm CI is green, merge to `main`.
+2. Start M5 (ISel, two-address/fixed-reg lowering, linear-scan RegAlloc, frame/AXP-ABI, atomics,
+   `become`, `select`, runtime `asm`).
 
 ## Environment notes
 - **Development machine:** Windows 10 IoT Enterprise LTSC 2021.
@@ -212,6 +270,49 @@ Last updated: 2026-12-17 (M3)
 | 2026-12-17 | `lower.py`'s M3 scope: free functions only (no methods/generics/interfaces/closures/enums/match/error-unions/`@soa`/atomics/vectors/`asm`/`defer`/`using`); every unsupported construct is a clear `LowerError`, never a miscompile | ir.md §1, lower.py |
 | 2026-12-17 | The interpreter represents pointers as `Addr(segment, offset)` pairs over independently allocated byte-array segments, not raw 64-bit addresses -- realistic addresses are deferred to the ELF-layout backend (M4) | ir.md §7, interp.py |
 | 2026-12-17 | Interpreter integers are stored canonically unsigned (raw bit pattern); signed ops (`icmp.s*`, `sdiv`, `srem`, `ashr`, `sitofp`, `sext`) reinterpret on demand instead of the env holding a pre-signed value | ir.md §2, interp.py |
+| 2026-12-17 | M4's codegen is a deliberately naive "everything lives on the stack" tier (no register allocation); real ISel/RegAlloc/ABI lowering is M5's job, same split M3 made between a working-but-naive `lower.py` and M5+'s real code generation | PLAN §4, PROGRESS.md M4 checklist |
+| 2026-12-17 | Branch relaxation (rel8-then-widen) is not implemented in M4; every jump is unconditionally `rel32` -- always correct, deferred as a size/performance optimisation to M7/M10 | ir.md/PLAN §4.4 |
+| 2026-12-17 | A value's own stack slot and the backing bytes of an `alloca` are read/written at exactly that value's declared IR-type width, never a blanket 8 bytes "and hope the rest is zero" -- there is no hardware zero-extension guarantee for a stack slot the way there is for a 32-bit register write | codegen.py |
+| 2026-12-17 | The `encode` test stage checks encoder output against bytes verified once by hand against a real `objdump` disassembly, committed as the golden file -- the automated stage itself stays Linux/`objdump`-free (`needs_linux = False`) | PLAN §9, tests/encode/instructions.py |
+| 2026-12-17 | M4 writes only two of elf.md §2's three `PT_LOAD` segments (`.text` R-X, `.rodata`+note R); the third (`.data`/`.bss`, R-W) is omitted rather than written empty, since no `static` global is lowered before M6's runtime exists | elf.md §2 |
+
+## Bugs found and fixed while writing M4 (kept here as a record, not in code comments, per RULE §9)
+- **Four real encoder bugs, every one caught by comparing against a real `objdump` disassembly, not by
+  reasoning about the bit-twiddling harder:**
+  - `alu_rr`'s 8-bit opcode selection special-cased `add`'s 8-bit opcode (`0x02`) as if it applied to
+    every ALU op; `or`/`and`/`sub`/`xor`/`cmp` at 8-bit width silently encoded as the wrong instruction
+    entirely. Fixed to the uniform rule each of these six opcode families actually follows (the 8-bit
+    form is always exactly one less than the 32/64-bit form).
+  - `shift()` hard-coded the ModRM `reg` (opcode-extension) field to `4` (`shl`) regardless of the
+    requested op, so `shr`/`sar` both silently encoded as `shl`. Fixed to use the already-computed `ext`
+    value instead of the leftover literal.
+  - `movsxd` (`63 /r`) was routed through `_two_byte`, which unconditionally prepends `0x0F` -- so it
+    encoded as `0F 63` (`packsswb`, a completely different, SSE-era instruction) instead of the correct
+    one-byte opcode. Given its own dedicated encoder function instead.
+  - `vaddsd`'s VEX.vvvv field (the second source register) was packed without the one's-complement
+    inversion the VEX encoding requires, and a `RipMem` operand's disp32 patch offset was off by one
+    byte (computed as if the ModRM byte were 2 bytes, not 1) -- harmless until something actually patched
+    it, which `lea_rip` does for every `print`/`println` call, so this would have corrupted the loaded
+    string address (and the byte after it) the first time anything used it.
+- **`link.py` checked `"main" not in ir_module.functions`**, but `.functions` is a `list[Function]`, not
+  a dict keyed by name -- this membership test could never be true (a string is never equal to a
+  `Function` object), so a genuinely missing `main` would have produced a confusing downstream KeyError
+  instead of the intended clear diagnostic. Fixed to `ir_module.function("main") is None`, using the
+  lookup helper `ir.py` already provides.
+- **`codegen.py` checked for the IR op name `"imul"`, but ir.md's own op table (and `lower.py`) call it
+  `"mul"`** -- every multiplication in a real program hit "instruction 'mul' is not lowered", caught
+  immediately by `tests/run/arithmetic.axp` and `struct_ptr.axp`, both of which multiply.
+  Fixed the dispatch to match `mul` and translate it to the `imul` *encoding* internally (signed
+  multiply's low bits are identical to unsigned, ir.md §2, so one encoding covers both).
+- **Calls were emitted to the callee's bare IR name (e.g. `"fib"`) instead of its mangled symbol**, so
+  every recursive/non-leaf call failed to link ("call to undefined function 'fib'") even though the
+  function obviously existed, just under its real, mangled name. Fixed by threading the whole-module
+  bare-name-to-mangled-name map into `codegen.py` so a `call` instruction's target is resolved through it
+  before being handed to the linker.
+- All eight found by actually building and running `tests/run/*.axp` as real native binaries (five by a
+  failing build or a wrong exit code, four of those by cross-checking raw encoder output against
+  `objdump`) -- concrete evidence for PLAN's own "so sánh với objdump/llvm-mc" verification strategy,
+  the same way M1-M3's bugs were each caught by the real pipeline rather than by inspection.
 
 ## Bugs found and fixed while writing M3 (kept here as a record, not in code comments, per RULE §9)
 - **The single worst bug of M3, found via `tests/run/loops.axp`:** `Builder._replace_param` (trivial-phi

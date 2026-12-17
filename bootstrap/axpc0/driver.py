@@ -9,19 +9,22 @@ Usage:
     python3 -m bootstrap.axpc0.driver layout FILE        (M2: prints struct/enum layouts)
     python3 -m bootstrap.axpc0.driver ir FILE            (M3: lowers to AXP-IR, prints the text format)
     python3 -m bootstrap.axpc0.driver run FILE           (M3: lowers and interprets; exit code is main()'s)
-    python3 -m bootstrap.axpc0.driver build FILE -o OUT   (not yet: lands in M4)
+    python3 -m bootstrap.axpc0.driver build FILE -o OUT  (M4: writes a native ELF64 executable)
 
 Every subcommand exits 0 when there are no error-severity diagnostics
-(warnings are fine) and 1 otherwise; a missing feature such as `build`
-says so plainly and exits 2, never crashing or guessing
-(RULE.md §5.1). `sema`, `layout`, `ir` and `run` do not accept
-`--snippet`: Sema needs a real module (the six passes have nothing to
-collect from a bag of loose statements). `run`'s own exit code *is*
-the interpreted program's exit status, not a diagnostic status, so a
-clean run can exit with any byte value -- that is the point of it.
+(warnings are fine) and 1 otherwise, except `run` and the executable
+`build` produces (RULE.md §5.1: a missing/unsupported construct says
+so plainly through a diagnostic, never a crash). `sema`, `layout`,
+`ir`, `run` and `build` do not accept `--snippet`: Sema needs a real
+module (the six passes have nothing to collect from a bag of loose
+statements). `run`'s own exit code *is* the interpreted program's
+exit status, not a diagnostic status, so a clean run can exit with
+any byte value -- that is the point of it; the same is true of
+running the binary `build` writes.
 """
 
 import argparse
+import os
 import sys
 
 from bootstrap.axpc0.ast import dump
@@ -35,6 +38,8 @@ from bootstrap.axpc0.ir import textfmt as ir_textfmt
 from bootstrap.axpc0.ir import verify as ir_verify
 from bootstrap.axpc0.ir.lower import Lower, LowerError
 from bootstrap.axpc0.ir.passes import const_fold, dce, simplify_cfg
+from bootstrap.axpc0.target.x86_64 import codegen as x86_codegen
+from bootstrap.axpc0.target.x86_64 import link as x86_link
 
 
 def _parse_file(path, snippet_mode):
@@ -144,16 +149,19 @@ def cmd_layout(args):
 
 
 def _lower_file(path):
-    """Shared by `ir`/`run` and the `ir-interp` test stage: parse,
-    check, and lower to IR. Returns `(module_or_None, diags)`; a
-    `LowerError` (an unsupported M3 construct, RULE §5.1) is reported
-    as a single error diagnostic rather than a traceback."""
-    module, diags = _parse_file(path, snippet_mode=False)
+    """Shared by `ir`/`run`/`build` and the `ir-interp` test stage:
+    parse, check, and lower to IR. Returns `(module_or_None, diags,
+    module_path)`; a `LowerError` (an unsupported M3 construct,
+    RULE §5.1) is reported as a single error diagnostic rather than a
+    traceback. `module_path` is the AST `module a.b;` path (needed by
+    `cmd_build` for name mangling, elf.md §6) -- `[]` when lowering
+    failed, since there is no module to report one for."""
+    ast_module, diags = _parse_file(path, snippet_mode=False)
     if diags.has_errors():
-        return None, diags
-    program = check_module(module, diags, path)
+        return None, diags, []
+    program = check_module(ast_module, diags, path)
     if diags.has_errors():
-        return None, diags
+        return None, diags, []
     try:
         ir_module = Lower(program).lower_module()
     except LowerError as exc:
@@ -161,17 +169,17 @@ def _lower_file(path):
         # construct it rejects (RULE §5.1 just asks that it say so
         # plainly, not crash); point at the top of the file instead.
         diags.error("E0900", Span.point(path, 1, 1), str(exc))
-        return None, diags
+        return None, diags, []
     for func in ir_module.functions:
         ir_verify.verify_function(func)  # after construction (ir.md §6)
         for pass_module in (simplify_cfg, const_fold, dce):
             if pass_module.run(func):
                 ir_verify.verify_function(func)  # ... and after every pass that changed anything
-    return ir_module, diags
+    return ir_module, diags, ast_module.path
 
 
 def cmd_ir(args):
-    module, diags = _lower_file(args.file)
+    module, diags, _path = _lower_file(args.file)
     if module is None:
         return _report(diags)
     print(ir_textfmt.print_module(module), end="")
@@ -179,7 +187,7 @@ def cmd_ir(args):
 
 
 def cmd_run(args):
-    module, diags = _lower_file(args.file)
+    module, diags, _path = _lower_file(args.file)
     if module is None:
         return _report(diags)
     stdout, code = ir_interp.run_program(module, "main")
@@ -188,8 +196,18 @@ def cmd_run(args):
 
 
 def cmd_build(args):
-    print("'build' is not implemented yet; the native pipeline lands in M4 (PLAN.md §7)")
-    return 2
+    module, diags, module_path = _lower_file(args.file)
+    if module is None:
+        return _report(diags)
+    try:
+        elf_bytes = x86_link.link_module(module, module_path)
+    except x86_codegen.CodegenError as exc:
+        diags.error("E0901", Span.point(args.file, 1, 1), str(exc))
+        return _report(diags)
+    with open(args.out, "wb") as handle:
+        handle.write(elf_bytes)
+    os.chmod(args.out, 0o755)
+    return 0
 
 
 def main(argv=None):
@@ -217,7 +235,7 @@ def main(argv=None):
 
     build = sub.add_parser("build")
     build.add_argument("file")
-    build.add_argument("-o", "--out", required=False)
+    build.add_argument("-o", "--out", required=True)
     build.set_defaults(func=cmd_build)
 
     args = parser.parse_args(argv)

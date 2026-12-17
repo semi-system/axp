@@ -1,0 +1,94 @@
+"""Whole-program linking for M4's naive native backend: turns every
+function's already-encoded bytes (`codegen.py`) plus the shared
+string-literal pool into one `.text` blob and resolves the fixups
+`codegen.py` could not (calls to other functions, RIP-relative loads
+of `.rodata` data) now that every function's address within `.text`
+-- and, once `.text`'s total size is known, `.rodata`'s own base
+address -- is fixed (elf.md §3: "addresses are assigned... internal
+relocations are applied only after").
+
+No external linker is involved (elf.md §1): this *is* the linker,
+just one that only ever has to resolve references within a single
+whole-program compilation (PLAN §4.1: "whole program is one
+compilation unit").
+"""
+
+import struct
+
+from bootstrap.axpc0.elf import mangle, writer
+from bootstrap.axpc0.target.x86_64 import codegen, regs as R
+
+START_NAME = "_start"
+
+
+def _start_ops(main_mangled):
+    return [
+        # The kernel hands `_start` control with rsp%16==8 (as if it
+        # had itself just been `call`ed), one byte short of the
+        # alignment `call` requires -- abi.md §1.
+        ("alu_imm", "sub", 8, R.RSP, 8),
+        ("call", main_mangled),
+        ("mov_rr", 4, R.RDI, R.RETURN_REG),  # exit status = main()'s own return value
+        ("mov_imm", R.RAX, 231),              # sys_exit_group
+        ("syscall",),
+    ]
+
+
+def link_module(ir_module, module_path):
+    """Returns the finished ELF file as `bytes`."""
+    rodata = codegen.Rodata()
+    mangled = {f.name: mangle.mangle_function(module_path, f.name) for f in ir_module.functions}
+    if any(name == START_NAME for name in mangled.values()):
+        raise codegen.CodegenError("a user function mangled to the reserved name '_start'")
+    if ir_module.function("main") is None:
+        # Collect's own qualified-name scheme is not module-prefixed
+        # yet (PROGRESS.md's M3 notes), so "main" is still the bare
+        # IR function name to look for.
+        raise codegen.CodegenError("no 'main' function to call from _start")
+    main_mangled = mangled["main"]
+
+    compiled = {mangled[f.name]: codegen.compile_function(f, mangled[f.name], rodata, mangled)
+                for f in ir_module.functions}
+    start_bytes, start_fixups = codegen.assemble_function(_start_ops(main_mangled))
+
+    text = bytearray(start_bytes)
+    func_offset = {START_NAME: 0}
+    global_fixups = [(off, kind, target) for off, kind, target in start_fixups]
+    for name in sorted(compiled):  # elf.md §3: sorted mangled-name order
+        func_offset[name] = len(text)
+        body, fixups = compiled[name]
+        for local_off, kind, target in fixups:
+            global_fixups.append((len(text) + local_off, kind, target))
+        text += body
+
+    text_vaddr = writer.TEXT_VADDR
+    rodata_vaddr = writer.align_up(text_vaddr + len(text), writer.PAGE)
+    rodata_offset = {}
+    cursor = 0
+    rodata_entries = []
+    for label, data in rodata.entries:
+        rodata_offset[label] = cursor
+        terminated = data + b"\x00"  # elf.md §4: one literal, one trailing NUL
+        rodata_entries.append((label, terminated))
+        cursor += len(terminated)
+
+    for patch_off, kind, target in global_fixups:
+        if kind == "call":
+            if target not in func_offset:
+                raise codegen.CodegenError("call to undefined function '{}'".format(target))
+            target_addr = text_vaddr + func_offset[target]
+        elif kind == "rip":
+            if target not in rodata_offset:
+                raise codegen.CodegenError("reference to undefined rodata label '{}'".format(target))
+            target_addr = rodata_vaddr + rodata_offset[target]
+        else:
+            raise codegen.CodegenError("unknown fixup kind '{}'".format(kind))
+        insn_end = text_vaddr + patch_off + 4
+        rel = target_addr - insn_end
+        text[patch_off:patch_off + 4] = struct.pack("<i", rel)
+
+    symbols = [(START_NAME, func_offset[START_NAME], len(start_bytes), True)]
+    for name, (body, _fixups) in compiled.items():
+        symbols.append((name, func_offset[name], len(body), False))
+
+    return writer.build_elf(bytes(text), symbols, rodata_entries, text_vaddr + func_offset[START_NAME])
