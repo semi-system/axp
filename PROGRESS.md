@@ -3,11 +3,11 @@
 Last updated: 2026-12-17 (M4)
 
 ## Current status
-- **Active milestone:** M4 — x86_64 encoder (base + SSE2 + VEX), relocation, ELF writer. M0 through M3
-  are done; M4's core is implemented and locally verified (`tests/run/*.axp` now build to real, working
-  ELF64 executables), see the checklist below.
+- **Active milestone:** M5 — ISel, two-address/fixed-reg lowering, linear-scan RegAlloc, frame/AXP-ABI
+  (error unions via the Carry Flag, `syscall6`), atomics, `become`, `select`, runtime `asm`. M0 through
+  M4 are done.
 - **Target:** x86_64. The arm64 track is not started; it waits for x86_64 M9.
-- **Branch:** `m4/encoder`, not yet merged to `main`.
+- **Branch:** `main` (`m4/encoder` merged with `--no-ff`, CI green on `main`).
 
 ## x86_64 milestones
 | M | Scope (see PLAN §7) | Status |
@@ -16,7 +16,7 @@ Last updated: 2026-12-17 (M4)
 | M1 | Lexer, parser (§12 syntax), AST, diagnostics with fix-its, `axp fmt` | Done |
 | M2 | Sema (6 passes), layout, const-eval, `let/var`, interfaces | Done |
 | M3 | AXP-IR, Braun SSA, verifier, interpreter | Done |
-| M4 | x86_64 encoder (base + SSE2 + VEX), relocation, ELF writer | In progress (core implemented and locally verified; see checklist) |
+| M4 | x86_64 encoder (base + SSE2 + VEX), relocation, ELF writer | Done |
 | M5 | ISel, two-address, linear scan, frame, AXP-ABI, atomics | Not started |
 | M6 | Runtime + core std, vDSO, debug allocator | Not started |
 | M7 | Core optimizer | Not started |
@@ -215,12 +215,11 @@ Last updated: 2026-12-17 (M4)
       (struct/aggregate classification, `T|E` via the Carry Flag, `syscall6`, `become`/tail calls),
       atomics and inline `asm` -- all M5
 - [ ] `axp check --core` (still not needed until M9)
-- [ ] CI green on `main` for `m4/encoder`
+- [x] CI green on `main` for `m4/encoder` (merged `--no-ff`, run 49987447239, 2026-12-17)
 
 ## Next steps
-1. Push `m4/encoder`, confirm CI is green, merge to `main`.
-2. Start M5 (ISel, two-address/fixed-reg lowering, linear-scan RegAlloc, frame/AXP-ABI, atomics,
-   `become`, `select`, runtime `asm`).
+1. Start M5 (ISel, two-address/fixed-reg lowering, linear-scan RegAlloc, frame/AXP-ABI, atomics,
+   `become`, `select`, runtime `asm`) on a new `m5/isel` branch.
 
 ## Environment notes
 - **Development machine:** Windows 10 IoT Enterprise LTSC 2021.
