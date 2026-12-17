@@ -3,10 +3,10 @@
 Last updated: 2026-12-17 (M3)
 
 ## Current status
-- **Active milestone:** M3 — AXP-IR, Braun SSA construction, verifier, interpreter. M0, M1 and M2 are done;
-  M3's core is implemented and locally verified, see the checklist below.
+- **Active milestone:** M4 — x86_64 encoder (base + SSE2 + VEX), branch relaxation, relocation, ELF
+  writer. M0 through M3 are done.
 - **Target:** x86_64. The arm64 track is not started; it waits for x86_64 M9.
-- **Branch:** `m3/ir`, not yet merged to `main`.
+- **Branch:** `main` (`m3/ir` merged with `--no-ff`, CI green on `main`).
 
 ## x86_64 milestones
 | M | Scope (see PLAN §7) | Status |
@@ -14,7 +14,7 @@ Last updated: 2026-12-17 (M3)
 | M0 | Spec split into `docs/spec/*`, machine-model schema, prelude, repo skeleton, CI | Done |
 | M1 | Lexer, parser (§12 syntax), AST, diagnostics with fix-its, `axp fmt` | Done |
 | M2 | Sema (6 passes), layout, const-eval, `let/var`, interfaces | Done |
-| M3 | AXP-IR, Braun SSA, verifier, interpreter | In progress (core implemented and locally verified; see checklist) |
+| M3 | AXP-IR, Braun SSA, verifier, interpreter | Done |
 | M4 | x86_64 encoder (base + SSE2 + VEX), relaxation, relocation, ELF writer | Not started |
 | M5 | ISel, two-address, linear scan, frame, AXP-ABI, atomics | Not started |
 | M6 | Runtime + core std, vDSO, debug allocator | Not started |
@@ -158,11 +158,11 @@ Last updated: 2026-12-17 (M3)
       `call.err`/`ret.err` exist in the IR/verifier/interpreter already (ready the day a lowering path
       produces them) but nothing emits them yet
 - [ ] `axp check --core` (still not needed until M9)
-- [ ] CI green on `main` for `m3/ir`
+- [x] CI green on `main` for `m3/ir` (merged `--no-ff`, run 49982029248, 2026-12-17)
 
 ## Next steps
-1. Push `m3/ir`, confirm CI is green, merge to `main`.
-2. Start M4 (x86_64 encoder: base + SSE2 + VEX, branch relaxation, relocation, ELF writer).
+1. Start M4 (x86_64 encoder: base + SSE2 + VEX, branch relaxation, relocation, ELF writer) on a new
+   `m4/encoder` branch.
 
 ## Environment notes
 - **Development machine:** Windows 10 IoT Enterprise LTSC 2021.
