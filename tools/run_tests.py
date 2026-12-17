@@ -515,6 +515,59 @@ def stage_layout():
     return FAIL if failures else PASS
 
 
+def stage_ir_interp():
+    """tests/run/*.axp executed by the AXP-IR interpreter (M3, ir.md
+    §7): "the reference implementation" every future native backend
+    must match bit-for-bit (that cross-check becomes real once M4/M5
+    exist; for now the interpreter's own output against `.expected`
+    is the whole check). Also prints the lowered module's text format
+    (ir.md §5) twice and requires the two texts to be byte-identical --
+    the determinism half of "parses back to an identical in-memory
+    form" that is checkable without the parser half (textfmt.py's
+    module docstring explains why the parser itself is deferred)."""
+    from bootstrap.axpc0.driver import _lower_file
+    from bootstrap.axpc0.ir import interp as ir_interp
+    from bootstrap.axpc0.ir import textfmt
+
+    failures = 0
+    count = 0
+    for path in _fixture_pairs("run", ".axp"):
+        count += 1
+        expected_path = path[:-len(".axp")] + ".expected"
+        rel = os.path.relpath(path, ROOT)
+        module, diags = _lower_file(path)
+        if module is None:
+            failures += 1
+            print("  {}: unexpected diagnostics:".format(rel))
+            for d in diags:
+                print("    " + d.render().replace("\n", "\n    "))
+            continue
+        if textfmt.print_module(module) != textfmt.print_module(module):
+            failures += 1
+            print("  {}: printing the lowered IR twice gave different text".format(rel))
+            continue
+        try:
+            stdout, code = ir_interp.run_program(module, "main")
+        except ir_interp.InterpError as exc:
+            failures += 1
+            print("  {}: interpreter error: {}".format(rel, exc))
+            continue
+        actual = stdout.decode("utf-8", "replace") + "exit: {}\n".format(code)
+        if not os.path.isfile(expected_path):
+            failures += 1
+            print("  {}: missing {}".format(rel, os.path.relpath(expected_path, ROOT)))
+            continue
+        with open(expected_path, encoding="utf-8") as handle:
+            expected = handle.read()
+        if actual.rstrip("\n") != expected.rstrip("\n"):
+            failures += 1
+            print("  {}: output does not match {}".format(rel, os.path.relpath(expected_path, ROOT)))
+            print("    expected: {!r}".format(expected))
+            print("    actual:   {!r}".format(actual))
+    print("  {} fixture(s) checked".format(count))
+    return FAIL if failures else PASS
+
+
 HANDLERS = {
     "repo": stage_repo,
     "determinism": stage_determinism,
@@ -526,6 +579,7 @@ HANDLERS = {
     "diag": stage_diag,
     "sema": stage_sema,
     "layout": stage_layout,
+    "ir-interp": stage_ir_interp,
 }
 
 

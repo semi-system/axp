@@ -1,0 +1,324 @@
+"""The AXP-IR interpreter (ir.md §7): "the reference implementation."
+Every `tests/run/*.axp` program's stdout and exit status must match
+what the interpreter produces -- for M3 that *is* the whole check,
+since there is no native backend yet to compare against (that
+parity check itself becomes real once M4/M5 exist).
+
+**Memory model.** ir.md §7 asks for "byte-accurate memory (a sparse
+page map)". This implements that as a dict of independently
+allocated `bytearray` segments (`Machine.segments`); a pointer value
+is an `Addr(segment, offset)` pair rather than a raw 64-bit integer --
+real addresses are a backend concern (M4's ELF layout), and the
+interpreter's job is correct *values*, not realistic layout (layout
+correctness is already golden-tested directly against `layout.py` in
+`tests/layout/`). Each function call gets its own fresh segments for
+its `alloca`s (ir.md §6.4: entry-block-only, executed exactly once
+per call, exactly like a real stack frame), which is why recursive
+calls are safe: every activation's locals are independent objects.
+
+**Scope, M3.** Only the instructions `lower.py` can produce need an
+implementation here: scalar arithmetic/compare/convert, `load/store/
+alloca/gep`, direct `call`, the `print`/`println` intrinsic, and the
+`br/cbr/ret/unreachable` terminators. `switch`, `call.err`, `ret.err`,
+atomics, vectors and `asm` are unused by any M3 lowering and are left
+as a clear `InterpError` rather than a silent wrong answer, ready for
+whichever milestone starts emitting them.
+"""
+
+import struct
+
+from bootstrap.axpc0.ir import ir
+
+_FMT = {
+    "i8": ("<b", "<B", 1), "i16": ("<h", "<H", 2), "i32": ("<i", "<I", 4), "i64": ("<q", "<Q", 8),
+    "f32": ("<f", "<f", 4), "f64": ("<d", "<d", 8),
+}
+_MASK = {"i8": 0xFF, "i16": 0xFFFF, "i32": 0xFFFFFFFF, "i64": 0xFFFFFFFFFFFFFFFF}
+_SIGNBIT = {"i8": 0x80, "i16": 0x8000, "i32": 0x80000000, "i64": 0x8000000000000000}
+
+
+class InterpError(Exception):
+    pass
+
+
+class Addr:
+    __slots__ = ("segment", "offset")
+
+    def __init__(self, segment, offset):
+        self.segment = segment
+        self.offset = offset
+
+    def __add__(self, delta):
+        return Addr(self.segment, self.offset + delta)
+
+    def __repr__(self):
+        return "Addr({}, {})".format(self.segment, self.offset)
+
+
+def _wrap_unsigned(value, ty):
+    """The canonical representation every integer op stores into `env`:
+    the raw bit pattern as a non-negative Python int. Signed ops
+    reinterpret it on demand via `_as_signed` instead of the env
+    holding a pre-signed value -- the same split LLVM's `APInt` makes
+    (one storage, two interpretations), needed because `icmp.u*` and
+    `icmp.s*` must disagree on the same stored bits, not just on the
+    operation used to produce them."""
+    return value & _MASK[ty]
+
+
+def _as_signed(value, ty):
+    value &= _MASK[ty]
+    if value & _SIGNBIT[ty]:
+        value -= _MASK[ty] + 1
+    return value
+
+
+class Machine:
+    def __init__(self, module):
+        self.module = module
+        self.segments = {}
+        self._next_segment = 1  # 0 is reserved for the null pointer (see _store_ptr/_load_ptr)
+        self.stdout = bytearray()
+
+    def new_segment(self, size):
+        sid = self._next_segment
+        self._next_segment += 1
+        self.segments[sid] = bytearray(size)
+        return Addr(sid, 0)
+
+    def load(self, addr, ty):
+        if ty == "ptr":
+            return _load_ptr(self.segments[addr.segment], addr.offset)
+        fmt, _, size = _FMT[ty]
+        raw = bytes(self.segments[addr.segment][addr.offset:addr.offset + size])
+        return struct.unpack(fmt, raw)[0]
+
+    def store(self, addr, ty, value):
+        if ty == "ptr":
+            _store_ptr(self.segments[addr.segment], addr.offset, value)
+            return
+        fmt, ufmt, size = _FMT[ty]
+        if ty in ir.INT_TYPES:
+            packed = struct.pack(ufmt, value & _MASK[ty])
+        else:
+            packed = struct.pack(fmt, value)
+        self.segments[addr.segment][addr.offset:addr.offset + size] = packed
+
+
+# A pointer is stored in memory as one 8-byte word -- (segment << 32)
+# | offset -- matching layout.py's PTR_SIZE=8, not as a 16-byte
+# (segment, offset) pair, which would silently overrun into whatever
+# the struct layout put right after a pointer field. Segment ids start
+# at 1 (Machine.__init__), so 0 is free to mean "null".
+def _load_ptr(seg_bytes, offset):
+    raw = struct.unpack("<Q", bytes(seg_bytes[offset:offset + 8]))[0]
+    if raw == 0:
+        return None
+    return Addr(raw >> 32, raw & 0xFFFFFFFF)
+
+
+def _store_ptr(seg_bytes, offset, addr):
+    if addr is None:
+        packed = struct.pack("<Q", 0)
+    else:
+        packed = struct.pack("<Q", (addr.segment << 32) | (addr.offset & 0xFFFFFFFF))
+    seg_bytes[offset:offset + 8] = packed
+
+
+def _eval(v, env):
+    if isinstance(v, ir.Const):
+        if v.ty in ir.INT_TYPES:
+            return _wrap_unsigned(v.value, v.ty)
+        return v.value
+    if isinstance(v, ir.Global):
+        return v.name
+    return env[id(v)]
+
+
+class _Branch:
+    __slots__ = ("target", "args")
+
+    def __init__(self, target, args):
+        self.target = target
+        self.args = args
+
+
+class _Return:
+    __slots__ = ("value",)
+
+    def __init__(self, value):
+        self.value = value
+
+
+def run_function(machine, func, arg_values):
+    env = {}
+    for p, v in zip(func.entry.params, arg_values):
+        env[id(p)] = v
+    block = func.entry
+    while True:
+        for instr in block.instrs[:-1]:
+            env[id(instr)] = _execute(machine, instr, env)
+        term = block.instrs[-1]
+        outcome = _execute_terminator(machine, term, env)
+        if isinstance(outcome, _Return):
+            return outcome.value
+        target, arg_exprs = outcome.target, outcome.args
+        arg_values2 = [_eval(a, env) for a in arg_exprs]
+        for p, v in zip(target.params, arg_values2):
+            env[id(p)] = v
+        block = target
+
+
+_INT_BINOP = {
+    "add": lambda a, b: a + b, "sub": lambda a, b: a - b, "mul": lambda a, b: a * b,
+    "and": lambda a, b: a & b, "or": lambda a, b: a | b, "xor": lambda a, b: a ^ b,
+    "shl": lambda a, b: a << b,
+}
+_FLOAT_BINOP = {
+    "fadd": lambda a, b: a + b, "fsub": lambda a, b: a - b,
+    "fmul": lambda a, b: a * b, "fdiv": lambda a, b: a / b,
+}
+_CMP_ORDER = {
+    "eq": lambda a, b: a == b, "ne": lambda a, b: a != b,
+    "lt": lambda a, b: a < b, "le": lambda a, b: a <= b, "gt": lambda a, b: a > b, "ge": lambda a, b: a >= b,
+}
+_FCMP = {
+    "oeq": lambda a, b: a == b, "one": lambda a, b: a != b,
+    "olt": lambda a, b: a < b, "ole": lambda a, b: a <= b, "ogt": lambda a, b: a > b, "oge": lambda a, b: a >= b,
+}
+
+
+def _execute(machine, instr, env):
+    op, ty = instr.op, instr.ty
+    ops = [_eval(o, env) for o in instr.operands]
+
+    if op in _INT_BINOP:
+        return _wrap_unsigned(_INT_BINOP[op](ops[0], ops[1]), ty)
+    if op == "sdiv":
+        return _wrap_unsigned(_trunc_div(_as_signed(ops[0], ty), _as_signed(ops[1], ty)), ty)
+    if op == "udiv":
+        return _wrap_unsigned(ops[0] // ops[1], ty)
+    if op == "srem":
+        return _wrap_unsigned(_trunc_rem(_as_signed(ops[0], ty), _as_signed(ops[1], ty)), ty)
+    if op == "urem":
+        return _wrap_unsigned(ops[0] % ops[1], ty)
+    if op == "lshr":
+        return _wrap_unsigned(ops[0] >> ops[1], ty)
+    if op == "ashr":
+        return _wrap_unsigned(_as_signed(ops[0], ty) >> ops[1], ty)
+    if op == "neg":
+        return _wrap_unsigned(-ops[0], ty)
+    if op == "not":
+        return _wrap_unsigned(~ops[0], ty)
+
+    if op in _FLOAT_BINOP:
+        return _FLOAT_BINOP[op](ops[0], ops[1])
+    if op == "fneg":
+        return -ops[0]
+
+    if op.startswith("icmp."):
+        suffix = op[5:]
+        if suffix in ("eq", "ne"):
+            a, b, cmp_op = ops[0], ops[1], suffix
+        else:
+            kind, cmp_op = suffix[0], suffix[1:]
+            if kind == "s":
+                sty = instr.operands[0].ty
+                a, b = _as_signed(ops[0], sty), _as_signed(ops[1], sty)
+            else:
+                a, b = ops[0], ops[1]
+        return 1 if _CMP_ORDER[cmp_op](a, b) else 0
+    if op.startswith("fcmp."):
+        return 1 if _FCMP[op[5:]](ops[0], ops[1]) else 0
+
+    if op == "trunc":
+        return _wrap_unsigned(ops[0], ty)
+    if op == "zext":
+        return _wrap_unsigned(ops[0], ty)
+    if op == "sext":
+        return _wrap_unsigned(_as_signed(ops[0], instr.operands[0].ty), ty)
+    if op in ("fptrunc", "fpext"):
+        return float(ops[0]) if ty == "f64" else struct.unpack("<f", struct.pack("<f", ops[0]))[0]
+    if op == "sitofp":
+        return float(_as_signed(ops[0], instr.operands[0].ty))
+    if op == "uitofp":
+        return float(ops[0])
+    if op == "fptosi":
+        return _wrap_unsigned(int(ops[0]), ty)
+    if op == "fptoui":
+        return _wrap_unsigned(int(ops[0]), ty)
+    if op == "bitcast":
+        return ops[0]
+
+    if op == "alloca":
+        return machine.new_segment(instr.attrs["size"])
+    if op == "load":
+        return machine.load(ops[0], ty)
+    if op == "store":
+        machine.store(ops[0], instr.attrs.get("_ty", _infer_store_ty(instr)), ops[1])
+        return None
+    if op == "gep":
+        return ops[0] + instr.attrs["offset"]
+
+    if op == "call":
+        callee_name = instr.attrs["callee"]
+        fn = machine.module.function(callee_name)
+        if fn is None:
+            raise InterpError("call to unknown function @{}".format(callee_name))
+        return run_function(machine, fn, ops[1:])
+    if op == "call.intrinsic":
+        if instr.attrs["name"] == "print":
+            machine.stdout.extend(instr.attrs["bytes"])
+            return None
+        raise InterpError("unknown intrinsic '{}'".format(instr.attrs["name"]))
+    if op == "select":
+        return ops[1] if ops[0] else ops[2]
+
+    raise InterpError("instruction '{}' has no interpreter implementation (M3 scope)".format(op))
+
+
+def _infer_store_ty(instr):
+    # store's value operand carries its own type; used only as a
+    # fallback when a caller did not pre-stamp attrs["_ty"].
+    return instr.operands[1].ty
+
+
+def _trunc_div(a, b):
+    q = abs(a) // abs(b)
+    return -q if (a < 0) != (b < 0) else q
+
+
+def _trunc_rem(a, b):
+    return a - b * _trunc_div(a, b)
+
+
+def _execute_terminator(machine, instr, env):
+    op = instr.op
+    if op == "br":
+        return _Branch(instr.attrs["target"], instr.attrs["args"])
+    if op == "cbr":
+        cond = _eval(instr.operands[0], env)
+        return _Branch(instr.attrs["t_target"], instr.attrs["t_args"]) if cond else \
+            _Branch(instr.attrs["f_target"], instr.attrs["f_args"])
+    if op == "ret":
+        return _Return(_eval(instr.operands[0], env) if instr.operands else None)
+    if op == "unreachable":
+        raise InterpError("reached `unreachable`")
+    raise InterpError("terminator '{}' has no interpreter implementation (M3 scope)".format(op))
+
+
+def run_program(module, entry="main"):
+    """Runs `entry` with no arguments. Returns `(stdout_bytes,
+    exit_code)`; `exit_code` is the function's own return value
+    truncated to a byte, the same way a real OS truncates a process's
+    exit status -- `main`'s declared return type is always `int32`
+    (syntax.md §12.9's own examples), so this is the one place M3
+    assigns IR-level meaning to the native exit-status convention
+    that M6's runtime (`_start`) will implement for real."""
+    machine = Machine(module)
+    fn = module.function(entry)
+    if fn is None:
+        raise InterpError("no @{} function in this module".format(entry))
+    result = run_function(machine, fn, [])
+    code = (result or 0) & 0xFF
+    return bytes(machine.stdout), code

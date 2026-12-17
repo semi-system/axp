@@ -1,0 +1,18 @@
+module run.arithmetic;
+
+function square($x: int32): int32 {
+    return $x * $x;
+}
+
+function main(): int32 {
+    let $a: int32 = 6;
+    let $b: int32 = 7;
+    var $sum: int32 = $a + $b;
+    $sum = $sum - 1;
+    let $sq = square($sum);
+    if $sq > 100 and not ($sq > 200) {
+        return $sq - 44;
+    } else {
+        return 0;
+    }
+}

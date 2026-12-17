@@ -1,0 +1,6 @@
+module run.hello;
+
+function main(): int32 {
+    println("hello, axp");
+    return 0;
+}

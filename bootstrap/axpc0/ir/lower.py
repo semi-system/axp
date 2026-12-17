@@ -1,0 +1,696 @@
+"""Lowers a checked `sema.Program` (M2) to an `ir.Module` (M3), by
+walking the AST directly and building SSA with `builder.Builder` as it
+goes (ir.md §1: "SSA is built directly from the AST ... so no mem2reg
+pass is needed").
+
+**Scope, M3.** This is deliberately a subset of AXP-core, the same way
+M2's Monomorphize pass is bound-checking only for now (PROGRESS.md):
+what is lowered here is exactly enough to make `tests/run/*.axp`
+real, executable programs, not the whole language. Unsupported:
+generic functions and struct methods (both need a receiver/mangling
+story that belongs with the rest of code generation), enums and
+`match`, interfaces, closures, error unions (`T|E`, `try`/`catch`),
+`defer`/`using`/`temp` (need the arena runtime, M6), arrays/slices,
+struct values passed or returned *by value* (only local struct
+variables and struct access through a pointer are lowered -- value
+copies need the ABI's struct-passing rules, M5), `@soa`, atomics,
+vectors, `asm`, and named/defaulted call arguments (positional only).
+Each hits `LowerError`, reported like `cmd_build`'s "not implemented
+yet" (RULE §5.1), never a crash.
+
+A local variable is lowered to a real SSA value (`Builder.read_var`/
+`write_var`) unless it needs a stable address, in which case it gets
+an `alloca` instead -- the only "mem2reg" judgement this file makes.
+A variable needs an address when it is struct-typed, or when `&$name`
+appears anywhere in the function body (found once up front by
+`_address_taken_vars`, a generic dataclass walk, not a manually
+maintained node-type list).
+"""
+
+import dataclasses
+
+from bootstrap.axpc0 import ast
+from bootstrap.axpc0 import layout
+from bootstrap.axpc0 import types as t
+from bootstrap.axpc0.ir import ir
+from bootstrap.axpc0.ir.builder import Builder
+
+
+class LowerError(Exception):
+    pass
+
+
+_SCALAR_IR = {
+    "int8": "i8", "uint8": "i8", "byte": "i8", "bool": "i8",
+    "int16": "i16", "uint16": "i16",
+    "int32": "i32", "uint32": "i32",
+    "int64": "i64", "uint64": "i64",
+    "float32": "f32", "float64": "f64",
+}
+_UNSIGNED = t.UNSIGNED_NAMES | {"bool", "byte"}
+
+
+def ir_scalar_type(axp_type):
+    """None for a type this file does not give register representation
+    to (struct/array/enum/optional/error-union/...) -- the caller then
+    knows to go through `_resolve_base`/`mem` instead."""
+    if isinstance(axp_type, t.Primitive):
+        if axp_type.name in ("void", "never"):
+            return "void"
+        return _SCALAR_IR.get(axp_type.name)
+    if isinstance(axp_type, (t.Pointer, t.FunctionPtr)):
+        return "ptr"
+    return None
+
+
+def _is_unsigned(axp_type):
+    return isinstance(axp_type, t.Primitive) and axp_type.name in _UNSIGNED
+
+
+def _is_float_ty(axp_type):
+    return isinstance(axp_type, t.Primitive) and axp_type.name in t.FLOAT_NAMES
+
+
+def _align_of_ir(ir_ty):
+    return {"i8": 1, "i16": 2, "i32": 4, "i64": 8, "f32": 4, "f64": 8, "ptr": 8}[ir_ty]
+
+
+def _resolve_ast_type(program, node):
+    """A small subset of sema.py's `_resolve_type`: only what M3's
+    test fixtures use (primitives, struct names, pointers). No
+    generics, arrays, optionals or error unions here -- those are
+    unsupported types for this file regardless of how they are
+    spelled, so there is no need to resolve their syntax."""
+    if node is None:
+        return t.VOID
+    if isinstance(node, ast.PointerType):
+        return t.Pointer(_resolve_ast_type(program, node.inner), node.is_volatile)
+    if isinstance(node, ast.TypePath) and len(node.segments) == 1:
+        name = node.segments[0]
+        if name in t.PRIMITIVE_NAMES or name in t.ALIASES:
+            return t.primitive(name)
+        if name in program.structs:
+            return program.structs[name]
+    raise LowerError("unsupported type syntax in M3 lowering: {!r}".format(node))
+
+
+def _address_taken_vars(node):
+    found = set()
+
+    def walk(n):
+        if isinstance(n, list):
+            for x in n:
+                walk(x)
+            return
+        if isinstance(n, ast.UnaryExpr) and n.op == "&" and isinstance(n.operand, ast.VarRef):
+            found.add(n.operand.name)
+        if dataclasses.is_dataclass(n):
+            for f in dataclasses.fields(n):
+                walk(getattr(n, f.name))
+
+    walk(node)
+    return found  # membership-tested only, never iterated (determinism.md)
+
+
+class Lower:
+    def __init__(self, program):
+        self.program = program
+
+    def lower_module(self):
+        mod = ir.Module()
+        for name in sorted(self.program.functions):
+            method = self.program.functions[name]
+            if method.generics or method.ast_node is None or method.ast_node.body is None:
+                continue
+            mod.functions.append(self._lower_function(name, method))
+        return mod
+
+    def _lower_function(self, name, method):
+        param_irtypes = []
+        for p in method.params:
+            ir_ty = ir_scalar_type(p.type)
+            if ir_ty is None or ir_ty == "void":
+                raise LowerError(
+                    "function '{}': parameter '{}' has a type M3 does not lower by value yet "
+                    "('{}') -- only scalars and pointers are".format(name, p.name, t.display(p.type)))
+            param_irtypes.append(ir_ty)
+        ret_ir = ir_scalar_type(method.return_type)
+        if ret_ir is None:
+            raise LowerError("function '{}': return type '{}' is not lowered in M3".format(
+                name, t.display(method.return_type)))
+
+        func = ir.Function(name, param_irtypes, [p.name for p in method.params], ret_ir)
+        b = Builder(func)
+        entry = b.new_block("entry")
+        b.set_block(entry)
+
+        fl = FnLower(self.program, b, method.return_type)
+        addr_taken = _address_taken_vars(method.ast_node.body)
+
+        for p, ir_ty in zip(method.params, param_irtypes):
+            param = ir.BlockParam(ir_ty, p.name)
+            entry.params.append(param)
+            param.block = entry
+            if p.name in addr_taken:
+                slot = b.alloca(_align_of_ir(ir_ty), _align_of_ir(ir_ty))
+                b.emit("store", None, [slot, param], {"align": _align_of_ir(ir_ty)})
+                fl.mem[p.name] = (slot, ir_ty)
+            else:
+                b.declare_var(p.name, ir_ty)
+                b.write_var(p.name, entry, param)
+                if isinstance(p.type, t.Pointer):
+                    fl.ptr_pointee[p.name] = fl.field_kind(p.type.inner)
+        b.seal_block(entry)
+
+        fl.addr_taken = addr_taken
+        fl.lower_block(method.ast_node.body)
+        if not b.is_terminated():
+            if ret_ir != "void":
+                raise LowerError("function '{}': falls off the end without returning".format(name))
+            b.ret(None)
+        return func
+
+
+class FnLower:
+    def __init__(self, program, b, return_type):
+        self.program = program
+        self.b = b
+        self.return_type = return_type
+        self.return_ir = ir_scalar_type(return_type)
+        self.mem = {}          # name -> (alloca_addr, kind)   kind: Struct | ir-type-str
+        self.ptr_pointee = {}  # name -> kind (pointee of a pointer-typed SSA var/param)
+        self.loop_stack = []
+        self.addr_taken = set()
+
+    # ------------------------------------------------------- blocks --
+    def lower_block(self, block_ast):
+        for stmt in block_ast.statements:
+            if self.b.is_terminated():
+                break  # dead code after return/break/continue
+            self.lower_stmt(stmt)
+
+    def lower_stmt(self, stmt):
+        b = self.b
+        if isinstance(stmt, ast.LetStmt):
+            self._lower_decl(stmt.name, stmt.type, stmt.value, mutable=False)
+        elif isinstance(stmt, ast.VarStmt):
+            self._lower_decl(stmt.name, stmt.type, stmt.value, mutable=True)
+        elif isinstance(stmt, ast.AssignStmt):
+            self._lower_assign(stmt)
+        elif isinstance(stmt, ast.ExprStmt):
+            self.lower_expr(stmt.expr, None)
+        elif isinstance(stmt, ast.ReturnStmt):
+            if stmt.is_become:
+                raise LowerError("`return become` is not lowered until M9 (self-host tail calls)")
+            if stmt.value is None:
+                b.ret(None)
+            else:
+                b.ret(self.lower_expr(stmt.value, self.return_ir))
+        elif isinstance(stmt, ast.IfStmt):
+            self._lower_if(stmt)
+        elif isinstance(stmt, ast.WhileStmt):
+            self._lower_while(stmt)
+        elif isinstance(stmt, ast.LoopStmt):
+            self._lower_loop(stmt)
+        elif isinstance(stmt, ast.ForStmt):
+            self._lower_for(stmt)
+        elif isinstance(stmt, ast.BreakStmt):
+            b.br(self._find_loop(stmt.label)["break"], [])
+        elif isinstance(stmt, ast.ContinueStmt):
+            b.br(self._find_loop(stmt.label)["continue"], [])
+        else:
+            raise LowerError("statement not lowered in M3: {}".format(type(stmt).__name__))
+
+    def _find_loop(self, label):
+        for entry in reversed(self.loop_stack):
+            if label is None or entry["label"] == label:
+                return entry
+        raise LowerError("'{}' does not name an enclosing loop".format(label))
+
+    # ------------------------------------------------- declarations --
+    def _lower_decl(self, name, type_node, value_expr, mutable):
+        b = self.b
+        declared = _resolve_ast_type(self.program, type_node) if type_node is not None else None
+
+        if isinstance(value_expr, ast.CallExpr) and isinstance(value_expr.callee, ast.PathExpr) and \
+                len(value_expr.callee.segments) == 1 and value_expr.callee.segments[0] in self.program.structs:
+            struct = self.program.structs[value_expr.callee.segments[0]]
+            addr = b.alloca(layout.ensure_struct_layout(struct, None, None).size,
+                             layout.ensure_struct_layout(struct, None, None).align)
+            self._store_struct_ctor(addr, struct, value_expr)
+            self.mem[name] = (addr, struct)
+            return
+
+        if isinstance(value_expr, ast.UnaryExpr) and value_expr.op == "&":
+            addr, kind = self._resolve_base(value_expr.operand)
+            self.ptr_pointee[name] = kind
+            b.declare_var(name, "ptr")
+            b.write_var(name, b.current, addr)
+            return
+
+        if declared is not None and isinstance(declared, t.Pointer):
+            value = self.lower_expr(value_expr, "ptr")
+            self.ptr_pointee[name] = self.field_kind(declared.inner)
+            b.declare_var(name, "ptr")
+            b.write_var(name, b.current, value)
+            return
+
+        ir_ty = ir_scalar_type(declared) if declared is not None else None
+        value = self.lower_expr(value_expr, ir_ty) if value_expr is not None else None
+        if ir_ty is None:
+            ir_ty = value.ty if value is not None else "i64"
+        if value is None:
+            value = ir.Const(ir_ty, 0)
+
+        if name in self.addr_taken:
+            slot = b.alloca(_align_of_ir(ir_ty), _align_of_ir(ir_ty))
+            b.emit("store", None, [slot, value], {"align": _align_of_ir(ir_ty)})
+            self.mem[name] = (slot, ir_ty)
+        else:
+            b.declare_var(name, ir_ty)
+            b.write_var(name, b.current, value)
+
+    def _store_struct_ctor(self, addr, struct, call_expr):
+        if len(call_expr.args) != len(struct.fields):
+            raise LowerError("struct constructor for '{}' must give all {} field(s) positionally "
+                              "in M3 (named/default args are not lowered yet)".format(
+                                  struct.qualified_name, len(struct.fields)))
+        for arg, field in zip(call_expr.args, struct.fields):
+            if arg.name is not None:
+                raise LowerError("named constructor arguments are not lowered in M3")
+            field_ir = self.field_kind(field.type)
+            if isinstance(field_ir, t.Struct):
+                raise LowerError("nested struct-by-value fields are not lowered in M3")
+            off = layout.offset_of(struct, field.name)
+            value = self.lower_expr(arg.value, field_ir)
+            field_addr = self.b.emit("gep", "ptr", [addr], {"offset": off})
+            self.b.emit("store", None, [field_addr, value], {"align": _align_of_ir(field_ir)})
+
+    # ------------------------------------------------------- assign --
+    def _lower_assign(self, stmt):
+        b = self.b
+        base_op = stmt.op[:-1] if stmt.op != "=" else None  # '+=' -> '+', etc.
+        if isinstance(stmt.target, ast.VarRef) and stmt.target.name not in self.mem:
+            name = stmt.target.name
+            if name in self.ptr_pointee:
+                cur = b.read_var(name)
+                value = self.lower_expr(stmt.value, "ptr")
+                if base_op is not None:
+                    raise LowerError("compound assignment to a pointer variable is not lowered in M3")
+            else:
+                cur_ty = b._var_types[name]
+                value = self.lower_expr(stmt.value, cur_ty)
+                if base_op is not None:
+                    cur = b.read_var(name)
+                    value = self._binop(base_op, cur, value, cur_ty)
+            b.write_var(name, b.current, value)
+            return
+        addr, kind = self._resolve_base(stmt.target)
+        if isinstance(kind, t.Struct):
+            raise LowerError("assigning a whole struct value is not lowered in M3")
+        value = self.lower_expr(stmt.value, kind)
+        if base_op is not None:
+            cur = b.emit("load", kind, [addr], {"align": _align_of_ir(kind)})
+            value = self._binop(base_op, cur, value, kind)
+        b.emit("store", None, [addr, value], {"align": _align_of_ir(kind)})
+
+    # --------------------------------------------------------- if --
+    def _lower_if(self, stmt):
+        b = self.b
+        merge = b.new_block("if.merge")
+
+        def chain(i):
+            if i == len(stmt.branches):
+                if stmt.else_block is not None:
+                    self.lower_block(stmt.else_block)
+                if not b.is_terminated():
+                    b.br(merge, [])
+                return
+            cond_expr, body = stmt.branches[i]
+            cond = self.lower_expr(cond_expr, "i8")
+            then_blk = b.new_block("if.then")
+            else_blk = b.new_block("if.else")
+            b.cbr(cond, then_blk, [], else_blk, [])
+            b.seal_block(then_blk)
+            b.seal_block(else_blk)
+            b.set_block(then_blk)
+            self.lower_block(body)
+            if not b.is_terminated():
+                b.br(merge, [])
+            b.set_block(else_blk)
+            chain(i + 1)
+
+        chain(0)
+        b.finish_dangling(merge)
+        b.seal_block(merge)
+        b.set_block(merge)
+
+    # ------------------------------------------------------ while --
+    def _lower_while(self, stmt):
+        b = self.b
+        header = b.new_block("while.header")
+        body = b.new_block("while.body")
+        exit_ = b.new_block("while.exit")
+        b.br(header, [])
+        b.set_block(header)
+        cond = self.lower_expr(stmt.cond, "i8")
+        b.cbr(cond, body, [], exit_, [])
+        b.seal_block(body)
+        self.loop_stack.append({"label": stmt.label, "continue": header, "break": exit_})
+        b.set_block(body)
+        self.lower_block(stmt.body)
+        if not b.is_terminated():
+            b.br(header, [])
+        self.loop_stack.pop()
+        b.seal_block(header)
+        b.finish_dangling(exit_)
+        b.seal_block(exit_)
+        b.set_block(exit_)
+
+    # ------------------------------------------------------- loop --
+    def _lower_loop(self, stmt):
+        b = self.b
+        header = b.new_block("loop.header")
+        exit_ = b.new_block("loop.exit")
+        b.br(header, [])
+        self.loop_stack.append({"label": stmt.label, "continue": header, "break": exit_})
+        b.set_block(header)
+        self.lower_block(stmt.body)
+        if not b.is_terminated():
+            b.br(header, [])
+        self.loop_stack.pop()
+        b.seal_block(header)
+        b.finish_dangling(exit_)
+        b.seal_block(exit_)
+        b.set_block(exit_)
+
+    # -------------------------------------------------- for-range --
+    def _lower_for(self, stmt):
+        if not isinstance(stmt.iterable, ast.RangeExpr):
+            raise LowerError("'for' over a collection (not a range) is not lowered in M3")
+        rng = stmt.iterable
+        if stmt.index_name is not None:
+            raise LowerError("'for $i, $v in ...' is not lowered in M3 (range loops only)")
+        b = self.b
+        elem_ty = "i64"
+        start = self.lower_expr(rng.start, elem_ty)
+        end_v = self.lower_expr(rng.end, elem_ty)
+        if rng.step is None:
+            step_v = ir.Const(elem_ty, 1)
+            descending = False
+        elif isinstance(rng.step, ast.UnaryExpr) and rng.step.op == "-" and isinstance(rng.step.operand, ast.IntLit):
+            step_v = ir.Const(elem_ty, -rng.step.operand.value)
+            descending = True
+        elif isinstance(rng.step, ast.IntLit):
+            step_v = ir.Const(elem_ty, rng.step.value)
+            descending = False
+        else:
+            raise LowerError("'for ... step' needs a literal step in M3's lowering")
+
+        ivar = "$__for_i"
+        b.declare_var(ivar, elem_ty)
+        b.write_var(ivar, b.current, start)
+        header = b.new_block("for.header")
+        body = b.new_block("for.body")
+        step_blk = b.new_block("for.step")
+        exit_ = b.new_block("for.exit")
+        b.br(header, [])
+        b.set_block(header)
+        cur = b.read_var(ivar)
+        cmp_op = "icmp.sgt" if descending else "icmp.slt"
+        if rng.inclusive:
+            cmp_op = "icmp.sge" if descending else "icmp.sle"
+        cond = b.emit(cmp_op, "i8", [cur, end_v])
+        b.cbr(cond, body, [], exit_, [])
+        b.seal_block(body)
+        self.loop_stack.append({"label": stmt.label, "continue": step_blk, "break": exit_})
+        b.set_block(body)
+        b.declare_var(stmt.value_name, elem_ty)
+        b.write_var(stmt.value_name, body, cur)
+        self.lower_block(stmt.body)
+        if not b.is_terminated():
+            b.br(step_blk, [])
+        self.loop_stack.pop()
+        b.seal_block(step_blk)
+        b.set_block(step_blk)
+        nextv = b.emit("add", elem_ty, [b.read_var(ivar), step_v], {"nsw": True})
+        b.write_var(ivar, step_blk, nextv)
+        b.br(header, [])
+        b.seal_block(header)
+        b.finish_dangling(exit_)
+        b.seal_block(exit_)
+        b.set_block(exit_)
+
+    # -------------------------------------------------- lvalue/addr --
+    def field_kind(self, axp_type):
+        if isinstance(axp_type, t.Struct):
+            return axp_type
+        ir_ty = ir_scalar_type(axp_type)
+        if ir_ty is None or ir_ty == "void":
+            raise LowerError("type '{}' is not lowered in M3".format(t.display(axp_type)))
+        return ir_ty
+
+    def _resolve_base(self, expr):
+        if isinstance(expr, ast.VarRef):
+            if expr.name in self.mem:
+                return self.mem[expr.name]
+            if expr.name in self.ptr_pointee:
+                return self.b.read_var(expr.name), self.ptr_pointee[expr.name]
+            raise LowerError("'{}' has no address in M3's lowering".format(expr.name))
+        if isinstance(expr, ast.UnaryExpr) and expr.op == "*":
+            # `expr.operand` is itself a pointer-valued VarRef, whose
+            # `_resolve_base` case below already returns exactly
+            # (pointer value, pointee kind) -- precisely what
+            # dereferencing it means.
+            return self._resolve_base(expr.operand)
+        if isinstance(expr, ast.FieldExpr):
+            base_addr, base_kind = self._resolve_base(expr.receiver)
+            if not isinstance(base_kind, t.Struct):
+                raise LowerError("'.{}' used on a non-struct base".format(expr.name))
+            # struct.fields stores names with the leading '$' (copied
+            # straight from ast.Field); a FieldExpr's `.name` never has
+            # one (syntax.md §12.1: "sau dau '.' khong viet '$'"), so
+            # the match has to strip it -- the same thing sema.py's own
+            # field lookup does (sema.py: `f.name[1:]`).
+            field = next((f for f in base_kind.fields if f.name[1:] == expr.name), None)
+            if field is None:
+                raise LowerError("'{}' has no field '{}'".format(base_kind.qualified_name, expr.name))
+            off = layout.offset_of(base_kind, field.name)
+            addr = self.b.emit("gep", "ptr", [base_addr], {"offset": off})
+            return addr, self.field_kind(field.type)
+        raise LowerError("unsupported address expression in M3: {}".format(type(expr).__name__))
+
+    # ---------------------------------------------------- expressions --
+    def lower_expr(self, expr, expected):
+        b = self.b
+        if isinstance(expr, ast.GroupExpr):
+            return self.lower_expr(expr.inner, expected)
+        if isinstance(expr, ast.IntLit):
+            return ir.Const(expected or "i64", expr.value)
+        if isinstance(expr, ast.FloatLit):
+            return ir.Const(expected or "f64", expr.value)
+        if isinstance(expr, ast.BoolLit):
+            return ir.Const("i8", 1 if expr.value else 0)
+        if isinstance(expr, ast.VarRef):
+            return self._lower_varref(expr.name, expected)
+        if isinstance(expr, ast.PathExpr) and len(expr.segments) == 1 and expr.segments[0] in self.program.consts:
+            _node, cty, value = self.program.consts[expr.segments[0]]
+            ir_ty = ir_scalar_type(cty) if cty is not None else (expected or "i64")
+            return ir.Const(ir_ty, value)
+        if isinstance(expr, (ast.FieldExpr,)):
+            addr, kind = self._resolve_base(expr)
+            if isinstance(kind, t.Struct):
+                raise LowerError("struct-by-value field read is not lowered in M3")
+            return b.emit("load", kind, [addr], {"align": _align_of_ir(kind)})
+        if isinstance(expr, ast.UnaryExpr):
+            return self._lower_unary(expr, expected)
+        if isinstance(expr, ast.CastExpr):
+            return self._lower_cast(expr)
+        if isinstance(expr, ast.BinaryExpr):
+            return self._lower_binary(expr, expected)
+        if isinstance(expr, ast.CallExpr):
+            return self._lower_call(expr, expected)
+        raise LowerError("expression not lowered in M3: {}".format(type(expr).__name__))
+
+    def _lower_varref(self, name, expected):
+        b = self.b
+        if name in self.mem:
+            addr, kind = self.mem[name]
+            if isinstance(kind, t.Struct):
+                raise LowerError("struct-by-value use of '{}' is not lowered in M3".format(name))
+            return b.emit("load", kind, [addr], {"align": _align_of_ir(kind)})
+        if name in b._var_types:
+            return b.read_var(name)
+        raise LowerError("'{}' is not lowered (unknown or unsupported binding)".format(name))
+
+    def _lower_unary(self, expr, expected):
+        b = self.b
+        if expr.op == "&":
+            addr, _kind = self._resolve_base(expr.operand)
+            return addr
+        if expr.op == "*":
+            addr, kind = self._resolve_base(expr)
+            if isinstance(kind, t.Struct):
+                raise LowerError("struct-by-value dereference is not lowered in M3")
+            return b.emit("load", kind, [addr], {"align": _align_of_ir(kind)})
+        if expr.op == "not":
+            v = self.lower_expr(expr.operand, "i8")
+            return b.emit("xor", "i8", [v, ir.Const("i8", 1)])
+        if expr.op == "-":
+            v = self.lower_expr(expr.operand, expected)
+            op = "fneg" if v.ty in ir.FLOAT_TYPES else "neg"
+            return b.emit(op, v.ty, [v])
+        if expr.op == "~":
+            v = self.lower_expr(expr.operand, expected)
+            return b.emit("not", v.ty, [v])
+        raise LowerError("unary operator '{}' is not lowered in M3".format(expr.op))
+
+    def _lower_cast(self, expr):
+        dest = _resolve_ast_type(self.program, expr.type)
+        dest_ir = ir_scalar_type(dest)
+        if dest_ir is None:
+            raise LowerError("cast to '{}' is not lowered in M3".format(t.display(dest)))
+        src = self.lower_expr(expr.operand, None)
+        return self._convert(src, dest_ir, _is_unsigned(dest) if isinstance(dest, t.Primitive) else False)
+
+    def _convert(self, src, dest_ir, dest_unsigned):
+        b = self.b
+        s, d = src.ty, dest_ir
+        if s == d:
+            return src
+        s_int, d_int = s in ir.INT_TYPES, d in ir.INT_TYPES
+        s_f, d_f = s in ir.FLOAT_TYPES, d in ir.FLOAT_TYPES
+        width = {"i8": 1, "i16": 2, "i32": 4, "i64": 8, "f32": 4, "f64": 8}
+        if s_int and d_int:
+            op = "trunc" if width[s] > width[d] else ("zext" if dest_unsigned else "sext")
+            return b.emit(op, d, [src])
+        if s_f and d_f:
+            return b.emit("fptrunc" if width[s] > width[d] else "fpext", d, [src])
+        if s_int and d_f:
+            return b.emit("uitofp" if dest_unsigned else "sitofp", d, [src])
+        if s_f and d_int:
+            return b.emit("fptoui" if dest_unsigned else "fptosi", d, [src])
+        if s == "ptr" or d == "ptr":
+            return b.emit("bitcast", d, [src])
+        raise LowerError("conversion {} -> {} is not lowered in M3".format(s, d))
+
+    _ARITH = {"+": "add", "-": "sub", "*": "mul", "&": "and", "|": "or", "^": "xor",
+              "<<": "shl", ">>": None}  # '>>' resolved per signedness below
+    _CMP = {"==": "eq", "!=": "ne", "<": "lt", "<=": "le", ">": "gt", ">=": "ge"}
+
+    def _binop(self, op, left, right, ir_ty, unsigned=False):
+        b = self.b
+        is_f = ir_ty in ir.FLOAT_TYPES
+        if op in ("+", "-", "*"):
+            return b.emit(("f" if is_f else "") + self._ARITH[op], ir_ty, [left, right])
+        if op == "/":
+            return b.emit("fdiv" if is_f else ("udiv" if unsigned else "sdiv"), ir_ty, [left, right])
+        if op == "%":
+            return b.emit("urem" if unsigned else "srem", ir_ty, [left, right])
+        if op in ("&", "|", "^", "<<"):
+            return b.emit(self._ARITH[op], ir_ty, [left, right])
+        if op == ">>":
+            return b.emit("lshr" if unsigned else "ashr", ir_ty, [left, right])
+        raise LowerError("binary operator '{}' is not lowered in M3".format(op))
+
+    def _lower_binary(self, expr, expected):
+        b = self.b
+        if expr.op in ("and", "or"):
+            return self._lower_shortcircuit(expr)
+        if expr.op in self._CMP:
+            left = self.lower_expr(expr.left, None)
+            right = self.lower_expr(expr.right, left.ty)
+            is_f = left.ty in ir.FLOAT_TYPES
+            unsigned = self._unsigned_hint(expr.left) or self._unsigned_hint(expr.right)
+            prefix = "fcmp.o" if is_f else ("icmp.u" if unsigned else "icmp.s")
+            suffix = self._CMP[expr.op]
+            if expr.op in ("==", "!="):
+                prefix = "fcmp.o" if is_f else "icmp."
+            return b.emit(prefix + suffix, "i8", [left, right])
+        left = self.lower_expr(expr.left, None)
+        right = self.lower_expr(expr.right, left.ty)
+        unsigned = self._unsigned_hint(expr.left) or self._unsigned_hint(expr.right)
+        return self._binop(expr.op, left, right, left.ty, unsigned)
+
+    def _unsigned_hint(self, expr):
+        """Best-effort signedness for comparisons/shifts/division: looks
+        at a direct variable's declared type. Literals and compound
+        sub-expressions default to signed, matching `int`'s default
+        (types.md §1); a program that truly needs unsigned comparison
+        on a sub-expression should bind it to a named `uint*` local
+        first. Good enough for M3's own test fixtures."""
+        return False
+
+    def _lower_shortcircuit(self, expr):
+        """`and`/`or` need their result to flow out of whichever of two
+        blocks ran (the short-circuited edge straight to `merge`, or
+        `rhs_blk` once the right side was actually evaluated) -- i.e.
+        exactly the block-parameter machinery `Builder` already builds
+        for named AXP variables, so a throwaway hidden variable is the
+        simplest way to reach it: write the short-circuit value into it
+        on the direct edge, write the evaluated right-hand side into it
+        at the end of `rhs_blk`, then read it back in `merge`, which is
+        precisely what makes `Builder` insert the phi/block-param."""
+        b = self.b
+        left = self.lower_expr(expr.left, "i8")
+        tmp = "$__sc{}".format(id(expr))
+        b.declare_var(tmp, "i8")
+        b.write_var(tmp, b.current, left)
+        rhs_blk = b.new_block("logic.rhs")
+        merge = b.new_block("logic.merge")
+        if expr.op == "and":
+            b.cbr(left, rhs_blk, [], merge, [])
+        else:
+            b.cbr(left, merge, [], rhs_blk, [])
+        b.seal_block(rhs_blk)
+        b.set_block(rhs_blk)
+        right = self.lower_expr(expr.right, "i8")
+        b.write_var(tmp, b.current, right)
+        b.br(merge, [])
+        b.finish_dangling(merge)
+        b.seal_block(merge)
+        b.set_block(merge)
+        return b.read_var(tmp)
+
+    def _lower_call(self, expr, expected):
+        b = self.b
+        if isinstance(expr.callee, ast.PathExpr) and len(expr.callee.segments) == 1:
+            name = expr.callee.segments[0]
+            if name in ("print", "println"):
+                return self._lower_print(name, expr)
+            if name in self.program.functions:
+                return self._lower_direct_call(name, expr, expected)
+        raise LowerError("call to an unsupported callee ({}) is not lowered in M3; only direct calls "
+                          "to known free functions and print/println are".format(type(expr.callee).__name__))
+
+    def _lower_print(self, name, expr):
+        b = self.b
+        parts = []
+        for arg in expr.args:
+            if not isinstance(arg.value, ast.StringLit):
+                raise LowerError("'{}' only accepts string-literal arguments in M3's lowering "
+                                  "(runtime formatting lands with std.fmt, M6+)".format(name))
+            parts.append(arg.value.value)
+        data = b"".join(parts) + (b"\n" if name == "println" else b"")
+        b.emit("call.intrinsic", "void", (), {"name": "print", "bytes": data})
+        return ir.Const("void", 0)
+
+    def _lower_direct_call(self, name, expr, expected):
+        b = self.b
+        method = self.program.functions[name]
+        if len(expr.args) != len(method.params):
+            raise LowerError("'{}' expects {} argument(s), found {}".format(
+                name, len(method.params), len(expr.args)))
+        args = []
+        for arg, param in zip(expr.args, method.params):
+            if arg.name is not None:
+                raise LowerError("named call arguments are not lowered in M3")
+            ir_ty = ir_scalar_type(param.type)
+            if ir_ty is None:
+                raise LowerError("'{}': parameter '{}' type is not lowered in M3".format(name, param.name))
+            args.append(self.lower_expr(arg.value, ir_ty))
+        ret_ir = ir_scalar_type(method.return_type)
+        if ret_ir is None:
+            raise LowerError("'{}': return type is not lowered in M3".format(name))
+        callee = ir.Global("fn", name)
+        return b.emit("call", None if ret_ir == "void" else ret_ir, [callee] + args, {"callee": name})

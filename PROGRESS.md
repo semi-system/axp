@@ -1,11 +1,12 @@
 # AXP — Progress
 
-Last updated: 2026-12-17 (M2)
+Last updated: 2026-12-17 (M3)
 
 ## Current status
-- **Active milestone:** M3 — AXP-IR, Braun SSA construction, verifier, interpreter. M0, M1 and M2 are done.
+- **Active milestone:** M3 — AXP-IR, Braun SSA construction, verifier, interpreter. M0, M1 and M2 are done;
+  M3's core is implemented and locally verified, see the checklist below.
 - **Target:** x86_64. The arm64 track is not started; it waits for x86_64 M9.
-- **Branch:** `main` (`m2/sema` merged with `--no-ff`, CI green on `main`).
+- **Branch:** `m3/ir`, not yet merged to `main`.
 
 ## x86_64 milestones
 | M | Scope (see PLAN §7) | Status |
@@ -13,7 +14,7 @@ Last updated: 2026-12-17 (M2)
 | M0 | Spec split into `docs/spec/*`, machine-model schema, prelude, repo skeleton, CI | Done |
 | M1 | Lexer, parser (§12 syntax), AST, diagnostics with fix-its, `axp fmt` | Done |
 | M2 | Sema (6 passes), layout, const-eval, `let/var`, interfaces | Done |
-| M3 | AXP-IR, Braun SSA, verifier, interpreter | Not started |
+| M3 | AXP-IR, Braun SSA, verifier, interpreter | In progress (core implemented and locally verified; see checklist) |
 | M4 | x86_64 encoder (base + SSE2 + VEX), relaxation, relocation, ELF writer | Not started |
 | M5 | ISel, two-address, linear scan, frame, AXP-ABI, atomics | Not started |
 | M6 | Runtime + core std, vDSO, debug allocator | Not started |
@@ -107,9 +108,61 @@ Last updated: 2026-12-17 (M2)
 - [ ] Monomorphize pass is bound-checking only for now; actual code generation of generic instances
       waits for M4+ (there is no backend yet to generate code for)
 
+## M3 checklist
+- [x] `bootstrap/axpc0/ir/ir.py`: the IR data model -- `Instr` doubles as its own SSA value (no separate
+      `Value` wrapper), `BlockParam` (ir.md §1's stand-in for phi nodes), `Const`, `Global`, `BasicBlock`,
+      `Function`, `Module`, plus `compute_preds`/`successors`/`all_operands`/`replace_all_uses` shared by
+      the verifier, the passes and the interpreter. Scalar IR types only (`i8..i64, f32, f64, ptr, void`)
+      -- `v128/v256/v512`/mask types wait for SIMD (M8), atomics for M5
+- [x] `bootstrap/axpc0/ir/builder.py`: Braun et al. 2013 SSA construction (incomplete block params while
+      a block is unsealed, retroactive `add_phi_operands` on seal, simplified trivial-phi removal)
+- [x] `bootstrap/axpc0/ir/lower.py`: AST+`sema.Program` -> `ir.Module`, direct from the AST per ir.md §1
+      (no mem2reg pass). A deliberate M3 subset -- free functions only (no methods/generics/interfaces),
+      scalars + local/pointed-to structs (no struct-by-value params/returns/copies), control flow
+      (`if/while/loop/for`-range/`break`/`continue` with labels), direct calls, and `print`/`println`
+      with string-literal arguments only; every unsupported construct raises a clear `LowerError`
+      (RULE §5.1), never crashes
+- [x] `bootstrap/axpc0/ir/verify.py`: ir.md §6 checks 1-4, 6 and 8 (block/terminator shape, branch-arg
+      arity and types, SSA dominance via a standard iterative dominator computation, `alloca`-in-entry,
+      ScopeBalance, `call.err` edge completeness). Checks 5 (volatile-ordering) and 7 (`musttail`) have
+      nothing to verify yet -- noted in the module docstring for when that lands
+- [x] `bootstrap/axpc0/ir/textfmt.py`: the text-format **printer** (ir.md §5); the **parser** is
+      deliberately deferred (see its own docstring) -- every M3 test drives the pipeline through
+      `lower.py`, not through re-parsed text, so a parser would not yet pull its own weight. The
+      `ir-interp` stage instead checks printing the same module twice is byte-identical
+- [x] `bootstrap/axpc0/ir/interp.py`: the interpreter oracle (ir.md §7) -- byte-accurate memory as
+      independently allocated segments (`Addr(segment, offset)` pairs instead of raw 64-bit addresses;
+      realistic addresses are a backend/M4 concern), one fresh set of segments per call (so recursion is
+      safe), canonical-unsigned integer storage with signed ops reinterpreting on demand (so `icmp.u*`
+      and `icmp.s*` can disagree about the same stored bits, which they must)
+- [x] `bootstrap/axpc0/ir/passes/{simplify_cfg,const_fold,dce}.py`: the three "Always (M3)" passes
+      (ir.md §8) -- unreachable-block removal + single-pred/single-succ block merging; constant folding
+      that reuses the interpreter's own `_execute` rather than a second copy of the arithmetic, and skips
+      (never approximates) whenever evaluating would trap; dead-code elimination for both instructions
+      and now-unused block parameters, run to a fixed point
+- [x] `axp ir`/`axp run` driver subcommands, and a shared `_lower_file()` helper (parse -> check -> lower
+      -> verify -> {simplify-cfg, const-fold, dce}, each followed by re-verification) reused by the
+      `ir-interp` test stage so the CLI and the tests can never drift apart (same pattern as M2's
+      `format_layout_report`)
+- [x] `tests/run/*.axp` + `.expected` (5 fixtures: hello-world/`print`, arithmetic + `and`/`not`
+      short-circuit, `while`/`break`/`continue`/labeled-range-`for`, recursion (`fib`), and a struct
+      local mutated through a pointer parameter + `&`/`*`); `.expected` is stdout followed by `exit: N`
+- [x] `tools/run_tests.py` stage `ir-interp` implemented and wired into CI as its own step, folded into
+      the same "every stage must pass" gate as M1/M2's stages
+- [x] Verified locally end to end via WSL2 Ubuntu 22.04, including re-running under
+      `PYTHONHASHSEED=1,2,3` to confirm no hash-order leakage in the builder's phi resolution or the
+      passes
+- [ ] Error unions (`T|E`, `try`/`catch`, `call.err`/`ret.err`), enums/`match`, interfaces/generics
+      (beyond M2's bound-checking), closures, `defer`/`using`/`temp`, `@soa`, atomics, vectors and `asm`
+      are not lowered by `lower.py` yet -- each raises `LowerError` rather than silently miscompiling;
+      `call.err`/`ret.err` exist in the IR/verifier/interpreter already (ready the day a lowering path
+      produces them) but nothing emits them yet
+- [ ] `axp check --core` (still not needed until M9)
+- [ ] CI green on `main` for `m3/ir`
+
 ## Next steps
-1. Start M3 (AXP-IR, Braun SSA construction with block arguments, verifier, interpreter) on a new
-   `m3/ir` branch.
+1. Push `m3/ir`, confirm CI is green, merge to `main`.
+2. Start M4 (x86_64 encoder: base + SSE2 + VEX, branch relaxation, relocation, ELF writer).
 
 ## Environment notes
 - **Development machine:** Windows 10 IoT Enterprise LTSC 2021.
@@ -154,6 +207,60 @@ Last updated: 2026-12-17 (M2)
 | 2026-12-17 | Integer/float literals are untyped until used: `expected` threads through `_check_expr`/`let`/`var`/`return`/assign/call-args instead of literals defaulting to a fixed `int64`/`float64` | types.md §6, sema.py |
 | 2026-12-17 | Prelude constants (`KiB/MiB/GiB/TiB`, `PI`, `E`) are pre-populated into `program.consts` at `Sema.__init__`, not lazily resolved | prelude.md §12.11 |
 | 2026-12-17 | `layout.py` functions are demand-driven and memoized rather than ordered by pass, so `sizeof`/`alignof` can be called from Resolve, Const-eval, or Check-bodies interchangeably | layout.md |
+| 2026-12-17 | An `Instr` with a result doubles as its own SSA value (no separate `Value` wrapper); `bool`/`icmp`/`fcmp` results are plain `i8` (0/1), not a separate 1-bit type the spec never asked for | ir.md §2-3, ir.py |
+| 2026-12-17 | The IR text format ships printer-only in M3; the parser is deferred to whichever backend milestone first needs hand-written `.ir` fixtures, since every M3 test drives the pipeline through `lower.py` instead | ir.md §5, textfmt.py |
+| 2026-12-17 | `lower.py`'s M3 scope: free functions only (no methods/generics/interfaces/closures/enums/match/error-unions/`@soa`/atomics/vectors/`asm`/`defer`/`using`); every unsupported construct is a clear `LowerError`, never a miscompile | ir.md §1, lower.py |
+| 2026-12-17 | The interpreter represents pointers as `Addr(segment, offset)` pairs over independently allocated byte-array segments, not raw 64-bit addresses -- realistic addresses are deferred to the ELF-layout backend (M4) | ir.md §7, interp.py |
+| 2026-12-17 | Interpreter integers are stored canonically unsigned (raw bit pattern); signed ops (`icmp.s*`, `sdiv`, `srem`, `ashr`, `sitofp`, `sext`) reinterpret on demand instead of the env holding a pre-signed value | ir.md §2, interp.py |
+
+## Bugs found and fixed while writing M3 (kept here as a record, not in code comments, per RULE §9)
+- **The single worst bug of M3, found via `tests/run/loops.axp`:** `Builder._replace_param` (trivial-phi
+  removal) rewrote a block's branch-argument lists by *rebinding* them (`instr.attrs["args"] = [...]` via
+  a list comprehension) instead of mutating the existing list object in place. `self._edges` keeps the
+  exact same list objects that each terminator's `attrs["args"]`/`attrs["t_args"]`/etc. hold, specifically
+  so that a later `args.append(...)` (when some *other* variable's phi is resolved afterward) still lands
+  in the instruction that actually gets printed/executed. Rebinding silently created a second, disconnected
+  list: whichever variable's phi got resolved *before* a nested trivial-phi removal fired kept writing into
+  the orphaned old list, while the real terminator kept its stale, shorter one -- the verifier caught this
+  immediately as "N arguments passed, block expects N+1" once a `break` inside a `while` made a *different*,
+  outer `for` loop's own block trivially collapse mid-construction. Fixed by mutating every list in place
+  (`lst[i] = value` instead of list-comprehension rebinding) in `_replace_param`.
+- **`Builder.finish_dangling` stamped `unreachable` into an `if`/loop merge block just because it had no
+  instructions yet**, not because it had no predecessors -- which is true of *every* freshly created block,
+  so it corrupted the ordinary case (an `if`'s merge block, meant to keep accumulating the statements that
+  come after the `if`) rather than only the genuinely dead case (a `loop {}` nobody breaks out of). Fixed
+  to check `self._edges.get(block, [])` (real incoming edges) instead of `block.terminator() is None`.
+- **DCE's liveness walk crashed on `BlockParam`** (`AttributeError: 'BlockParam' object has no attribute
+  'operands'`): the worklist mixed `Instr` and `BlockParam` objects, and `ir.all_operands()` assumes an
+  `Instr`. Fixed by giving `BlockParam` its own liveness rule in the worklist (its value comes from the
+  matching argument on every incoming edge, not from "operands" on the param itself), rather than only
+  skipping it, which would have under-marked things live.
+- **A 16-byte pointer encoding silently overran adjacent struct fields:** the interpreter's first
+  `_store_ptr`/`_load_ptr` packed `(segment, offset)` as two 8-byte words (16 bytes total), but
+  `layout.py`'s `PTR_SIZE` is 8 -- storing a pointer field would stomp whatever the layout engine placed
+  right after it. Fixed to pack both into one 8-byte word (`segment << 32 | offset`), with segment ids
+  starting at 1 so 0 is free to mean null.
+- **`struct.fields` stores field names with the leading `$`** (copied straight from `ast.Field`), but
+  `FieldExpr.name` never has one (syntax.md §12.1: no `$` after `.`) -- `lower.py`'s field lookup compared
+  the two directly and could never match, so `$v.x` failed with "'Vec3' has no field 'x'" even though the
+  field obviously existed. Fixed to strip the `$` before comparing, the same way `sema.py`'s own field
+  lookup already does (`f.name[1:]`).
+- **Integer op results were inconsistently signed vs. unsigned internally** (`add`/`sub`/`mul`/`neg` wrapped
+  as signed, `and`/`or`/`xor`/`shl`/`not` wrapped as unsigned), so an `icmp.u*` comparison on a value that
+  happened to come from an `add` would compare the wrong thing in Python (a negative int against a
+  non-negative one) instead of comparing their bit patterns as unsigned. Settled on one canonical
+  representation -- every integer value is stored as its raw unsigned bit pattern -- with `_as_signed()`
+  reinterpreting on demand only where the operation is actually signed (ir.md §2: "signedness is carried by
+  the operations, not the types").
+- A short-circuit `and`/`or` lowering attempt that tried to pass values directly as branch arguments
+  (`b.cbr(left, rhs_blk, [], merge, [left])`) never actually produced a block parameter -- `Builder` only
+  creates those lazily through a *named variable* read while a block is unsealed, never from a bare value
+  handed to `cbr`/`br`. Rewrote to write the short-circuit result into a hidden per-expression variable and
+  read it back in `merge`, which is what actually triggers the phi machinery -- the same mechanism every
+  other control-flow construct in `lower.py` already relies on.
+- All six found via the real `tests/run/*.axp` fixtures (either the verifier rejecting the lowered IR, or
+  an interpreter traceback, or a wrong exit code against the hand-computed expected value), plus one
+  re-confirmed under `PYTHONHASHSEED=1,2,3`.
 
 ## Bugs found and fixed while writing M2 (kept here as a record, not in code comments, per RULE §9)
 - **Real determinism bug:** `_free_var_refs` returned a raw Python `set` of captured variable names, iterated directly when reporting closure-capture diagnostics; under hash randomization the report order could differ across runs. Fixed by returning `sorted(found)`; verified by running the same fixture under `PYTHONHASHSEED=1,2,3` and diffing identical output.

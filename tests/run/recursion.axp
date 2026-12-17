@@ -1,0 +1,12 @@
+module run.recursion;
+
+function fib($n: int32): int32 {
+    if $n < 2 {
+        return $n;
+    }
+    return fib($n - 1) + fib($n - 2);
+}
+
+function main(): int32 {
+    return fib(10);
+}
