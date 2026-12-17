@@ -1,15 +1,17 @@
 # AXP — Progress
 
-Last updated: 2026-12-17 (M5 merged; build order updated; M6 checkpoints 1-3: `static` globals, Context/arena, `temp { }`)
+Last updated: 2026-12-17 (M5 merged; build order updated; M6 checkpoints 1-4: `static` globals, Context/arena, `temp { }`, `defer`/scope-stack cleanup)
 
 ## Current status
 - **Active milestone:** M6 — runtime + core std (Context, `r14` cold path, VM arena, `using`/`temp`/
-  `defer`, panic, `static`, constructors, debug allocator). M0 through M5 are done and merged. Three M6
+  `defer`, panic, `static`, constructors, debug allocator). M0 through M5 are done and merged. Four M6
   checkpoints are done: `static` module-level globals (a real third `PT_LOAD`/`.data`/`.bss` ELF
   segment); Context (`r15`)/`r14`'s lazy-commit bump allocator/VM arena -- a real `mmap`+`mprotect`
-  mechanism, hand-verified against `strace`; and `temp { }` blocks (save/restore `r14`, proven to
-  genuinely reuse committed memory, also via `strace`). See the M6 checklist below for what's next
-  (`using`, `defer`, panic, debug allocator, `Heap`).
+  mechanism, hand-verified against `strace`; `temp { }` blocks; and the scope-stack cleanup machinery
+  (`defer`, plus `temp { }` with an early `return`/`break`/`continue` inside it) -- each verified during
+  development via `strace` with inputs specifically chosen to distinguish correct cleanup from a plausible
+  bug, not just by matching an exit code. See the M6 checklist below for what's next (`using`, panic,
+  debug allocator, `Heap`).
 - **Target:** x86_64. The arm64 track is not started; it waits for x86_64 M9.
 - **Branch:** `main` (`m5/isel-regalloc` merged `--no-ff`, CI green); this round is on `m6/runtime`.
 - **Build order change (2026-12-17):** M9 (self-host) now runs right after M6, ahead of M7/M8 -- see
@@ -30,7 +32,7 @@ directly in AXP inside `compiler/`, never implemented in Python first.
 | M3 | AXP-IR, Braun SSA, verifier, interpreter | Done |
 | M4 | x86_64 encoder (base + SSE2 + VEX), relocation, ELF writer | Done |
 | M5 | ISel, two-address, linear scan, frame, AXP-ABI, atomics | Done (error unions, `select`, atomics, `become`, `syscall6`, struct-by-value params, and a real SSA linear-scan register allocator; merged, CI green on `main`) |
-| M6 | Runtime + core std, vDSO, debug allocator | In progress -- checkpoints 1 (`static` globals), 2 (Context/`r14`/VM arena) and 3 (`temp { }`) done; `using`/`defer`/panic/`Heap`/`std.math`/vDSO not started |
+| M6 | Runtime + core std, vDSO, debug allocator | In progress -- checkpoints 1 (`static` globals), 2 (Context/`r14`/VM arena), 3 (`temp { }`) and 4 (`defer`, scope-stack cleanup) done; `using`/panic/`Heap`/`std.math`/vDSO not started |
 | M9 | Self-host (`axpc2 == axpc3`); `bootstrap/axpc0` frozen afterward | Not started -- moved up, right after M6 |
 | M7 | Core optimizer | Not started -- written in AXP inside `compiler/`, after M9 |
 | M8 | SIMD, EVEX, `.altinstructions`, `@cpu_dispatch` | Not started -- written in AXP inside `compiler/`, after M9 |
@@ -494,6 +496,55 @@ incremental commits, correctly interacting with the real register allocator) is 
 - [ ] **Carry-forwards:** `temp { }`/`using { }` containing `return`/`break`/`continue`; `using $arena { }`
       (swapping `ctx.alloc`, needs a real Allocator abstraction that does not exist yet); `defer`/
       `errdefer` (needs the same scope-stack cleanup machinery)
+- [x] CI green on `main` for this checkpoint (merge commit `a733b3b`)
+
+### M6, checkpoint 4: the scope-stack cleanup machinery -- `defer`, and `temp { }` with early exits
+The piece checkpoint 3 explicitly deferred: `return`/`break`/`continue` reaching out of a `temp { }`
+block, plus `defer` itself -- both need the exact same thing (every currently-open scope unwound in
+LIFO order on any exit), so this builds it once for both rather than bolting one onto the other.
+- [x] `FnLower.cleanup_stack`: a list of open frames, `("temp", saved_r14, scope_id)` or
+      `("defer", ast_body, scope_id)`. `lower_block` (used uniformly for every `{ }` in this file -- `if`/
+      `while`/`for`/function bodies, not just `temp`) now captures `depth = len(cleanup_stack)` on entry
+      and, via the new shared `_lower_scoped_statements`, unwinds and pops every frame opened at or after
+      that depth once the block ends *normally* -- which is what makes a `defer` declared inside an
+      untaken `if`-branch correctly never fire, and a `defer` inside a branch that *is* taken correctly
+      fire right when that branch's own block ends, not linger until the whole function returns
+- [x] `return`/`break`/`continue` (`lower_stmt`) now walk `cleanup_stack` themselves before jumping: a
+      bare `return` unwinds the *entire* stack (exits every enclosing scope); `break`/`continue` only
+      unwind down to the depth `loop_stack`'s own entry recorded when that specific loop was entered
+      (an outer `temp { }` wrapping the whole loop stays open across an inner `break`, correctly). The
+      return *value* expression is lowered before any cleanup runs, matching ordinary defer semantics
+      everywhere else (Go, Zig, ...): cleanup can still observe/mutate shared state, but can't retroactively
+      change an already-evaluated return value
+- [x] `temp { }`'s own early-exit restriction from checkpoint 3 is **lifted**: it now just pushes its
+      frame and lowers its body through the same shared machinery, so `return`/`break`/`continue` inside
+      it restore `r14` correctly via the general mechanism, not a special case
+- [x] `defer <stmt>;` (ir.md §11.9): pushes a frame holding the deferred AST node itself (not yet-
+      lowered IR); `_emit_cleanup` lowers it fresh at *each* exit site it needs to run at -- correct under
+      Braun-style SSA construction (each site is its own block, `read_var`/block-params resolve exactly
+      as of that point in the CFG), at the cost of duplicated code across exit paths. `errdefer` is not
+      lowered yet (needs to tell an error-exit apart from an ok one at the unwind site, which nothing
+      here threads through); `return become` inside any open `temp`/`defer` scope is a clear `LowerError`
+      (ir.md §11.9: "become bên trong using/defer/temp là lỗi compile")
+- [x] `scope_enter`/`scope_exit` IR markers (reserved since M3, never emitted until now) are actually
+      emitted around every frame, so `ir/verify.py`'s existing ScopeBalance check is real verification
+      from here on, not a check that always vacuously passes -- added to `const_fold.py`'s
+      `_NOT_FOLDABLE` and `dce.py`'s `_SIDE_EFFECTS` (no result of their own to stay alive otherwise);
+      `codegen.py`/`interp.py` both treat them as pure no-ops (zero runtime cost, exactly as a compile-
+      time-only bookkeeping marker should be)
+- [x] `tests/run/defer.axp` (exit 6): LIFO order between two defers (hand-computed: wrong order would
+      read 98 instead of 89 in the low two digits of the log), and a defer inside an untaken `if`-branch
+      provably not leaking into the code after it. `tests/run/temp_early_exit.axp` (exit 6): `return`
+      and `break` both escaping a `temp { }` block -- each verified during development via
+      `strace -e trace=mprotect` with a *deliberately sized* follow-up allocation chosen so it would
+      force a detectable extra `mprotect` call if `r14` had *not* been correctly restored (a naive
+      "exit code matches" check does not distinguish the two cases, since both stay under memory the
+      temp block's own larger allocation already committed either way)
+- [x] Full regression: all 16 `tests/run/*.axp` fixtures pass under `ir-interp`/`native`/`repro`/
+      `regalloc-stress` (all four limits)
+- [ ] **Carry-forwards:** `errdefer`; `using { }` (needs a real Allocator abstraction); `return become`
+      is rejected rather than made to work inside an open scope (PLAN already says this must be a
+      compile error, so nothing is actually owed here, just noting it is enforced now)
 - [ ] CI green on `main` for this checkpoint
 
 ## Next steps
@@ -501,12 +552,12 @@ incremental commits, correctly interacting with the real register allocator) is 
    green on `main`).
 2. ~~Reorder the milestone table: self-host (M9) moves right after M6, ahead of M7/M8.~~ Done: PLAN §7
    got an "Actual execution order" note, and this file's own milestone table above now reflects it.
-3. M6 in progress: checkpoints 1 (`static` globals), 2 (Context/`r14`/VM arena) and 3 (`temp { }`) are
-   done locally, checkpoint 3 pending push/CI/merge. Next: the scope-stack cleanup machinery `defer`,
-   `using { }` and `temp`/`return`-containing-blocks all need (one build, three consumers), then panic +
-   the debug allocator + single-thread `Heap`, then scalar `std.math`/vDSO -- in that order, since each
-   needs the one before it (the cleanup machinery before a real `try`-with-cleanup story; panic before
-   any debug-mode check that traps).
+3. M6 in progress: checkpoints 1 (`static` globals), 2 (Context/`r14`/VM arena), 3 (`temp { }`) and 4
+   (`defer`/scope-stack cleanup) are done locally, checkpoint 4 pending push/CI/merge. Next: panic
+   (semantics.md §9 -- symbolised address, exit 134, no unwind), needed before any debug-mode check that
+   traps can exist; then the debug allocator + single-thread `Heap`; then scalar `std.math`/vDSO.
+   `using { }` (swapping `ctx.alloc`) stays carried forward until a real Allocator abstraction exists --
+   it is the one piece of M6's own checklist the cleanup machinery above did not also unblock.
 
 ## Environment notes
 - **Development machine:** Windows 10 IoT Enterprise LTSC 2021.
@@ -583,6 +634,9 @@ incremental commits, correctly interacting with the real register allocator) is 
 | 2026-12-17 | The temp arena reserves a fixed 1 GiB (`PROT_NONE`, costs no real memory) rather than the spec's own 64 GiB example, a conservative starting size for this checkpoint, easy to raise later; the reservation-exceeded panic path is not implemented yet (carried forward) | link.py |
 | 2026-12-17 | The hidden Context block (`r15`) is a compiler-internal 16-byte blob at the very start of `.bss`, never a `static` global and never nameable from AXP source -- `_start`'s own `mov r15, <addr>` immediate is patched after the whole `.data`/`.bss` layout is computed, the same "layout first, patch after" shape every other fixup already uses | link.py |
 | 2026-12-17 | `temp { }` is scoped to bodies with no `return`/`break`/`continue` reaching out of them; restoring `r14` correctly on that exit shape needs the same scope-stack cleanup machinery `defer`/`using` will also need, worth building once for all three rather than first for `temp` alone | lower.py |
+| 2026-12-17 | `defer`'s scope is the lexical `{ }` block it is written in (runs when that block's own lowering ends, in LIFO order with siblings), not the whole enclosing function (Go-style) -- matches abi.md §3.1b's own "errdefer -> defer -> exit using/temp" unwind-on-any-scope-exit wording more directly than function-only scoping would | lower.py |
+| 2026-12-17 | A deferred statement's AST node is re-lowered at each exit site that needs to run it (not lowered once into a reusable IR fragment) -- correct under Braun-style SSA construction as-is (each site is its own block), at the cost of duplicated code across exit paths; revisit if/when that duplication actually shows up in a benchmark | lower.py |
+| 2026-12-17 | `scope_enter`/`scope_exit` (reserved in the IR since M3) are emitted starting this checkpoint, making `ir/verify.py`'s ScopeBalance check real from here on; both are zero-cost no-ops in codegen.py/interp.py | lower.py, verify.py |
 
 ## Bugs found and fixed while writing M5 (kept here as a record, not in code comments, per RULE §9)
 - **`regalloc.py`'s two register pools silently shared physical registers without the allocator knowing

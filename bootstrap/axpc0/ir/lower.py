@@ -137,30 +137,6 @@ def _address_taken_vars(node):
     return found  # membership-tested only, never iterated (determinism.md)
 
 
-def _contains_early_exit(node):
-    """Whether `node` contains a `return`/`break`/`continue` anywhere
-    within it -- used by `_lower_temp` to reject the one shape it does
-    not yet restore `r14` correctly on (see its own docstring)."""
-    found = [False]
-
-    def walk(n):
-        if found[0]:
-            return
-        if isinstance(n, list):
-            for x in n:
-                walk(x)
-            return
-        if isinstance(n, (ast.ReturnStmt, ast.BreakStmt, ast.ContinueStmt)):
-            found[0] = True
-            return
-        if dataclasses.is_dataclass(n):
-            for f in dataclasses.fields(n):
-                walk(getattr(n, f.name))
-
-    walk(node)
-    return found[0]
-
-
 class Lower:
     def __init__(self, program):
         self.program = program
@@ -305,13 +281,40 @@ class FnLower:
         self.ptr_pointee = {}  # name -> kind (pointee of a pointer-typed SSA var/param)
         self.loop_stack = []
         self.addr_taken = set()
+        # The scope-stack cleanup machinery `defer`/`temp` share
+        # (ir.md §11.9/memory.md §1.2): each open `temp { }`/`defer`
+        # is one frame, `("temp", saved_r14)` or `("defer", ast_stmt)`,
+        # unwound in LIFO order (innermost first) on every exit --
+        # the normal fall-through end of the scope itself, and every
+        # `return`/`break`/`continue` that jumps out of it early.
+        self.cleanup_stack = []
+        self._scope_id_counter = 0
 
     # ------------------------------------------------------- blocks --
     def lower_block(self, block_ast):
-        for stmt in block_ast.statements:
+        self._lower_scoped_statements(block_ast.statements, len(self.cleanup_stack))
+
+    def _lower_scoped_statements(self, statements, depth):
+        """Lowers `statements`, then unwinds every cleanup frame
+        pushed at or after `depth` -- i.e. everything this block (or,
+        for `_lower_temp`, this block plus the one frame it pushed
+        itself) opened, in LIFO order, exactly once the block ends
+        normally. `depth` is a parameter rather than always
+        `len(self.cleanup_stack)` at call time so `_lower_temp` can
+        include its own just-pushed frame in the same unwind. Skipped
+        if the block already ended via `return`/`break`/`continue`
+        (already unwound everything up to and including `depth` on
+        its own, specific exit path) -- but the bookkeeping `del`
+        below still always runs, since Python-level `cleanup_stack`
+        must reflect "nothing left open here" either way once this
+        lexical scope's lowering is done."""
+        for stmt in statements:
             if self.b.is_terminated():
                 break  # dead code after return/break/continue
             self.lower_stmt(stmt)
+        if not self.b.is_terminated():
+            self._emit_cleanup(list(reversed(self.cleanup_stack[depth:])))
+        del self.cleanup_stack[depth:]
 
     def lower_stmt(self, stmt):
         b = self.b
@@ -325,17 +328,27 @@ class FnLower:
             self.lower_expr(stmt.expr, None)
         elif isinstance(stmt, ast.ReturnStmt):
             if stmt.is_become:
+                if self.cleanup_stack:
+                    raise LowerError("'return become' inside 'temp'/'defer'/'using' is not allowed "
+                                      "(ir.md §11.9)")
                 self._lower_become(stmt.value)
             elif stmt.value is None:
+                self._emit_cleanup(list(reversed(self.cleanup_stack)))
                 b.ret(None)
             elif self.err_ir is not None:
                 arm = self._classify_return_arm(stmt.value)
                 if arm == "ok":
-                    b.ret(self.lower_expr(stmt.value, self.return_ir))
+                    value = self.lower_expr(stmt.value, self.return_ir)
+                    self._emit_cleanup(list(reversed(self.cleanup_stack)))
+                    b.ret(value)
                 else:
-                    b.ret_err(self.lower_expr(stmt.value, self.err_ir))
+                    value = self.lower_expr(stmt.value, self.err_ir)
+                    self._emit_cleanup(list(reversed(self.cleanup_stack)))
+                    b.ret_err(value)
             else:
-                b.ret(self.lower_expr(stmt.value, self.return_ir))
+                value = self.lower_expr(stmt.value, self.return_ir)
+                self._emit_cleanup(list(reversed(self.cleanup_stack)))
+                b.ret(value)
         elif isinstance(stmt, ast.IfStmt):
             self._lower_if(stmt)
         elif isinstance(stmt, ast.WhileStmt):
@@ -345,32 +358,65 @@ class FnLower:
         elif isinstance(stmt, ast.ForStmt):
             self._lower_for(stmt)
         elif isinstance(stmt, ast.BreakStmt):
-            b.br(self._find_loop(stmt.label)["break"], [])
+            entry = self._find_loop(stmt.label)
+            self._emit_cleanup(list(reversed(self.cleanup_stack[entry["cleanup_depth"]:])))
+            b.br(entry["break"], [])
         elif isinstance(stmt, ast.ContinueStmt):
-            b.br(self._find_loop(stmt.label)["continue"], [])
+            entry = self._find_loop(stmt.label)
+            self._emit_cleanup(list(reversed(self.cleanup_stack[entry["cleanup_depth"]:])))
+            b.br(entry["continue"], [])
         elif isinstance(stmt, ast.TempStmt):
             self._lower_temp(stmt)
+        elif isinstance(stmt, ast.DeferStmt):
+            self._lower_defer(stmt)
         else:
             raise LowerError("statement not lowered in M3: {}".format(type(stmt).__name__))
+
+    def _new_scope_id(self):
+        self._scope_id_counter += 1
+        return self._scope_id_counter
+
+    def _emit_cleanup(self, frames):
+        """Runs each cleanup `frame` (already in the order they must
+        execute: innermost/most-recently-opened first) -- `scope_exit`
+        markers let `ir/verify.py`'s ScopeBalance check actually catch
+        a path this file forgets to unwind, rather than just trusting
+        this code by inspection."""
+        for kind, payload, scope_id in frames:
+            self.b.emit("scope_exit", None, [], {"id": scope_id})
+            if kind == "temp":
+                self.b.emit("temp_cursor_set", None, [payload])
+            elif kind == "defer":
+                self.lower_stmt(payload) if not isinstance(payload, ast.Block) else self.lower_block(payload)
+            else:
+                raise LowerError("unknown cleanup frame kind '{}'".format(kind))
+
+    def _lower_defer(self, stmt):
+        """`defer <stmt-or-block>;` (semantics.md, ir.md §11.9): runs
+        on every exit from the function from this point on, LIFO with
+        every other open `defer`/`temp`. `errdefer` (only the error
+        exit path) is not lowered yet -- it needs to tell an error
+        return apart from an ok one at the unwind site, which this
+        round's `_emit_cleanup` does not thread through."""
+        if stmt.is_err:
+            raise LowerError("'errdefer' is not lowered in M6 yet (only plain 'defer')")
+        scope_id = self._new_scope_id()
+        self.b.emit("scope_enter", None, [], {"id": scope_id})
+        self.cleanup_stack.append(("defer", stmt.body, scope_id))
 
     def _lower_temp(self, stmt):
         """`temp { ... }` (memory.md §1.2): save `r14` on entry,
         restore it on exit, freeing everything the block allocated
         via `temp_alloc` in one step, regardless of how much it
-        allocated. Scoped to a body with no `return`/`break`/
-        `continue` reaching outside it for now -- restoring `r14`
-        correctly on *that* kind of exit needs the same scope-stack-
-        aware cleanup machinery `defer`/`using` will also need, so it
-        is worth building once, for all three, rather than bolted onto
-        `temp` alone first; raising a clear error here is what RULE
-        §5.1 asks for instead of silently leaking the restore."""
-        if _contains_early_exit(stmt.body):
-            raise LowerError("'temp { }' containing return/break/continue is not lowered in M6 yet "
-                              "(r14 would not be restored on that exit path)")
+        allocated -- on *any* exit, including a `return`/`break`/
+        `continue` that jumps out of it early, via the shared
+        cleanup-stack machinery (`_emit_cleanup`)."""
+        scope_id = self._new_scope_id()
         saved = self.b.emit("temp_cursor_get", "ptr", [])
-        self.lower_block(stmt.body)
-        if not self.b.is_terminated():
-            self.b.emit("temp_cursor_set", None, [saved])
+        self.b.emit("scope_enter", None, [], {"id": scope_id})
+        depth = len(self.cleanup_stack)
+        self.cleanup_stack.append(("temp", saved, scope_id))
+        self._lower_scoped_statements(stmt.body.statements, depth)
 
     def _find_loop(self, label):
         for entry in reversed(self.loop_stack):
@@ -701,7 +747,7 @@ class FnLower:
         cond = self.lower_expr(stmt.cond, "i8")
         b.cbr(cond, body, [], exit_, [])
         b.seal_block(body)
-        self.loop_stack.append({"label": stmt.label, "continue": header, "break": exit_})
+        self.loop_stack.append({"label": stmt.label, "continue": header, "break": exit_, "cleanup_depth": len(self.cleanup_stack)})
         b.set_block(body)
         self.lower_block(stmt.body)
         if not b.is_terminated():
@@ -718,7 +764,7 @@ class FnLower:
         header = b.new_block("loop.header")
         exit_ = b.new_block("loop.exit")
         b.br(header, [])
-        self.loop_stack.append({"label": stmt.label, "continue": header, "break": exit_})
+        self.loop_stack.append({"label": stmt.label, "continue": header, "break": exit_, "cleanup_depth": len(self.cleanup_stack)})
         b.set_block(header)
         self.lower_block(stmt.body)
         if not b.is_terminated():
@@ -768,7 +814,7 @@ class FnLower:
         cond = b.emit(cmp_op, "i8", [cur, end_v])
         b.cbr(cond, body, [], exit_, [])
         b.seal_block(body)
-        self.loop_stack.append({"label": stmt.label, "continue": step_blk, "break": exit_})
+        self.loop_stack.append({"label": stmt.label, "continue": step_blk, "break": exit_, "cleanup_depth": len(self.cleanup_stack)})
         b.set_block(body)
         b.declare_var(stmt.value_name, elem_ty)
         b.write_var(stmt.value_name, body, cur)

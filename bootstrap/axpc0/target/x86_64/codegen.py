@@ -195,6 +195,8 @@ class FuncCodegen:
             self.load_into(R.RAX, instr.operands[0])
             self.ops.append(("mov_rr", 8, R.R14, R.RAX))
             return
+        if op in ("scope_enter", "scope_exit"):
+            return  # pure compile-time bookkeeping for ir/verify.py's ScopeBalance check; no native effect
         if op == "load":
             w = _width(instr.ty)
             self.load_into(R.RAX, instr.operands[0])

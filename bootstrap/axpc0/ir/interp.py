@@ -339,6 +339,8 @@ def _execute(machine, instr, env):
     if op == "temp_cursor_set":
         machine.temp_cursor = ops[0].offset
         return None
+    if op in ("scope_enter", "scope_exit"):
+        return None  # pure compile-time bookkeeping; see codegen.py's own no-op case
     if op == "load":
         return machine.load(ops[0], ty)
     if op == "store":
