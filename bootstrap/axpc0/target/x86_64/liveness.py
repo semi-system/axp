@@ -37,7 +37,13 @@ class Interval:
         return "Interval({!r}, {}, {}, call={})".format(self.value, self.start, self.end, self.crosses_call)
 
 
-_CALL_LIKE = ("call", "call.err", "syscall", "musttail")
+_CALL_LIKE = ("call", "call.err", "syscall", "musttail", "temp_bump")
+# `temp_bump` (M6's r14 bump allocator) has a cold path that calls
+# `__axp_arena_grow` internally (codegen_ssa.py/codegen.py's own
+# emission for it); any value live across it must be just as
+# unavailable in the caller-saved pool as it would be across a real
+# `call`, even though that internal call never appears as its own IR
+# instruction.
 
 
 def split_critical_edges(func):

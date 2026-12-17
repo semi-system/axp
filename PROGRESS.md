@@ -1,16 +1,16 @@
 # AXP — Progress
 
-Last updated: 2026-12-17 (M5 merged; build order updated; M6 checkpoint 1: `static` globals)
+Last updated: 2026-12-17 (M5 merged; build order updated; M6 checkpoints 1-2: `static` globals, Context/arena)
 
 ## Current status
 - **Active milestone:** M6 — runtime + core std (Context, `r14` cold path, VM arena, `using`/`temp`/
-  `defer`, panic, `static`, constructors, debug allocator). M0 through M5 are done and merged (M5's real
-  SSA linear-scan RegAlloc landed last round). M6's first checkpoint -- `static` module-level globals,
-  end to end from `lower.py` through a real third `PT_LOAD` (`.data`/`.bss`) ELF segment -- is
-  implemented and locally verified; see the M6 checklist below for what's next.
+  `defer`, panic, `static`, constructors, debug allocator). M0 through M5 are done and merged. Two M6
+  checkpoints are done: `static` module-level globals (a real third `PT_LOAD`/`.data`/`.bss` ELF
+  segment), and Context (`r15`)/`r14`'s lazy-commit bump allocator/VM arena -- a real `mmap`+`mprotect`
+  mechanism, hand-verified against `strace`. See the M6 checklist below for what's next (`using`/`temp`,
+  `defer`, panic, debug allocator, `Heap`).
 - **Target:** x86_64. The arm64 track is not started; it waits for x86_64 M9.
-- **Branch:** `main` (`m5/isel-regalloc` merged `--no-ff`, CI green on `main`); this round is on
-  `m6/runtime`.
+- **Branch:** `main` (`m5/isel-regalloc` merged `--no-ff`, CI green); this round is on `m6/runtime`.
 - **Build order change (2026-12-17):** M9 (self-host) now runs right after M6, ahead of M7/M8 -- see
   PLAN §7's "Actual execution order" note and the milestone table below. `bootstrap/axpc0` freezes once
   `axpc2 == axpc3`; M7-M14 are then written directly in AXP inside `compiler/`, never ported into
@@ -29,7 +29,7 @@ directly in AXP inside `compiler/`, never implemented in Python first.
 | M3 | AXP-IR, Braun SSA, verifier, interpreter | Done |
 | M4 | x86_64 encoder (base + SSE2 + VEX), relocation, ELF writer | Done |
 | M5 | ISel, two-address, linear scan, frame, AXP-ABI, atomics | Done (error unions, `select`, atomics, `become`, `syscall6`, struct-by-value params, and a real SSA linear-scan register allocator; merged, CI green on `main`) |
-| M6 | Runtime + core std, vDSO, debug allocator | In progress -- checkpoint 1 (`static` globals, `.data`/`.bss`) done; Context/arena/`using`/`temp`/`defer`/panic/`Heap` not started |
+| M6 | Runtime + core std, vDSO, debug allocator | In progress -- checkpoints 1 (`static` globals) and 2 (Context/`r14`/VM arena) done; `using`/`temp`/`defer`/panic/`Heap`/`std.math`/vDSO not started |
 | M9 | Self-host (`axpc2 == axpc3`); `bootstrap/axpc0` frozen afterward | Not started -- moved up, right after M6 |
 | M7 | Core optimizer | Not started -- written in AXP inside `compiler/`, after M9 |
 | M8 | SIMD, EVEX, `.altinstructions`, `@cpu_dispatch` | Not started -- written in AXP inside `compiler/`, after M9 |
@@ -403,9 +403,67 @@ green, rather than attempted as one round.
       (the `.data` bytes are exactly `64 00 00 00 00 00 00 00`, i.e. `100i32` padded to 8 bytes)
 - [x] Full regression: all 12 `tests/run/*.axp` fixtures pass under `ir-interp`/`native`/`repro`/
       `regalloc-stress` (all four `--regalloc-limit` values) -- no regression in any pre-existing fixture
-- [ ] Context (`r15`), `r14`'s bump allocator and cold-path `mprotect` commit, VM arena, `using`/`temp`,
-      `defer`/`errdefer`, panic, constructors, debug allocator, `Heap`, `std.math`, vDSO: none of this
-      started yet -- the next checkpoints
+- [x] CI green on `main` for this checkpoint (merge commit `b404407`)
+
+### M6, checkpoint 2: Context (`r15`), `r14`'s bump allocator, VM arena
+memory.md §1.2's single hardest, most specific piece of M6: the lazy-commit temp arena, driven entirely
+by a cold branch rather than `SIGSEGV`. Scoped to a fixed-size reservation and constant-size allocations
+only (see the carry-forwards below) -- the mechanism itself (real `mmap`/`mprotect`, real 2 MiB
+incremental commits, correctly interacting with the real register allocator) is genuine, not a stub.
+- [x] A new user-facing builtin, `temp_alloc($size): *byte` (`sema.py`), scoped to a **compile-time
+      constant** size that is already a multiple of 16 (memory.md §1.2's own invariant -- lowered as a
+      restriction in `lower.py`, not a type error, the same scoping style used everywhere else in this
+      file) -- lowers to a new IR instruction `temp_bump` (`ptr`, one `Const` operand), added to
+      `const_fold.py`'s `_NOT_FOLDABLE`, `dce.py`'s `_SIDE_EFFECTS` (it mutates the arena cursor even when
+      its own result is unused, unlike `alloca`), and `liveness.py`'s `_CALL_LIKE` (its native cold path
+      makes a real internal call, so any value live across it needs exactly the same callee-saved-or-spill
+      treatment a real `call` already gets)
+- [x] `ir/interp.py`: `Machine` grows one never-shrinking segment per `temp_bump` call (the same
+      "correct values, not real OS mechanics" simulation `alloca` already uses -- no commit/mmap
+      simulation needed since a Python `bytearray` has no capacity to run out of)
+- [x] `target/x86_64/codegen.py`'s `_emit_temp_bump`: the fast path is 5 register-only instructions
+      mirroring memory.md's own asm sketch (`mov rax,r14; mov rdx,rax; add rdx,n; cmp rdx,[r15+commit_end];
+      jbe resume`); the cold path stashes the old cursor on the stack (`sub rsp,16`, not a lone `push`,
+      to keep 16-byte alignment at the nested `call`), calls `__axp_arena_grow`, and recomputes the new
+      cursor afterward. `rax`/`rcx`/`rdx`/`rdi` need no save/restore of their own precisely *because*
+      `temp_bump` is in `_CALL_LIKE` -- the allocator never lets a general-pool value's live range cross
+      it at all, the same reasoning that already makes a real `call` safe to clobber caller-saved
+      registers around
+- [x] `target/x86_64/link.py`: `__axp_arena_grow` (`rdi` = the cursor value that must become committed)
+      is a small, hand-written, non-AXP function placed in `.text` exactly like `_start` is -- rounds up
+      to the next 2 MiB boundary, `mprotect`s only the newly-needed range in one call, then updates the
+      hidden Context block's `COMMIT_END` field. `r8`/`r10` hold the two values that must survive the
+      `mprotect` syscall (never clobbered by `syscall` itself, unlike `rax`/`rcx`/`r11`, abi.md §5)
+- [x] `_start` now reserves the arena (`mmap(PROT_NONE, MAP_PRIVATE|ANONYMOUS|NORESERVE)`, memory.md
+      §1.2's `reserve`) before calling `main`, seeds `r14` at the arena's base and `r15` at a hidden,
+      16-byte, always-zero-initialized Context block placed at the very start of `.bss` (ahead of any user
+      `static` global, invisible to `global_addr` -- AXP source can never reference it). The block's
+      address is not known until the whole `.data`/`.bss` layout is computed, which itself needs `_start`'s
+      own byte length first; resolved by assembling `_start` as prefix/placeholder/suffix pieces (any
+      64-bit immediate encodes to the same 10 bytes) and patching the placeholder's bytes once the real
+      address is known -- the same "layout first, patch the bytes after" shape every other fixup already
+      uses, just an absolute 8-byte patch done locally here instead of through the general fixup list
+- [x] `tests/run/temp_arena.axp` (exit 34): two 3 MiB allocations force two separate `mprotect` growths
+      (4 MiB then 6 MiB committed), with a third value (`$marker`) that must survive both `temp_bump`
+      calls -- exercised under all four `regalloc-stress` limits, including `--regalloc-limit=1`, to
+      prove the `_CALL_LIKE` treatment actually protects it under real pressure, not just by assertion.
+      Verified three ways beyond the exit code matching the interpreter: a value is actually written
+      through the returned pointer and read back correctly (proving the memory is genuinely committed,
+      not just that the pointer arithmetic happens to look right), and `strace -e trace=mmap,mprotect`
+      shows exactly `mmap(..., 1073741824, PROT_NONE, ...)` followed by `mprotect(base, 4194304, RW)` and
+      `mprotect(base+4MiB, 2097152, RW)` -- one minimal, incremental `mprotect` per growth, matching
+      PLAN's own M6 acceptance criterion style ("16 MiB costs exactly one mprotect")
+- [x] Full regression: all 13 `tests/run/*.axp` fixtures pass under `ir-interp`/`native`/`repro`/
+      `regalloc-stress` (all four limits) -- no regression in any pre-existing fixture
+- [ ] **Carry-forwards:** the OOM/reservation-exceeded panic path (silently undefined if a program
+      allocates past the 1 GiB reservation -- `RESERVE_END` is reserved as a Context field but never
+      checked yet); `temp_alloc` with a non-constant or dynamically-computed size; `madvise(MADV_HUGEPAGE)`
+      on each newly committed range (a real optimisation memory.md mentions, not a correctness
+      requirement); `using $arena { }`/`temp { }` (saving/restoring `r14` at a scope boundary, and
+      swapping `ctx.alloc`) -- needs this checkpoint's arena as a prerequisite, which is exactly why it
+      came first; `defer`/`errdefer`; a real `Context` struct with `$alloc`/`$panic` fields usable from
+      AXP source itself (right now the Context block is entirely compiler-internal, invisible to and
+      unnamed by any AXP program)
 - [ ] CI green on `main` for this checkpoint
 
 ## Next steps
@@ -413,12 +471,12 @@ green, rather than attempted as one round.
    green on `main`).
 2. ~~Reorder the milestone table: self-host (M9) moves right after M6, ahead of M7/M8.~~ Done: PLAN §7
    got an "Actual execution order" note, and this file's own milestone table above now reflects it.
-3. ~~Move to M6.~~ In progress: `static` globals checkpoint done locally (see M6 checklist above),
-   pending push/CI/merge. Next checkpoint: Context (`r15`) + `r14`'s cold-path bump allocator + VM
-   arena (memory.md's single hardest, most specific piece of M6), then `using`/`temp`/`defer`, then
-   panic + the debug allocator + single-thread `Heap`, then scalar `std.math`/vDSO -- in that order,
-   since each later piece needs the one before it (arena before `using`; `using`/`defer` before a real
-   `try`-with-cleanup story; panic before any debug-mode check that traps).
+3. M6 in progress: checkpoint 1 (`static` globals) and checkpoint 2 (Context/`r14`/VM arena) are done
+   locally, checkpoint 2 pending push/CI/merge. Next checkpoint: `using $arena { }` / `temp { }` (saving
+   and restoring `r14` at a scope boundary, swapping `ctx.alloc`) -- the arena checkpoint was its
+   prerequisite, which is why it came first -- then `defer`/`errdefer`, then panic + the debug allocator
+   + single-thread `Heap`, then scalar `std.math`/vDSO, in that order (each needs the one before it:
+   `using`/`defer` before a real `try`-with-cleanup story; panic before any debug-mode check that traps).
 
 ## Environment notes
 - **Development machine:** Windows 10 IoT Enterprise LTSC 2021.
@@ -490,6 +548,10 @@ green, rather than attempted as one round.
 | 2026-12-17 | M6's `static` globals are scoped to scalar types only (int/float/bool); array/struct/SoA statics raise `LowerError` until this file's layout-aware byte packing is extended to match | lower.py |
 | 2026-12-17 | Every `.data`/`.bss` global entry is padded to a multiple of 8 bytes at placement time, so `elf/writer.py` never needs to know a global's own alignment -- simple and sufficient since M6's scalar-only scope never exceeds 8-byte alignment | link.py, elf/writer.py |
 | 2026-12-17 | M6 is being built as a sequence of merged checkpoints (`static` globals first), not attempted as one round, given its size (Context, arena, `using`/`temp`/`defer`, panic, debug allocator, `Heap`, `std.math`, vDSO) | PROGRESS.md M6 checklist |
+| 2026-12-17 | Context/r14/VM arena implemented via a small set of new, dedicated compiler intrinsics (`temp_alloc`, plus hand-written native-only `_start`/`__axp_arena_grow` sequences) rather than building a general inline-`asm` pipeline first -- mirrors M5's own `atomic_*`/`syscall6` precedent; generic inline `asm` (needed for `runtime/`'s other needs, e.g. `rdtscp`/`cpuid`) stays its own future checkpoint | asm.md §11.1, PROGRESS.md M6 checklist |
+| 2026-12-17 | `temp_alloc`'s size argument must be a compile-time constant, already a multiple of 16, checked in `lower.py` (not `sema.py`, since it is a lowering-stage restriction on an otherwise ordinary call, not a type error); dynamic sizes are carried forward | lower.py |
+| 2026-12-17 | The temp arena reserves a fixed 1 GiB (`PROT_NONE`, costs no real memory) rather than the spec's own 64 GiB example, a conservative starting size for this checkpoint, easy to raise later; the reservation-exceeded panic path is not implemented yet (carried forward) | link.py |
+| 2026-12-17 | The hidden Context block (`r15`) is a compiler-internal 16-byte blob at the very start of `.bss`, never a `static` global and never nameable from AXP source -- `_start`'s own `mov r15, <addr>` immediate is patched after the whole `.data`/`.bss` layout is computed, the same "layout first, patch after" shape every other fixup already uses | link.py |
 
 ## Bugs found and fixed while writing M5 (kept here as a record, not in code comments, per RULE §9)
 - **`regalloc.py`'s two register pools silently shared physical registers without the allocator knowing
