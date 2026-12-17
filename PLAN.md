@@ -592,6 +592,28 @@ axp/
 | M13 | Accelerators (§10.G) | GEMM ≥ 80% of CPU peak; a `@gpu` kernel runs on Vulkan |
 | M14 | DWARF, C FFI, stack-capturing closures, LSP, range types `int(a to b)` | gdb steps by line; C variadic calls work; layout golden tests for range types |
 
+**Actual execution order: M9 runs right after M6, ahead of M7/M8** (decided 2026-12-17, after M5's
+RegAlloc round). The numbering above is kept as-is (every existing reference to "M5"/"M6"/etc. in
+`PROGRESS.md`, commit messages and code comments stays valid), but the table's top-to-bottom order is
+not the build order from here on:
+- Self-hosting (`axpc2 == axpc3`) only needs a *correct* M5 (RegAlloc + ABI) and M6 (runtime, Arena,
+  `defer`/`using`/`temp`, basic file I/O) -- it needs none of M7's optimizer or M8's SIMD/EVEX to pass.
+  `axpc1`'s codegen can be unoptimized (2-3x slower than `-O3`) and still compile `compiler/` far faster
+  than `axpc0` (Python) does, simply by being native code with no GC.
+- M7 (core optimizer) and M8 (SIMD/EVEX/`.altinstructions`) are the largest, hardest pieces in the whole
+  plan. Writing them once in Python inside `axpc0` and then porting all of it into `compiler/` after M9
+  would be double the work for no benefit, since `compiler/`'s own AXP-core restriction
+  (`axp check --core`, §5) never needed Python to implement any of M7/M8's features in the first place.
+- Once `axpc2 == axpc3` and `seed/axpc-seed` is committed, **`bootstrap/axpc0` is frozen**: no M7-M14
+  feature (`vec<>`, EVEX, `@cpu_dispatch`, PGO, `io_uring`, arm64, ...) is ever added to it. It keeps
+  three permanent roles after that point -- an auditable from-source bootstrap (rebuild `axpc1` from
+  readable Python instead of trusting only a committed binary seed), the `ir/interp.py` oracle used
+  while writing every later optimizer/codegen pass, and nothing else. `tools/run_tests.py`, `bench.py`
+  and other CI scripts stay Python regardless, since they are tooling, not the compiler.
+- Practically: finish M5 -> M6 on `axpc0` (correctness and determinism only, no deep optimization
+  attempted in Python), self-host immediately (M9), freeze `axpc0`, then write M7 through M14 directly
+  in AXP inside `compiler/`, in their existing numbered order.
+
 **First execution batch: M0 → M4.**
 
 ---

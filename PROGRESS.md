@@ -1,20 +1,27 @@
 # AXP — Progress
 
-Last updated: 2026-12-17 (M5)
+Last updated: 2026-12-17 (M5 merged; build order updated, M9 moved ahead of M7/M8)
 
 ## Current status
 - **Active milestone:** M5 — ISel, two-address/fixed-reg lowering, linear-scan RegAlloc, frame/AXP-ABI
   (error unions via the Carry Flag, `syscall6`), atomics, `become`, `select`, runtime `asm`. M0 through
-  M4 are done. This round adds the real thing M5 was always building up to: a genuine SSA-aware
+  M4 are done. This round added the real thing M5 was always building up to: a genuine SSA-aware
   linear-scan register allocator (`liveness.py`/`regalloc.py`/`parallel_copy.py`/`codegen_ssa.py`)
   replacing M4's "everything lives on the stack" tier as the actual native backend -- see the
   checklist below for the design and the two real bugs a dedicated register-pressure stress stage
   caught before merge.
 - **Target:** x86_64. The arm64 track is not started; it waits for x86_64 M9.
-- **Branch:** `main` (`m5/isel` merged with `--no-ff`, CI green on `main`; this round is on
-  `m5/isel-regalloc`).
+- **Branch:** `main` (`m5/isel-regalloc` merged `--no-ff`, CI green on `main`).
+- **Build order change (2026-12-17):** M9 (self-host) now runs right after M6, ahead of M7/M8 -- see
+  PLAN §7's "Actual execution order" note and the milestone table below. `bootstrap/axpc0` freezes once
+  `axpc2 == axpc3`; M7-M14 are then written directly in AXP inside `compiler/`, never ported into
+  Python first.
 
 ## x86_64 milestones
+Build order, not numeric order, from M9 onward (see PLAN §7's "Actual execution order" note): M9 now
+runs right after M6, and `bootstrap/axpc0` freezes there -- M7/M8 and everything after are written
+directly in AXP inside `compiler/`, never implemented in Python first.
+
 | M | Scope (see PLAN §7) | Status |
 |---|---|---|
 | M0 | Spec split into `docs/spec/*`, machine-model schema, prelude, repo skeleton, CI | Done |
@@ -22,11 +29,11 @@ Last updated: 2026-12-17 (M5)
 | M2 | Sema (6 passes), layout, const-eval, `let/var`, interfaces | Done |
 | M3 | AXP-IR, Braun SSA, verifier, interpreter | Done |
 | M4 | x86_64 encoder (base + SSE2 + VEX), relocation, ELF writer | Done |
-| M5 | ISel, two-address, linear scan, frame, AXP-ABI, atomics | In progress (error unions, `select`, atomics, `become`, `syscall6`, struct-by-value params, and a real SSA linear-scan register allocator are implemented and locally verified; see checklist) |
-| M6 | Runtime + core std, vDSO, debug allocator | Not started |
-| M7 | Core optimizer | Not started |
-| M8 | SIMD, EVEX, `.altinstructions`, `@cpu_dispatch` | Not started |
-| M9 | Self-host (`axpc2 == axpc3`) | Not started |
+| M5 | ISel, two-address, linear scan, frame, AXP-ABI, atomics | Done (error unions, `select`, atomics, `become`, `syscall6`, struct-by-value params, and a real SSA linear-scan register allocator; merged, CI green on `main`) |
+| M6 | Runtime + core std, vDSO, debug allocator | Not started -- **next** |
+| M9 | Self-host (`axpc2 == axpc3`); `bootstrap/axpc0` frozen afterward | Not started -- moved up, right after M6 |
+| M7 | Core optimizer | Not started -- written in AXP inside `compiler/`, after M9 |
+| M8 | SIMD, EVEX, `.altinstructions`, `@cpu_dispatch` | Not started -- written in AXP inside `compiler/`, after M9 |
 | M10a | Calling conventions + IPRA, RegAlloc upgrade | Not started |
 | M10b | Machine-model data, scheduling, peepholes, layout, calibration | Not started |
 | M11 | PGO | Not started |
@@ -286,7 +293,7 @@ Last updated: 2026-12-17 (M5)
       yet either; deferred until M6 actually writes some
 - [ ] The `$x.fetch_add()` atomic *method* syntax and the full `abi_frozen`/`@extern` FFI boundary: still
       not exercised by anything
-- [ ] CI green on `main` for this round
+- [x] CI green on `main` for this round (merge commit `b51ee92`, run 50050277004, 2026-12-17)
 
 ### M5, continued: real SSA linear-scan register allocation
 Accepted the full-risk option over a scoped-down or classical (block-linearization) allocator, on the
@@ -356,14 +363,12 @@ each hazard's actual resolution.
       genuine defense in depth, not a gap this round shipped without checking
 
 ## Next steps
-1. Push `m5/isel-regalloc`, confirm CI is green, merge to `main`.
-2. Reorder the milestone table: self-host (M9) moves right after M6, ahead of M7 (core optimizer)/M8
-   (SIMD/EVEX) -- self-hosting only needs correct M5 (RegAlloc+ABI) and M6 (runtime/Arena/`defer`), not
-   an optimizer, and writing SROA/alias-analysis/GVN-PRE/EVEX once in Python and once in AXP is pure
-   waste. `bootstrap/axpc0` stays as a frozen reference bootstrap/oracle after `axpc2 == axpc3`, not
-   developed further; M7-M14 are written directly in `compiler/` afterward. Update PLAN.md's milestone
-   table and this file's own table to match once this round is merged.
-3. Move to M6 (runtime + core std) under the reordered plan.
+1. ~~Push `m5/isel-regalloc`, confirm CI is green, merge to `main`.~~ Done (merge commit `b51ee92`, CI
+   green on `main`).
+2. ~~Reorder the milestone table: self-host (M9) moves right after M6, ahead of M7/M8.~~ Done: PLAN §7
+   got an "Actual execution order" note, and this file's own milestone table above now reflects it.
+3. Move to M6 (runtime + core std, Context/r14 cold path, VM arena, `using`/`temp`/`defer`, panic,
+   static, constructors, debug allocator) -- the only remaining milestone before attempting self-host.
 
 ## Environment notes
 - **Development machine:** Windows 10 IoT Enterprise LTSC 2021.
