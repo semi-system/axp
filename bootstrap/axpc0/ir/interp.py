@@ -150,6 +150,30 @@ class _Return:
         self.value = value
 
 
+class ErrVal:
+    """A function that returns `T|E` and took the error arm (`ret.err`)
+    reports it by returning one of these instead of a plain value --
+    the interpreter's whole representation of "which arm" (ir.md §3:
+    the real ABI signals this through the Carry Flag, which has no
+    equivalent to reuse here)."""
+    __slots__ = ("value",)
+
+    def __init__(self, value):
+        self.value = value
+
+
+class _BranchWithResult:
+    """`call.err`'s own successor edges: `target.params[0]` is always
+    the call's result (never carried through `args`, see verify.py's
+    `_verify_branch_args`), with `args` supplying any further params."""
+    __slots__ = ("target", "result", "args")
+
+    def __init__(self, target, result, args):
+        self.target = target
+        self.result = result
+        self.args = args
+
+
 def run_function(machine, func, arg_values):
     env = {}
     for p, v in zip(func.entry.params, arg_values):
@@ -162,6 +186,12 @@ def run_function(machine, func, arg_values):
         outcome = _execute_terminator(machine, term, env)
         if isinstance(outcome, _Return):
             return outcome.value
+        if isinstance(outcome, _BranchWithResult):
+            env[id(outcome.target.params[0])] = outcome.result
+            for p, v in zip(outcome.target.params[1:], (_eval(a, env) for a in outcome.args)):
+                env[id(p)] = v
+            block = outcome.target
+            continue
         target, arg_exprs = outcome.target, outcome.args
         arg_values2 = [_eval(a, env) for a in arg_exprs]
         for p, v in zip(target.params, arg_values2):
@@ -265,7 +295,12 @@ def _execute(machine, instr, env):
         fn = machine.module.function(callee_name)
         if fn is None:
             raise InterpError("call to unknown function @{}".format(callee_name))
-        return run_function(machine, fn, ops[1:])
+        result = run_function(machine, fn, ops[1:])
+        if isinstance(result, ErrVal):
+            raise InterpError(
+                "@{} returns T|E and took the error arm, but was reached through a plain "
+                "'call' instead of 'call.err'".format(callee_name))
+        return result
     if op == "call.intrinsic":
         if instr.attrs["name"] == "print":
             machine.stdout.extend(instr.attrs["bytes"])
@@ -274,7 +309,31 @@ def _execute(machine, instr, env):
     if op == "select":
         return ops[1] if ops[0] else ops[2]
 
-    raise InterpError("instruction '{}' has no interpreter implementation (M3 scope)".format(op))
+    if op == "atomic.load":
+        return machine.load(ops[0], ty)
+    if op == "atomic.store":
+        machine.store(ops[0], instr.operands[1].ty, ops[1])
+        return None
+    if op in ("atomic.rmw.add", "atomic.rmw.sub"):
+        # Single-threaded M5 (see lower.py's _ATOMIC_BUILTINS docstring):
+        # the interpreter only has to get the *value* semantics right --
+        # load-modify-store with no other thread ever observable between
+        # them -- not actually arbitrate concurrent access.
+        addr, delta = ops
+        old = machine.load(addr, ty)
+        new = old + delta if op == "atomic.rmw.add" else old - delta
+        machine.store(addr, ty, _wrap_unsigned(new, ty))
+        return old
+    if op == "atomic.cas":
+        addr, expected, new = ops
+        old = machine.load(addr, ty)
+        if old == expected:
+            machine.store(addr, ty, new)
+        return old
+    if op == "fence":
+        return None
+
+    raise InterpError("instruction '{}' has no interpreter implementation (M3/M5 scope)".format(op))
 
 
 def _infer_store_ty(instr):
@@ -302,6 +361,18 @@ def _execute_terminator(machine, instr, env):
             _Branch(instr.attrs["f_target"], instr.attrs["f_args"])
     if op == "ret":
         return _Return(_eval(instr.operands[0], env) if instr.operands else None)
+    if op == "ret.err":
+        return _Return(ErrVal(_eval(instr.operands[0], env)))
+    if op == "call.err":
+        callee_name = _eval(instr.operands[0], env)
+        fn = machine.module.function(callee_name)
+        if fn is None:
+            raise InterpError("call.err to unknown function @{}".format(callee_name))
+        args = [_eval(a, env) for a in instr.operands[1:]]
+        result = run_function(machine, fn, args)
+        if isinstance(result, ErrVal):
+            return _BranchWithResult(instr.attrs["err_target"], result.value, instr.attrs["err_args"])
+        return _BranchWithResult(instr.attrs["ok_target"], result, instr.attrs["ok_args"])
     if op == "unreachable":
         raise InterpError("reached `unreachable`")
     raise InterpError("terminator '{}' has no interpreter implementation (M3 scope)".format(op))

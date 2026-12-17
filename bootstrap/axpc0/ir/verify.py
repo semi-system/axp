@@ -95,13 +95,25 @@ def _verify_branch_args(func):
         term = b.terminator()
         if term is None:
             continue
+        # call.err's own result (T on the ok edge, E on the err edge) is
+        # delivered through each target's *own* params[0], set up directly
+        # by the lowering that built it (lower.py), never through this
+        # edge's `args` list -- so the arity/type check below only applies
+        # to params[1:] for those two edges (ir.md §3's own carve-out for
+        # how error-union results reach their successor blocks).
+        implicit_result_edges = set()
+        if term.op == "call.err":
+            implicit_result_edges = {id(term.attrs["ok_target"]), id(term.attrs["err_target"])}
         for target, args in ir.successors(b):
-            if len(args) != len(target.params):
+            params = target.params
+            if id(target) in implicit_result_edges:
+                params = params[1:]
+            if len(args) != len(params):
                 problems.append(
                     "@{}:{} -> {}: {} argument(s) passed, block expects {}".format(
-                        func.name, b.label, target.label, len(args), len(target.params)))
+                        func.name, b.label, target.label, len(args), len(params)))
                 continue
-            for arg, param in zip(args, target.params):
+            for arg, param in zip(args, params):
                 if _value_type(arg) != param.ty:
                     problems.append(
                         "@{}:{} -> {}: argument type {} does not match param type {}".format(
@@ -109,6 +121,13 @@ def _verify_branch_args(func):
         if term.op == "call.err":
             if "ok_target" not in term.attrs or "err_target" not in term.attrs:
                 problems.append("@{}:{}: call.err missing a successor edge".format(func.name, b.label))
+            # Note: a target's params[0] (the call's own result -- see
+            # the implicit_result_edges handling above) can legitimately
+            # be *absent* once DCE removes a result nothing ever reads
+            # (e.g. `f() catch $e { ... }` used only for its side
+            # effect); that is not a verification failure, just an
+            # empty params list, which codegen.py and interp.py both
+            # have to check for too.
     return problems
 
 

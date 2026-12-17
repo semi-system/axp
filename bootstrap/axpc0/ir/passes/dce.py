@@ -17,7 +17,8 @@ order, filtered, not an order derived from the set itself.
 
 from bootstrap.axpc0.ir import ir
 
-_SIDE_EFFECTS = {"store", "call", "call.intrinsic", "call.err"}
+_SIDE_EFFECTS = {"store", "call", "call.intrinsic", "call.err",
+                  "atomic.store", "atomic.rmw.add", "atomic.rmw.sub", "atomic.cas", "fence"}
 
 
 def run(func):
@@ -89,6 +90,20 @@ def _dce_params(func):
                     live.add(id(use))
 
     edges_into = {b: [] for b in func.blocks}
+    # A call.err target's own params[0] is its implicit result (the
+    # verifier's `implicit_result_edges`, and codegen.py/interp.py
+    # both assume index 0 is always that result, never a regular,
+    # reindexable param) -- it must survive even if nothing reads it,
+    # or removing it in isolation would shift every *other* param at
+    # that target down by one without the targets' own `call.err`
+    # knowing to stop treating the new index 0 as a regular value.
+    implicit_result_params = set()
+    for b in func.blocks:
+        term = b.terminator()
+        if term is not None and term.op == "call.err":
+            for target in (term.attrs["ok_target"], term.attrs["err_target"]):
+                if target.params:
+                    implicit_result_params.add(id(target.params[0]))
     for b in func.blocks:
         for target, args in ir.successors(b):
             edges_into[target].append(args)
@@ -97,7 +112,8 @@ def _dce_params(func):
     for b in func.blocks:
         if b is func.entry:
             continue  # the function's own parameters are never pruned
-        dead_idx = [i for i, p in enumerate(b.params) if id(p) not in live]
+        dead_idx = [i for i, p in enumerate(b.params)
+                    if id(p) not in live and id(p) not in implicit_result_params]
         if not dead_idx:
             continue
         changed = True

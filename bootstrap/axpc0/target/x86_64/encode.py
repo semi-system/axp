@@ -239,6 +239,59 @@ def int3():
     return b"\xCC"
 
 
+def stc():
+    return b"\xF9"
+
+
+def clc():
+    return b"\xF8"
+
+
+def mfence():
+    return b"\x0F\xAE\xF0"
+
+
+def _lock_two_byte(opcode, width, rm, reg):
+    """`lock <mnemonic> r/m, r` for `width` in (4, 8) -- M5's atomics
+    only ever operate on `int32`/`int64`-sized storage (same scope
+    narrowing `div`/`mul` already use), so there is no 8/16-bit path
+    to get the lock-prefix-vs-66-prefix ordering right for."""
+    if width not in (4, 8):
+        raise ValueError("atomics are only encoded at 32/64-bit width in M5: {}".format(width))
+    w = 1 if width == 8 else 0
+    rm_ext, idx_ext = _rm_ext_bits(rm)
+    rex_byte = rex(w=w, r=_reg_ext(reg), x=idx_ext, b=rm_ext)
+    body, _ = _encode_modrm_sib(reg & 7, rm)
+    return b"\xF0" + rex_byte + bytes([0x0F, opcode]) + body
+
+
+def lock_xadd(width, rm, reg):
+    """`lock xadd r/m, reg` -- atomic fetch-and-add: adds `reg` into
+    `[rm]`, and leaves `[rm]`'s *old* value in `reg`."""
+    return _lock_two_byte(0xC1, width, rm, reg)
+
+
+def lock_cmpxchg(width, rm, reg):
+    """`lock cmpxchg r/m, reg` -- compares `rax`/`eax` against `[rm]`;
+    on a match, `ZF=1` and `[rm] := reg`; otherwise `ZF=0` and
+    `rax`/`eax := [rm]`. The dividend-style fixed use of `rax` is the
+    instruction's own ABI, not a `codegen.py` convention."""
+    return _lock_two_byte(0xB1, width, rm, reg)
+
+
+def xchg(width, rm, reg):
+    """`xchg r/m, reg` -- always atomic against memory, with no `lock`
+    prefix needed (x86 guarantees this for XCHG specifically); used
+    for a SeqCst atomic store (PLAN §1.8: "store SeqCst dung xchg")."""
+    if width not in (4, 8):
+        raise ValueError("atomics are only encoded at 32/64-bit width in M5: {}".format(width))
+    w = 1 if width == 8 else 0
+    rm_ext, idx_ext = _rm_ext_bits(rm)
+    rex_byte = rex(w=w, r=_reg_ext(reg), x=idx_ext, b=rm_ext)
+    body, _ = _encode_modrm_sib(reg & 7, rm)
+    return rex_byte + bytes([0x87]) + body
+
+
 def neg_or_not(op, width, dst):
     ext = {"not": 2, "neg": 3}[op]
     opcode = 0xF6 if width == 1 else 0xF7

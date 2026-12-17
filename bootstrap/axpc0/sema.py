@@ -910,6 +910,8 @@ class Sema:
                 a_ty = self._check_expr(expr.args[1].value, scope, ctx)
                 self._check_expr(expr.args[2].value, scope, ctx)
                 return a_ty
+            if name in _ATOMIC_BUILTINS:
+                return self._check_atomic_call(name, expr, scope, ctx)
             if name == "alloc" and len(expr.args) == 1:
                 return t.Pointer(self._check_expr(expr.args[0].value, scope, ctx))
             if name in ("sizeof", "alignof", "offsetof") and len(expr.args) == 1:
@@ -991,6 +993,39 @@ class Sema:
         if not isinstance(callee_ty, t.ErrorType):
             self.diags.error(BAD_CALL_TARGET, _span_of(expr), "'{}' is not callable".format(t.display(callee_ty)))
         return t.ErrorType("bad call")
+
+    def _check_atomic_call(self, name, expr, scope, ctx):
+        """M5's atomic builtins (see the `_ATOMIC_BUILTINS` module
+        docstring): every one but `atomic_fence` takes a `*T` pointer
+        first, and -- for `atomic_store`/`atomic_fetch_add`/
+        `atomic_fetch_sub`/`atomic_cas` -- one or two further `T`
+        values, where `T` is whatever the pointer points to."""
+        if name == "atomic_fence":
+            if expr.args:
+                self.diags.error(WRONG_ARG_COUNT, _span_of(expr),
+                                  "'atomic_fence' expects 0 argument(s), found {}".format(len(expr.args)))
+            return t.VOID
+        expected_args = {"atomic_load": 1, "atomic_store": 2, "atomic_fetch_add": 2,
+                          "atomic_fetch_sub": 2, "atomic_cas": 3}[name]
+        if len(expr.args) != expected_args:
+            self.diags.error(WRONG_ARG_COUNT, _span_of(expr),
+                              "'{}' expects {} argument(s), found {}".format(name, expected_args, len(expr.args)))
+            for arg in expr.args:
+                self._check_expr(arg.value, scope, ctx)
+            return t.ErrorType("bad " + name)
+        ptr_ty = self._check_expr(expr.args[0].value, scope, ctx)
+        if not isinstance(ptr_ty, t.Pointer):
+            self.diags.error(TYPE_MISMATCH, _span_of(expr.args[0].value),
+                              "'{}'s first argument must be a pointer, found '{}'".format(name, t.display(ptr_ty)))
+            for arg in expr.args[1:]:
+                self._check_expr(arg.value, scope, ctx)
+            return t.ErrorType("bad " + name)
+        pointee = ptr_ty.inner
+        for arg in expr.args[1:]:
+            arg_ty = self._check_expr(arg.value, scope, ctx, pointee)
+            if not self._assignable(arg_ty, pointee):
+                self._type_error(arg.value, pointee, arg_ty)
+        return t.VOID if name == "atomic_store" else pointee
 
     def _check_struct_ctor_args(self, struct, expr, scope, ctx):
         positional = [a for a in expr.args if a.name is None]
@@ -1314,6 +1349,13 @@ _VARIADIC_BUILTINS = {
     "is_nan": t.BOOL, "likely": t.BOOL, "unlikely": t.BOOL,
 }
 _UNARY_SAME_TYPE_BUILTINS = {"sqrt", "floor", "ceil", "abs", "min", "max"}
+# M5 (PROGRESS.md): atomics as builtin functions over a `*T` pointer,
+# not yet the `$x.fetch_add()` method syntax PLAN's examples use --
+# see ir/lower.py's own note on this for why. Checked in _check_call
+# via _check_atomic_call rather than through either table above,
+# since their argument *count* also varies by name.
+_ATOMIC_BUILTINS = {"atomic_load", "atomic_store", "atomic_fetch_add", "atomic_fetch_sub",
+                     "atomic_cas", "atomic_fence"}
 
 
 def _int_literal_fits(value, target):
