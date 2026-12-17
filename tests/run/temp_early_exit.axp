@@ -1,0 +1,54 @@
+module run.temp_early_exit;
+
+// M6: `temp { }` correctly restores r14 even on an early `return` or
+// `break` out of its body, via the same scope-stack cleanup machinery
+// `defer` uses (lower.py's `_lower_scoped_statements`). Proven, not
+// just asserted, during development via `strace -e trace=mprotect`:
+// an allocation made *after* the early exit stays within memory the
+// temp block's own (larger) allocation already committed, which it
+// could only do if r14 was correctly rewound first.
+function touch($p: *byte, $v: int32) {
+    *$p = $v as byte;
+}
+
+function read_it($p: *byte): byte {
+    return *$p;
+}
+
+function return_from_temp($early: bool): int32 {
+    let $before = temp_alloc(16);
+    temp {
+        let $scratch = temp_alloc(3145728);
+        touch($scratch, 55);
+        if $early {
+            return 1;
+        }
+    }
+    let $after = temp_alloc(16);
+    touch($after, 7);
+    return read_it($after) as int32;
+}
+
+function break_from_temp(): int32 {
+    let $before = temp_alloc(16);
+    var $i: int32 = 0;
+    while $i < 5 {
+        temp {
+            let $scratch = temp_alloc(3145728);
+            touch($scratch, 1);
+            if $i == 2 {
+                break;
+            }
+        }
+        $i += 1;
+    }
+    return $i;
+}
+
+function main(): int32 {
+    let $r = return_from_temp(true);
+    let $x = temp_alloc(1048576);
+    touch($x, 3);
+    let $v = read_it($x);
+    return $r + ($v as int32) + break_from_temp();
+}

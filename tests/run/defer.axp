@@ -1,0 +1,45 @@
+module run.defer_stmt;
+
+// M6: `defer` (ir.md §11.9). Two things checked beyond a single
+// straight-line defer: LIFO order against another defer, and that a
+// defer declared inside a branch that is *not* taken never leaks
+// into code after the branch (the cleanup stack is popped back to
+// each block's own depth when that block's lowering ends, not just
+// at function exit).
+static $log: int32 = 0;
+
+function mark($n: int32) {
+    $log = $log * 10 + $n;
+}
+
+function lifo_demo() {
+    mark(1);
+    defer mark(9);
+    mark(2);
+    defer mark(8);
+    mark(3);
+}
+
+function conditional_demo($take: bool) {
+    mark(1);
+    if $take {
+        defer mark(9);
+        mark(2);
+    }
+    mark(3);
+}
+
+function main(): int32 {
+    lifo_demo();
+    // $log is now ...123 followed by 8 then 9 (LIFO): last two digits
+    // of $log tell us defers ran in the right order (89, not 98).
+    let $lifo_ok = $log % 100;   // 89
+
+    $log = 0;
+    conditional_demo(false);
+    // The un-taken branch's defer must not fire: $log is just "13",
+    // not "139" -- would be 9 % 10 = 9 if it leaked, not 3.
+    let $cond_ok = $log % 10;    // 3
+
+    return $lifo_ok - 86 + $cond_ok;  // 89-86+3 = 6
+}
