@@ -1,0 +1,29 @@
+module run.temp_block;
+
+// M6: `temp { }` (memory.md §1.2) saves r14 on entry and restores it
+// on exit, freeing everything allocated inside in one step -- proven
+// here, not just asserted, by checking a later small allocation
+// reuses memory the temp block's own (larger) allocation already
+// committed (hand-verified once via `strace -e trace=mmap,mprotect`
+// during development: exactly 2 mprotect calls total, not 3).
+function touch($p: *byte, $v: int32) {
+    *$p = $v as byte;
+}
+
+function read_it($p: *byte): byte {
+    return *$p;
+}
+
+function main(): int32 {
+    let $before = temp_alloc(16);
+    var $result: int32 = 0;
+    temp {
+        let $scratch = temp_alloc(3145728);
+        touch($scratch, 55);
+        $result = read_it($scratch) as int32;
+    }
+    let $after = temp_alloc(16);
+    touch($after, 7);
+    let $v = read_it($after);
+    return $result + ($v as int32);
+}

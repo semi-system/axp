@@ -183,6 +183,18 @@ class FuncCodegen:
         if op == "temp_bump":
             self._emit_temp_bump(instr)
             return
+        if op == "temp_cursor_get":
+            # `temp { }`'s own r14 snapshot (lower.py's `_lower_temp`)
+            # -- an ordinary register read, not call-like: nothing
+            # internal to this instruction calls anything, so it needs
+            # no entry in liveness.py's `_CALL_LIKE`.
+            self.ops.append(("mov_rr", 8, R.RAX, R.R14))
+            self.store_from(R.RAX, instr)
+            return
+        if op == "temp_cursor_set":
+            self.load_into(R.RAX, instr.operands[0])
+            self.ops.append(("mov_rr", 8, R.R14, R.RAX))
+            return
         if op == "load":
             w = _width(instr.ty)
             self.load_into(R.RAX, instr.operands[0])

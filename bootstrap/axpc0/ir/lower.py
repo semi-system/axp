@@ -137,6 +137,30 @@ def _address_taken_vars(node):
     return found  # membership-tested only, never iterated (determinism.md)
 
 
+def _contains_early_exit(node):
+    """Whether `node` contains a `return`/`break`/`continue` anywhere
+    within it -- used by `_lower_temp` to reject the one shape it does
+    not yet restore `r14` correctly on (see its own docstring)."""
+    found = [False]
+
+    def walk(n):
+        if found[0]:
+            return
+        if isinstance(n, list):
+            for x in n:
+                walk(x)
+            return
+        if isinstance(n, (ast.ReturnStmt, ast.BreakStmt, ast.ContinueStmt)):
+            found[0] = True
+            return
+        if dataclasses.is_dataclass(n):
+            for f in dataclasses.fields(n):
+                walk(getattr(n, f.name))
+
+    walk(node)
+    return found[0]
+
+
 class Lower:
     def __init__(self, program):
         self.program = program
@@ -324,8 +348,29 @@ class FnLower:
             b.br(self._find_loop(stmt.label)["break"], [])
         elif isinstance(stmt, ast.ContinueStmt):
             b.br(self._find_loop(stmt.label)["continue"], [])
+        elif isinstance(stmt, ast.TempStmt):
+            self._lower_temp(stmt)
         else:
             raise LowerError("statement not lowered in M3: {}".format(type(stmt).__name__))
+
+    def _lower_temp(self, stmt):
+        """`temp { ... }` (memory.md §1.2): save `r14` on entry,
+        restore it on exit, freeing everything the block allocated
+        via `temp_alloc` in one step, regardless of how much it
+        allocated. Scoped to a body with no `return`/`break`/
+        `continue` reaching outside it for now -- restoring `r14`
+        correctly on *that* kind of exit needs the same scope-stack-
+        aware cleanup machinery `defer`/`using` will also need, so it
+        is worth building once, for all three, rather than bolted onto
+        `temp` alone first; raising a clear error here is what RULE
+        §5.1 asks for instead of silently leaking the restore."""
+        if _contains_early_exit(stmt.body):
+            raise LowerError("'temp { }' containing return/break/continue is not lowered in M6 yet "
+                              "(r14 would not be restored on that exit path)")
+        saved = self.b.emit("temp_cursor_get", "ptr", [])
+        self.lower_block(stmt.body)
+        if not self.b.is_terminated():
+            self.b.emit("temp_cursor_set", None, [saved])
 
     def _find_loop(self, label):
         for entry in reversed(self.loop_stack):
