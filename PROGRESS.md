@@ -3,16 +3,16 @@
 Last updated: 2026-12-17 (M2)
 
 ## Current status
-- **Active milestone:** M2 — Sema (6 passes), layout engine, const-eval, `let`/`var` mutability, interfaces. M0 and M1 are done.
+- **Active milestone:** M3 — AXP-IR, Braun SSA construction, verifier, interpreter. M0, M1 and M2 are done.
 - **Target:** x86_64. The arm64 track is not started; it waits for x86_64 M9.
-- **Branch:** `m2/sema`, not yet merged to `main`.
+- **Branch:** `main` (`m2/sema` merged with `--no-ff`, CI green on `main`).
 
 ## x86_64 milestones
 | M | Scope (see PLAN §7) | Status |
 |---|---|---|
 | M0 | Spec split into `docs/spec/*`, machine-model schema, prelude, repo skeleton, CI | Done |
 | M1 | Lexer, parser (§12 syntax), AST, diagnostics with fix-its, `axp fmt` | Done |
-| M2 | Sema (6 passes), layout, const-eval, `let/var`, interfaces | In progress (core implemented and locally verified; see checklist) |
+| M2 | Sema (6 passes), layout, const-eval, `let/var`, interfaces | Done |
 | M3 | AXP-IR, Braun SSA, verifier, interpreter | Not started |
 | M4 | x86_64 encoder (base + SSE2 + VEX), relaxation, relocation, ELF writer | Not started |
 | M5 | ISel, two-address, linear scan, frame, AXP-ABI, atomics | Not started |
@@ -103,13 +103,13 @@ Last updated: 2026-12-17 (M2)
 - [x] Verified locally end to end via WSL2 Ubuntu 22.04 (Python 3.10; CI uses 3.12), including re-running
       the closure-capture fixture under `PYTHONHASHSEED=1,2,3` to confirm the determinism fix below
 - [ ] `axp check --core` (still not needed until M9)
-- [ ] CI green on `main` for `m2/sema`
+- [x] CI green on `main` for `m2/sema` (merged `--no-ff`, run 49889767779, 2026-12-16)
 - [ ] Monomorphize pass is bound-checking only for now; actual code generation of generic instances
       waits for M4+ (there is no backend yet to generate code for)
 
 ## Next steps
-1. Push `m2/sema`, confirm CI is green, merge to `main`.
-2. Start M3 (AXP-IR, Braun SSA construction with block arguments, verifier, interpreter).
+1. Start M3 (AXP-IR, Braun SSA construction with block arguments, verifier, interpreter) on a new
+   `m3/ir` branch.
 
 ## Environment notes
 - **Development machine:** Windows 10 IoT Enterprise LTSC 2021.
