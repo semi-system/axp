@@ -1,0 +1,81 @@
+module run.regalloc_torture;
+
+// Deliberately targets the hazard classes `regalloc.py`/`parallel_copy.py`/
+// `liveness.py` exist to get right, rather than anything most ordinary
+// programs would hit:
+//  - fib_iter: a loop-carried block-argument SWAP ($a and $b trade places
+//    every iteration) -- the textbook parallel-copy cycle.
+//  - div_rem_sum / shift_keep: operands that must survive a fixed-register
+//    instruction (idiv's rax:rdx, a dynamic shift's cl) and are read again
+//    afterward.
+//  - nested_rare: a value defined outside a loop, read only on the LAST
+//    (rare) inner-loop iteration, across multiple outer iterations -- the
+//    "loop hole bug" this allocator's hole-free intervals are built to
+//    avoid.
+
+function fib_iter($n: int32): int64 {
+    var $a: int64 = 0;
+    var $b: int64 = 1;
+    var $i: int32 = 0;
+    while $i < $n {
+        let $next = $a + $b;
+        $a = $b;
+        $b = $next;
+        $i += 1;
+    }
+    return $a;
+}
+
+function div_rem_sum($x: int64, $y: int64): int64 {
+    let $q = $x / $y;
+    let $r = $x % $y;
+    return $q + $r + $x + $y;
+}
+
+function shift_keep($x: int64, $n: int64): int64 {
+    let $shifted = $x << $n;
+    return $shifted + $x + $n;
+}
+
+function swap_cycle($n: int32): int64 {
+    // In SSA form the loop header's own block arguments for $a/$b on
+    // the next iteration are exactly (old $b, old $a) -- a genuine
+    // 2-cycle, regardless of the source using a $tmp (SSA construction
+    // erases it): this is parallel_copy.py's cycle-break path, not its
+    // "safe move" fast path.
+    var $a: int64 = 1;
+    var $b: int64 = 2;
+    var $i: int32 = 0;
+    while $i < $n {
+        let $tmp = $a;
+        $a = $b;
+        $b = $tmp;
+        $i += 1;
+    }
+    return $a * 10 + $b;
+}
+
+function nested_rare($outer: int64): int64 {
+    var $total: int64 = 0;
+    var $i: int32 = 0;
+    while $i < 3 {
+        var $j: int32 = 0;
+        while $j < 4 {
+            if $j == 3 {
+                $total += $outer;
+            }
+            $j += 1;
+        }
+        $i += 1;
+    }
+    return $total;
+}
+
+function main(): int32 {
+    let $fib = fib_iter(10);        // 55
+    let $dr = div_rem_sum(17, 5);   // 3 + 2 + 17 + 5 = 27
+    let $sh = shift_keep(3, 4);     // 48 + 3 + 4 = 55
+    let $sw = swap_cycle(1);        // a,b: (1,2) -> (2,1) -> 2*10+1 = 21
+    let $nr = nested_rare(5);       // 5 * 3 = 15
+    return ($fib + $dr + $sh + $sw + $nr) as int32;  // 55+27+55+21+15 = 173 (kept < 256: exit codes wrap mod 256)
+}

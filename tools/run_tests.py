@@ -65,6 +65,7 @@ STAGES = [
     ("encode", "M4", False),
     ("native", "M4", True),
     ("repro", "M4", True),
+    ("regalloc-stress", "M5", True),
 ]
 
 PASS, FAIL, PENDING, SKIPPED = "PASS", "FAIL", "PENDING", "SKIPPED"
@@ -598,25 +599,31 @@ def stage_encode():
     return FAIL if failures else PASS
 
 
-def _build_native(path):
-    """Shared by `native`/`repro`: the same pipeline `axp build` runs,
-    in-process (no subprocess) so these stages can run anywhere
-    `run_tests.py` does. Returns `elf_bytes`, or raises on a lowering
-    or codegen error (the caller decides how to report that)."""
+def _build_native(path, regalloc_limit=None):
+    """Shared by `native`/`repro`/`regalloc-stress`: the same pipeline
+    `axp build` runs, in-process (no subprocess) so these stages can
+    run anywhere `run_tests.py` does. Returns `elf_bytes`, or raises
+    on a lowering or codegen error (the caller decides how to report
+    that). `regalloc_limit` is `regalloc-stress`'s own knob (see
+    `stage_regalloc_stress`); `native`/`repro` never pass it, so they
+    always exercise the real, unconstrained register-allocated tier
+    (`codegen_ssa.py`), which is `link_module`'s default now."""
     from bootstrap.axpc0.driver import _lower_file
     from bootstrap.axpc0.target.x86_64 import link as x86_link
 
     module, diags, module_path = _lower_file(path)
     if module is None:
         raise RuntimeError("\n".join(d.render() for d in diags))
-    return x86_link.link_module(module, module_path)
+    return x86_link.link_module(module, module_path, regalloc_limit=regalloc_limit)
 
 
-def stage_native():
-    """tests/run/*.axp, built to a real ELF64 executable (M4) and
-    run, differentially checked against the exact same `.expected`
-    the `ir-interp` stage already uses (PLAN §8: "differential test
-    native <-> IR interpreter cho moi test")."""
+def _run_native_fixtures(regalloc_limit=None):
+    """Shared by `native` and `regalloc-stress`: build every
+    tests/run/*.axp fixture to a real ELF64 executable and run it,
+    differentially checked against the exact same `.expected` the
+    `ir-interp` stage already uses (PLAN §8: "differential test
+    native <-> IR interpreter cho moi test"). Returns `(failures,
+    count)`."""
     import stat
     import subprocess
     import tempfile
@@ -628,7 +635,7 @@ def stage_native():
         expected_path = path[:-len(".axp")] + ".expected"
         rel = os.path.relpath(path, ROOT)
         try:
-            elf_bytes = _build_native(path)
+            elf_bytes = _build_native(path, regalloc_limit=regalloc_limit)
         except Exception as exc:
             failures += 1
             print("  {}: build failed: {}".format(rel, exc))
@@ -653,8 +660,32 @@ def stage_native():
             print("  {}: native output does not match {}".format(rel, os.path.relpath(expected_path, ROOT)))
             print("    expected: {!r}".format(expected))
             print("    actual:   {!r}".format(actual))
+    return failures, count
+
+
+def stage_native():
+    failures, count = _run_native_fixtures()
     print("  {} fixture(s) checked".format(count))
     return FAIL if failures else PASS
+
+
+def stage_regalloc_stress():
+    """Re-runs every tests/run/*.axp fixture with the register-
+    allocated tier's pools forced down to just a few entries each
+    (PLAN's M5 risk notes: ordinary fixtures rarely have more than
+    5-6 values live at once, so without this, spilling, the
+    cycle-break path in `parallel_copy.py`, and fixed-register
+    contention around `div`/`shift`/`syscall`/`call` go almost
+    entirely unexercised)."""
+    total_failures = 0
+    total_count = 0
+    for limit in (1, 2, 3, 4):
+        failures, count = _run_native_fixtures(regalloc_limit=limit)
+        print("  --regalloc-limit={}: {} fixture(s) checked, {} failure(s)".format(limit, count, failures))
+        total_failures += failures
+        total_count += count
+    print("  {} total run(s) checked across {} limits".format(total_count, 4))
+    return FAIL if total_failures else PASS
 
 
 def stage_repro():
@@ -700,6 +731,7 @@ HANDLERS = {
     "encode": stage_encode,
     "native": stage_native,
     "repro": stage_repro,
+    "regalloc-stress": stage_regalloc_stress,
 }
 
 

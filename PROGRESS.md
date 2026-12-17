@@ -5,11 +5,14 @@ Last updated: 2026-12-17 (M5)
 ## Current status
 - **Active milestone:** M5 — ISel, two-address/fixed-reg lowering, linear-scan RegAlloc, frame/AXP-ABI
   (error unions via the Carry Flag, `syscall6`), atomics, `become`, `select`, runtime `asm`. M0 through
-  M4 are done; M5's error unions, `select` and atomics are implemented and locally verified (both
-  natively and under the interpreter), see the checklist below for exactly what's in this round and
-  what is explicitly still carried forward.
+  M4 are done. This round adds the real thing M5 was always building up to: a genuine SSA-aware
+  linear-scan register allocator (`liveness.py`/`regalloc.py`/`parallel_copy.py`/`codegen_ssa.py`)
+  replacing M4's "everything lives on the stack" tier as the actual native backend -- see the
+  checklist below for the design and the two real bugs a dedicated register-pressure stress stage
+  caught before merge.
 - **Target:** x86_64. The arm64 track is not started; it waits for x86_64 M9.
-- **Branch:** `main` (`m5/isel` merged with `--no-ff`, CI green on `main`).
+- **Branch:** `main` (`m5/isel` merged with `--no-ff`, CI green on `main`; this round is on
+  `m5/isel-regalloc`).
 
 ## x86_64 milestones
 | M | Scope (see PLAN §7) | Status |
@@ -19,7 +22,7 @@ Last updated: 2026-12-17 (M5)
 | M2 | Sema (6 passes), layout, const-eval, `let/var`, interfaces | Done |
 | M3 | AXP-IR, Braun SSA, verifier, interpreter | Done |
 | M4 | x86_64 encoder (base + SSE2 + VEX), relocation, ELF writer | Done |
-| M5 | ISel, two-address, linear scan, frame, AXP-ABI, atomics | In progress (error unions, `select`, atomics implemented and locally verified; see checklist) |
+| M5 | ISel, two-address, linear scan, frame, AXP-ABI, atomics | In progress (error unions, `select`, atomics, `become`, `syscall6`, struct-by-value params, and a real SSA linear-scan register allocator are implemented and locally verified; see checklist) |
 | M6 | Runtime + core std, vDSO, debug allocator | Not started |
 | M7 | Core optimizer | Not started |
 | M8 | SIMD, EVEX, `.altinstructions`, `@cpu_dispatch` | Not started |
@@ -277,22 +280,90 @@ Last updated: 2026-12-17 (M5)
       (packed into rax/rdx/rcx/rsi) or a hidden `sret` pointer, neither of which exists in the IR yet.
       Narrower than it sounds: only the >32-byte-or-not-multiple-of-8 case needs `sret`; returns are the
       one side of this still left undone
-- [ ] Real ISel/RegAlloc replacing M4's naive "everything on the stack" tier: still not done. Every
-      function, however many of the above features it uses, still goes through the same per-value stack
-      slot scheme. A real linear-scan allocator stays carried forward until it actually starts mattering
-      for speed (M7/M10), consistent with M4's own "naive codegen" decision -- **attempting it now is
-      the next step**, scoped to the classical (non-SSA-direct) linear-scan algorithm, see the decision
-      log
+- [x] Real ISel/RegAlloc replacing M4's naive "everything on the stack" tier: **done**, see the
+      dedicated subsection below
 - [ ] Inline `asm` in `runtime/`: no `runtime/` files exist yet (that's M6), so there is nothing to lower
       yet either; deferred until M6 actually writes some
 - [ ] The `$x.fetch_add()` atomic *method* syntax and the full `abi_frozen`/`@extern` FFI boundary: still
       not exercised by anything
 - [ ] CI green on `main` for this round
 
+### M5, continued: real SSA linear-scan register allocation
+Accepted the full-risk option over a scoped-down or classical (block-linearization) allocator, on the
+user's explicit call, after a detailed hazard review (parallel-copy cycles, early-clobber/fixed-register
+collisions, the Wimmer-Franz "loop hole" bug, width/alignment mismatches) -- see the decision log for
+each hazard's actual resolution.
+- [x] `bootstrap/axpc0/target/x86_64/liveness.py`: `split_critical_edges` (an edge is critical when its
+      source has >1 successor *and* its target has >1 predecessor; inserts a fresh pass-through block
+      rather than risk corrupting the other edge sharing either end), and `build_intervals` -- a true
+      CFG-based backward fixpoint over `ir.py`'s own blocks/edges (not a linearized scan), extended at
+      every block boundary where a value is in `live_in`/`live_out`. This is what avoids the "loop hole
+      bug" (a value live only *across* a loop, with no use inside some iteration, must not get a
+      register reused for something else mid-loop): since the fixpoint already computes real liveness
+      independent of how rarely a branch is taken, and this allocator deliberately gives every value one
+      contiguous hole-free interval rather than splitting around uses, there is no "hole" for anything to
+      fall into in the first place -- conservative (slightly more register pressure than a hole-splitting
+      allocator), never unsafe
+- [x] `bootstrap/axpc0/target/x86_64/regalloc.py`: linear-scan allocation (Poletto & Sarkar spill
+      heuristic) over two logically distinct register pools -- `GENERAL_POOL` (8 registers, for values
+      that never live across a `call`/`call.err`/`syscall`/`musttail`) and `CALLEE_SAVED_POOL` (`rbx`,
+      `r12`, `r13`, for values that do, since those instructions clobber every caller-saved register).
+      `rax`/`rcx`/`rdx`/`r10` stay permanently outside both pools (reserved as the instruction-local
+      scratch `div`/shift/`cmpxchg`/`syscall` already need), which by construction rules out the
+      early-clobber hazard class entirely: no ordinary value can ever collide with a hardware-fixed
+      register, because no ordinary value is ever allocated one
+- [x] `bootstrap/axpc0/target/x86_64/parallel_copy.py`: Rideau-Serpette-Leroy sequentialization for
+      resolving a set of "simultaneous" moves (block arguments, call-argument marshalling, incoming
+      parameter placement) into a safe order -- emit whatever is currently safe (its destination isn't
+      needed as anyone else's source) until nothing more is, then break each remaining cycle by saving
+      the first link to a temporary and sourcing the last link's move from that temporary instead of the
+      (by then overwritten) original
+- [x] `bootstrap/axpc0/target/x86_64/codegen_ssa.py`: `SSAFuncCodegen` subclasses M4's `FuncCodegen`
+      rather than duplicating it, overriding only `load_into`/`store_from` (value-to-location
+      resolution: register vs. spill slot, the sole hook every per-instruction translation method
+      already goes through) and the edge-copy/call-argument-marshalling methods (real parallel-copy
+      resolution instead of M4's always-safe-because-every-value-has-its-own-slot one-at-a-time loop).
+      Every ALU/call/atomic/etc. translation method is inherited completely unchanged -- this tier's own
+      job is only "where does each value live", not "what instructions does each IR op need"
+- [x] `tools/run_tests.py`'s new `regalloc-stress` stage rebuilds every `tests/run/*.axp` fixture with
+      `--regalloc-limit` forcing the register pools down to 1-4 entries each, specifically because
+      ordinary fixtures rarely have more than 5-6 values live at once and would otherwise exercise
+      spilling, cycle-breaks and fixed-register contention almost never. Wired into CI as its own step,
+      folded into the same "every stage must pass" gate
+- [x] `tests/run/regalloc_torture.axp` (exit 173): deliberately targets exactly the hazard classes
+      above rather than anything an ordinary program would hit -- a loop-carried block-argument SWAP
+      (`swap_cycle`, a genuine 2-cycle in SSA form even though the source uses a `$tmp`, hand-verified
+      via disassembly to produce the expected `temp := old_a; a := old_b; b := temp` sequence), operands
+      that must survive a fixed-register instruction and are read again afterward (`div_rem_sum`'s
+      `idiv`, `shift_keep`'s dynamic `cl`-shift), and a value defined outside a loop but read only on the
+      rare last inner-loop iteration across multiple outer iterations (`nested_rare`, the "loop hole"
+      shape) -- all four pass at every `--regalloc-limit` from 1 through the real machine's full pools
+- [x] Full regression: all 11 `tests/run/*.axp` fixtures pass under `ir-interp`, `native` (the new tier,
+      full register pools), `repro` (byte-identical rebuilds, i.e. no stray hash-order leakage in the new
+      code), and `regalloc-stress` (all four limits) -- `--naive-regalloc` keeps M4's old tier reachable
+      as the repro/differential-fuzzing reference path, since both tiers implement the exact same
+      `compile_function` contract
+- [ ] A dedicated differential fuzzer generating random CFGs (diamonds, nested loops, many
+      cross-swapping block arguments) and comparing `ir/interp.py` against native under several
+      `--regalloc-limit` values: not written. The deterministic torture fixture plus the 4-limit stress
+      sweep already caught both real bugs below without it; a fuzzer stays a nice-to-have, not something
+      this round is blocked on
+- [ ] A standalone post-allocation MIR physical-register verifier (re-deriving liveness directly on
+      physical registers/stack slots and asserting no two overlapping intervals share one): not written
+      as a separate pass. `regalloc.py`'s own allocation loop enforces the same invariant inline (an
+      interval can only take a register nothing *active* already holds), which is what the stress sweep
+      above was actually relying on to catch the pool-overlap bug -- a separate verifier would be
+      genuine defense in depth, not a gap this round shipped without checking
+
 ## Next steps
-1. Push `m5/isel`, confirm CI is green, merge to `main`.
-2. Continue M5 (real ISel/RegAlloc, `become`, struct ABI) or move to M6 (runtime + core std) -- revisit
-   once this round is merged.
+1. Push `m5/isel-regalloc`, confirm CI is green, merge to `main`.
+2. Reorder the milestone table: self-host (M9) moves right after M6, ahead of M7 (core optimizer)/M8
+   (SIMD/EVEX) -- self-hosting only needs correct M5 (RegAlloc+ABI) and M6 (runtime/Arena/`defer`), not
+   an optimizer, and writing SROA/alias-analysis/GVN-PRE/EVEX once in Python and once in AXP is pure
+   waste. `bootstrap/axpc0` stays as a frozen reference bootstrap/oracle after `axpc2 == axpc3`, not
+   developed further; M7-M14 are written directly in `compiler/` afterward. Update PLAN.md's milestone
+   table and this file's own table to match once this round is merged.
+3. Move to M6 (runtime + core std) under the reordered plan.
 
 ## Environment notes
 - **Development machine:** Windows 10 IoT Enterprise LTSC 2021.
@@ -355,8 +426,41 @@ Last updated: 2026-12-17 (M5)
 | 2026-12-17 | The interpreter's `syscall6` support simulates only `write`(fd 1/2) and `close` (always `-EBADF`); any other syscall number is a clear `InterpError`, never a silently-wrong simulated result | ir.md §7, interp.py |
 | 2026-12-17 | Struct-by-value parameters are limited in M5 to <=32 bytes *and* a size that is a multiple of 8 -- avoids any partial-eightbyte-width classification entirely, at the cost of rejecting oddly-sized structs until that's worth handling | abi.md §2, lower.py |
 | 2026-12-17 | Struct-by-value *returns* are not implemented in M5 (only parameters); `ret` would need to carry more than one value, or `sret`, neither of which exists yet | abi.md §2 |
+| 2026-12-17 | Full-risk SSA-direct linear-scan RegAlloc chosen over a scoped-down or classical (block-linearization) allocator, after reviewing four specific hazard classes (parallel-copy cycles, early-clobber/fixed-register collisions, the Wimmer-Franz loop-hole bug, width mismatches) and committing to real verification (a register-pressure stress stage, a deliberate torture fixture) rather than just the existing small suite | PLAN §4, PROGRESS.md M5 checklist |
+| 2026-12-17 | `rax`/`rcx`/`rdx`/`r10` permanently excluded from both RegAlloc pools (never allocated to any value), rather than tracked as "free when not locally in use" -- structurally eliminates the early-clobber hazard class instead of needing per-instruction interference checks | regalloc.py |
+| 2026-12-17 | `liveness.py` gives every value one contiguous hole-free interval (conservative, extended across every block boundary it is live at) rather than splitting around uses -- strictly safer than a hole-splitting allocator, at the cost of more register pressure, not of correctness | liveness.py |
+| 2026-12-17 | `codegen_ssa.py` subclasses M4's `FuncCodegen` instead of a parallel from-scratch codegen, overriding only value-location resolution (`load_into`/`store_from`) and edge/call-argument copy resolution; every per-instruction translation method is inherited unchanged | codegen_ssa.py |
+| 2026-12-17 | `tools/run_tests.py` gained a `regalloc-stress` stage (`--regalloc-limit` swept over 1-4) as a permanent CI stage, not a one-off script, specifically because ordinary fixtures almost never pressure spilling/cycle-breaks/fixed-register contention on their own | tools/run_tests.py |
+| 2026-12-17 | M4's naive tier is kept (not deleted) as `--naive-regalloc`, the repro/differential-fuzzing reference path, since both tiers must agree on every program against the same `ir/interp.py` oracle | link.py |
 
 ## Bugs found and fixed while writing M5 (kept here as a record, not in code comments, per RULE §9)
+- **`regalloc.py`'s two register pools silently shared physical registers without the allocator knowing
+  it.** `GENERAL_POOL` and `CALLEE_SAVED_POOL` both include `rbx`/`r12`/`r13` (a non-call-crossing value
+  may use any of the 8 general registers, *including* the 3 callee-saved ones; a call-crossing value is
+  restricted to just those 3) -- but the first implementation tracked two fully independent
+  `active`/`free` lists, one per pool. Taking `r13` from the callee-saved pool's free list never removed
+  it from the general pool's *separate* free list, so a second, unrelated value could be (and was) handed
+  the exact same physical register while the first was still live. Caught immediately by
+  `tests/run/recursion.axp` going from exit 55 to exit 2 the moment the real tier replaced M4's naive one
+  as the default -- disassembly showed `fib`'s own parameter `$n` and an unrelated `icmp` result both
+  landing in `r13` a few instructions apart, the second silently clobbering the first. Fixed by unifying
+  both into a single active list and a single free-register concept, with eligibility (which pool an
+  interval may draw from) checked per-interval at allocation time instead of via separate bookkeeping.
+- **The parallel-copy cycle-break temporary and an ordinary spill-to-spill move's own relay register were
+  the same physical register (`rax`).** A 2-cycle broken via `temp := old_a; a := old_b; b := temp` is
+  correct in the abstract move list `parallel_copy.sequentialize` produces, but when the middle move
+  (`a := old_b`) is itself a spill-to-spill transfer, `codegen_ssa.py`'s generic handling for that case
+  *also* routed through `rax` as a transient relay -- silently overwriting the cycle's own saved value
+  before the final move could read it back out. Invisible in the ordinary test suite (not enough register
+  pressure for both cycle values to ever be spilled at once) and invisible even at moderate
+  `--regalloc-limit` values (one of the two often still lands in a register, where the cycle resolves as
+  a plain register move with no relay involved at all) -- only surfaced once the dedicated
+  `regalloc_torture.axp` fixture's `swap_cycle` was stress-tested at `--regalloc-limit=1`, which forces
+  *both* cycle values to spill simultaneously. This is precisely the class of silent, pressure-dependent
+  bug the full-risk option was accepted knowing it would need dedicated stress testing to surface at all --
+  found specifically *because* that stress stage was built, not because of any local reasoning catching it
+  beforehand. Fixed by giving the cycle-break temporary (`COPY_SCRATCH = rax`) and the ordinary
+  spill-to-spill relay (`SPILL_RELAY_SCRATCH = rcx`) two different, permanently-unallocated registers.
 - **`verify.py` required every `call.err` target to have a non-empty `params` list, which is wrong**:
   once a `catch { ... }`'s result is genuinely unused (e.g. used only for its side effect, like an early
   `return`), DCE correctly removes the now-dead result param -- that isn't a verification failure, it's
