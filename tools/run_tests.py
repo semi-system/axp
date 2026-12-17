@@ -535,7 +535,7 @@ def stage_ir_interp():
         count += 1
         expected_path = path[:-len(".axp")] + ".expected"
         rel = os.path.relpath(path, ROOT)
-        module, diags = _lower_file(path)
+        module, diags, _module_path = _lower_file(path)
         if module is None:
             failures += 1
             print("  {}: unexpected diagnostics:".format(rel))
@@ -568,6 +568,123 @@ def stage_ir_interp():
     return FAIL if failures else PASS
 
 
+def stage_encode():
+    """Encoder golden bytes (M4, tests/encode/instructions.py): a pure
+    byte-identity check against bytes once verified by hand against a
+    real `objdump` disassembly (see that file's own docstring and the
+    M4 decision log in PROGRESS.md) -- deliberately not re-invoking
+    objdump here, so this stage needs nothing beyond Python itself."""
+    from tests.encode.instructions import cases
+
+    expected_path = os.path.join(TESTS_DIR, "encode", "instructions.expected")
+    if not os.path.isfile(expected_path):
+        print("  missing " + os.path.relpath(expected_path, ROOT))
+        return FAIL
+    with open(expected_path, encoding="utf-8") as handle:
+        expected_lines = handle.read().rstrip("\n").split("\n")
+
+    failures = 0
+    actual_lines = []
+    for name, data in cases():
+        actual_lines.append("{}: {}".format(name, data.hex()))
+    if len(actual_lines) != len(expected_lines):
+        print("  {} case(s) produced, {} expected".format(len(actual_lines), len(expected_lines)))
+        failures += 1
+    for i, (actual, expect) in enumerate(zip(actual_lines, expected_lines)):
+        if actual != expect:
+            failures += 1
+            print("  case {}: {!r} != expected {!r}".format(i, actual, expect))
+    print("  {} instruction(s) checked".format(len(actual_lines)))
+    return FAIL if failures else PASS
+
+
+def _build_native(path):
+    """Shared by `native`/`repro`: the same pipeline `axp build` runs,
+    in-process (no subprocess) so these stages can run anywhere
+    `run_tests.py` does. Returns `elf_bytes`, or raises on a lowering
+    or codegen error (the caller decides how to report that)."""
+    from bootstrap.axpc0.driver import _lower_file
+    from bootstrap.axpc0.target.x86_64 import link as x86_link
+
+    module, diags, module_path = _lower_file(path)
+    if module is None:
+        raise RuntimeError("\n".join(d.render() for d in diags))
+    return x86_link.link_module(module, module_path)
+
+
+def stage_native():
+    """tests/run/*.axp, built to a real ELF64 executable (M4) and
+    run, differentially checked against the exact same `.expected`
+    the `ir-interp` stage already uses (PLAN §8: "differential test
+    native <-> IR interpreter cho moi test")."""
+    import stat
+    import subprocess
+    import tempfile
+
+    failures = 0
+    count = 0
+    for path in _fixture_pairs("run", ".axp"):
+        count += 1
+        expected_path = path[:-len(".axp")] + ".expected"
+        rel = os.path.relpath(path, ROOT)
+        try:
+            elf_bytes = _build_native(path)
+        except Exception as exc:
+            failures += 1
+            print("  {}: build failed: {}".format(rel, exc))
+            continue
+        with tempfile.NamedTemporaryFile(delete=False, dir=os.path.join(ROOT, "build")) as handle:
+            handle.write(elf_bytes)
+            exe_path = handle.name
+        try:
+            os.chmod(exe_path, os.stat(exe_path).st_mode | stat.S_IEXEC)
+            result = subprocess.run([exe_path], capture_output=True, timeout=10)
+        finally:
+            os.remove(exe_path)
+        actual = result.stdout.decode("utf-8", "replace") + "exit: {}\n".format(result.returncode)
+        if not os.path.isfile(expected_path):
+            failures += 1
+            print("  {}: missing {}".format(rel, os.path.relpath(expected_path, ROOT)))
+            continue
+        with open(expected_path, encoding="utf-8") as handle:
+            expected = handle.read()
+        if actual.rstrip("\n") != expected.rstrip("\n"):
+            failures += 1
+            print("  {}: native output does not match {}".format(rel, os.path.relpath(expected_path, ROOT)))
+            print("    expected: {!r}".format(expected))
+            print("    actual:   {!r}".format(actual))
+    print("  {} fixture(s) checked".format(count))
+    return FAIL if failures else PASS
+
+
+def stage_repro():
+    """Two in-process builds of the same tests/run/*.axp must produce
+    byte-identical ELF files (determinism.md): no `set` iteration, no
+    `id()`-ordered maps and no timestamps anywhere in `codegen.py`/
+    `link.py`/`elf/writer.py`. The `repro-x86_64` CI job runs this
+    stage under two different `PYTHONHASHSEED` values, which is the
+    half of this check an in-process double-build cannot cover by
+    itself."""
+    failures = 0
+    count = 0
+    for path in _fixture_pairs("run", ".axp"):
+        count += 1
+        rel = os.path.relpath(path, ROOT)
+        try:
+            first = _build_native(path)
+            second = _build_native(path)
+        except Exception as exc:
+            failures += 1
+            print("  {}: build failed: {}".format(rel, exc))
+            continue
+        if first != second:
+            failures += 1
+            print("  {}: two builds produced different bytes ({} vs {} bytes)".format(
+                rel, len(first), len(second)))
+    print("  {} fixture(s) checked".format(count))
+    return FAIL if failures else PASS
+
+
 HANDLERS = {
     "repo": stage_repo,
     "determinism": stage_determinism,
@@ -580,6 +697,9 @@ HANDLERS = {
     "sema": stage_sema,
     "layout": stage_layout,
     "ir-interp": stage_ir_interp,
+    "encode": stage_encode,
+    "native": stage_native,
+    "repro": stage_repro,
 }
 
 

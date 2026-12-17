@@ -1,0 +1,50 @@
+mov rax,imm64(5): 48b80500000000000000
+mov r15,imm64(5): 49bf0500000000000000
+mov eax,ecx: 8bc1
+mov rax,rcx: 488bc1
+mov al,cl: 8ac1
+mov dil,sil: 408afe
+mov rax,[rbp-8]: 488b45f8
+mov eax,[rbp-8]: 8b45f8
+movzx rax,byte[rbp-1]: 480fb645ff
+movsx rax,byte[rbp-1]: 480fbe45ff
+movsxd rax,dword[rbp-4]: 486345fc
+mov [rbp-8],rax: 488945f8
+mov [r12-8],rax: 49894424f8
+mov [rbp],rax: 48894500
+lea rax,[rbp-16]: 488d45f0
+lea rax,[rip+0]: 488d0500000000
+add rax,rcx: 4803c1
+add eax,ecx: 03c1
+add al,cl: 02c1
+sub rax,rcx: 482bc1
+and rax,rcx: 4823c1
+or rax,rcx: 480bc1
+xor rax,rcx: 4833c1
+cmp rax,rcx: 483bc1
+imul rax,rcx: 480fafc1
+neg rax: 48f7d8
+not rax: 48f7d0
+idiv rcx: 48f7f9
+div rcx: 48f7f1
+cqo: 4899
+cdq: 99
+shl rax,cl: 48d3e0
+sar eax,cl: d3f8
+sete al: 0f94c0
+setl cl: 0f9cc1
+jmp rel32(0): e900000000
+je rel32(0): 0f8400000000
+call rel32(0): e800000000
+ret: c3
+push r12: 4154
+pop r12: 415c
+syscall: 0f05
+movsd xmm0,[rbp-8]: f20f1045f8
+addsd xmm0,xmm1: f20f58c1
+vaddsd xmm0,xmm1,xmm2: c4e17358c2
+sub rsp,32: 4881ec20000000
+add rsp,32: 4881c420000000
+sub rsp,0x1234: 4881ec34120000
+leave: c9
+int3: cc
