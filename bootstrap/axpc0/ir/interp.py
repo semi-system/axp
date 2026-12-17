@@ -104,6 +104,27 @@ class Machine:
             packed = struct.pack(fmt, value)
         self.segments[addr.segment][addr.offset:addr.offset + size] = packed
 
+    def syscall(self, args):
+        """A small virtual OS (ir.md §7), the interpreter's stand-in for
+        the real `syscall` instruction `codegen.py` emits -- just the
+        two syscall numbers M5's own tests exercise, each simulated
+        with the exact value a real Linux x86-64 kernel gives (write
+        on fd 1/2; close on any fd, always EBADF here since the
+        interpreter has no real file descriptors to close), so native
+        and interpreted runs agree. Anything else is a clear
+        `InterpError` -- never a silently wrong "simulated" result."""
+        nr = _wrap_unsigned(args[0], "i64")
+        if nr == 1:  # write(fd, buf, len)
+            fd, buf_addr, length = args[1], args[2], args[3]
+            if fd not in (1, 2):
+                raise InterpError("syscall6: simulated write() only supports fd 1/2 in M5")
+            data = bytes(self.segments[buf_addr.segment][buf_addr.offset:buf_addr.offset + length])
+            self.stdout.extend(data)
+            return length
+        if nr == 3:  # close(fd) -- always EBADF: nothing is ever really open here
+            return _wrap_unsigned(-9, "i64")
+        raise InterpError("syscall6: simulated syscall number {} is not implemented in M5".format(nr))
+
 
 # A pointer is stored in memory as one 8-byte word -- (segment << 32)
 # | offset -- matching layout.py's PTR_SIZE=8, not as a 16-byte
@@ -332,6 +353,8 @@ def _execute(machine, instr, env):
         return old
     if op == "fence":
         return None
+    if op == "syscall":
+        return machine.syscall(ops)
 
     raise InterpError("instruction '{}' has no interpreter implementation (M3/M5 scope)".format(op))
 
@@ -373,6 +396,17 @@ def _execute_terminator(machine, instr, env):
         if isinstance(result, ErrVal):
             return _BranchWithResult(instr.attrs["err_target"], result.value, instr.attrs["err_args"])
         return _BranchWithResult(instr.attrs["ok_target"], result, instr.attrs["ok_args"])
+    if op == "musttail":
+        callee_name = _eval(instr.operands[0], env)
+        fn = machine.module.function(callee_name)
+        if fn is None:
+            raise InterpError("musttail call to unknown function @{}".format(callee_name))
+        args = [_eval(a, env) for a in instr.operands[1:]]
+        # Whatever the callee returns -- a plain value or an ErrVal --
+        # becomes *this* function's own return value directly, exactly
+        # as a real tail call makes the callee return straight to our
+        # own caller.
+        return _Return(run_function(machine, fn, args))
     if op == "unreachable":
         raise InterpError("reached `unreachable`")
     raise InterpError("terminator '{}' has no interpreter implementation (M3 scope)".format(op))

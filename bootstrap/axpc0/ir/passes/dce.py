@@ -18,7 +18,7 @@ order, filtered, not an order derived from the set itself.
 from bootstrap.axpc0.ir import ir
 
 _SIDE_EFFECTS = {"store", "call", "call.intrinsic", "call.err",
-                  "atomic.store", "atomic.rmw.add", "atomic.rmw.sub", "atomic.cas", "fence"}
+                  "atomic.store", "atomic.rmw.add", "atomic.rmw.sub", "atomic.cas", "fence", "syscall"}
 
 
 def run(func):

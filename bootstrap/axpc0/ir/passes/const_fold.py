@@ -14,8 +14,8 @@ from bootstrap.axpc0.ir import interp as _interp
 
 _NOT_FOLDABLE = {
     "alloca", "load", "store", "gep", "call", "call.intrinsic", "call.err",
-    "br", "cbr", "switch", "ret", "ret.err", "unreachable", "select",
-    "atomic.load", "atomic.store", "atomic.rmw.add", "atomic.rmw.sub", "atomic.cas", "fence",
+    "br", "cbr", "switch", "ret", "ret.err", "unreachable", "select", "musttail",
+    "atomic.load", "atomic.store", "atomic.rmw.add", "atomic.rmw.sub", "atomic.cas", "fence", "syscall",
 }
 
 

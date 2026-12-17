@@ -116,14 +116,23 @@ class FuncCodegen:
         return "{}.{}.L{}".format(self.mangled_name, base, self._label_n)
 
     # -- loading/storing values --------------------------------------
-    def load_into(self, reg, value):
+    def load_into(self, reg, value, signed=False):
+        """The one place that resolves "get this IR value's bits into
+        `reg`" -- overridden whole by `codegen_ssa.SSAFuncCodegen` to
+        consult register allocation instead of a value slot, which is
+        exactly why nothing else in this class is allowed to reach
+        into `self.frame.slot_offset` directly (see `_emit_convert`,
+        which needs `signed` for exactly this reason: `sext` must
+        sign-extend from the source's own declared width, a `mov_imm`
+        Const needs no such distinction, already being a correct
+        64-bit two's-complement value)."""
         if isinstance(value, ir.Const):
             self.ops.append(("mov_imm", reg, value.value))
             return
         if isinstance(value, ir.Global):
             raise CodegenError("function values are not lowered to native code in M4")
         off = self.frame.slot_offset[id(value)]
-        self.ops.append(("load", _width(value.ty), reg, R.RBP, off, False))
+        self.ops.append(("load", _width(value.ty), reg, R.RBP, off, signed))
 
     def store_from(self, reg, dest_value):
         off = self.frame.slot_offset[id(dest_value)]
@@ -259,7 +268,20 @@ class FuncCodegen:
         if op == "fence":
             self.ops.append(("mfence",))
             return
+        if op == "syscall":
+            self._emit_syscall(instr)
+            return
         raise CodegenError("instruction '{}' is not lowered to native code in M5".format(op))
+
+    _SYSCALL_REGS = (R.RDI, R.RSI, R.RDX, R.R10, R.R8, R.R9)  # abi.md §5: the 4th arg goes in r10, not rcx
+
+    def _emit_syscall(self, instr):
+        nr, a, b, c, d, e, f = instr.operands
+        self.load_into(R.RAX, nr)
+        for reg, value in zip(self._SYSCALL_REGS, (a, b, c, d, e, f)):
+            self.load_into(reg, value)
+        self.ops.append(("syscall",))
+        self.store_from(R.RAX, instr)
 
     def _emit_div(self, instr, op):
         w = _width(instr.ty)
@@ -296,17 +318,29 @@ class FuncCodegen:
         if op in ("bitcast", "ptrtoint", "inttoptr") or isinstance(src, ir.Const):
             self.load_into(R.RAX, src)  # a Const is already a correct 64-bit two's-complement value
         else:
-            off = self.frame.slot_offset[id(src)]
-            self.ops.append(("load", _width(src.ty), R.RAX, R.RBP, off, op == "sext"))
+            self.load_into(R.RAX, src, signed=(op == "sext"))
         self.store_from(R.RAX, instr)
+
+    def _load_args_into_regs(self, args):
+        """Move every call argument into its ABI register. On this
+        (naive) tier a plain sequential loop is always safe: every
+        value lives in its own, never-aliased stack slot, so writing
+        one ABI register can never clobber another argument's source.
+        `SSAFuncCodegen` overrides this: once two values can share a
+        location (a register, or a spill slot another value also
+        uses), the same sequential loop becomes a parallel-copy
+        hazard (argument i's source can itself be the very register
+        argument j < i just got overwritten with) and needs real
+        `parallel_copy.sequentialize` resolution instead."""
+        for reg, arg in zip(R.ARG_REGS, args):
+            self.load_into(reg, arg)
 
     def _emit_call(self, instr):
         callee = self.name_map[instr.attrs["callee"]]
         args = instr.operands[1:]
         if len(args) > len(R.ARG_REGS):
             raise CodegenError("more than {} call arguments are not lowered in M4".format(len(R.ARG_REGS)))
-        for reg, arg in zip(R.ARG_REGS, args):
-            self.load_into(reg, arg)
+        self._load_args_into_regs(args)
         self.ops.append(("call", callee))
         if instr.ty is not None and instr.ty != "void":
             self.store_from(R.RETURN_REG, instr)
@@ -356,10 +390,27 @@ class FuncCodegen:
         if op == "call.err":
             self._emit_call_err(term)
             return
+        if op == "musttail":
+            self._emit_musttail(term)
+            return
         if op == "unreachable":
             self.ops.append(("int3",))
             return
         raise CodegenError("terminator '{}' is not lowered to native code in M5".format(op))
+
+    def _emit_musttail(self, term):
+        """A guaranteed tail call: restore *our* frame first (`leave`,
+        exactly as an ordinary `ret` would), then `jmp` into the callee
+        instead of `call`-ing it, so the callee's own eventual `ret`
+        returns straight to whoever called *us* -- no new return
+        address is ever pushed."""
+        callee = self.name_map[term.operands[0].name]
+        args = term.operands[1:]
+        if len(args) > len(R.ARG_REGS):
+            raise CodegenError("more than {} call arguments are not lowered in M5".format(len(R.ARG_REGS)))
+        self._load_args_into_regs(args)
+        self.ops.append(("leave",))
+        self.ops.append(("tailjmp", callee))
 
     def _emit_call_err(self, term):
         """abi.md §3-4: `call` then `jc` *immediately* after it, with
@@ -370,8 +421,7 @@ class FuncCodegen:
         args = term.operands[1:]
         if len(args) > len(R.ARG_REGS):
             raise CodegenError("more than {} call arguments are not lowered in M5".format(len(R.ARG_REGS)))
-        for reg, arg in zip(R.ARG_REGS, args):
-            self.load_into(reg, arg)
+        self._load_args_into_regs(args)
         self.ops.append(("call", callee))
         err_lbl = self.fresh_label("callerr_err")
         self.ops.append(("jcc", "b", err_lbl))  # JC/JB share one opcode: CF=1
@@ -470,6 +520,13 @@ def _encode_one(op, local_offset, label_offsets, fixups_out):
         return _patch_rel32(data, patch, rel)
     if kind == "call":
         data, patch = E.call_rel32(0)
+        fixups_out.append((local_offset + patch, "call", op[1]))
+        return data
+    if kind == "tailjmp":
+        # Resolved exactly like "call" (both need the target function's
+        # text address, via the same `link.py` fixup machinery) -- only
+        # the opcode differs (`jmp`, not `call`, see _emit_musttail).
+        data, patch = E.jmp_rel32(0)
         fixups_out.append((local_offset + patch, "call", op[1]))
         return data
     if kind == "leave":

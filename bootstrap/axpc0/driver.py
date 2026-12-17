@@ -200,7 +200,8 @@ def cmd_build(args):
     if module is None:
         return _report(diags)
     try:
-        elf_bytes = x86_link.link_module(module, module_path)
+        elf_bytes = x86_link.link_module(module, module_path,
+                                          regalloc_limit=args.regalloc_limit, naive=args.naive_regalloc)
     except x86_codegen.CodegenError as exc:
         diags.error("E0901", Span.point(args.file, 1, 1), str(exc))
         return _report(diags)
@@ -236,6 +237,13 @@ def main(argv=None):
     build = sub.add_parser("build")
     build.add_argument("file")
     build.add_argument("-o", "--out", required=True)
+    build.add_argument("--regalloc-limit", type=int, default=None,
+                        help="shrink the register-allocated tier's pools to N entries "
+                             "each, to force spills/cycle-breaks/fixed-reg contention "
+                             "that small test fixtures otherwise rarely exercise")
+    build.add_argument("--naive-regalloc", action="store_true",
+                        help="use M4's one-stack-slot-per-value tier instead of M5's "
+                             "real register allocator (repro/differential-fuzzing reference path)")
     build.set_defaults(func=cmd_build)
 
     args = parser.parse_args(argv)

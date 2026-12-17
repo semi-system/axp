@@ -1,0 +1,12 @@
+module run.become;
+
+function sum_tail($n: int64, $acc: int64): int64 {
+    if $n == 0 {
+        return $acc;
+    }
+    return become sum_tail($n - 1, $acc + $n);
+}
+
+function main(): int32 {
+    return sum_tail(10, 0) as int32;
+}

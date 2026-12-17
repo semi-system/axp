@@ -1,22 +1,30 @@
-"""Whole-program linking for M4's naive native backend: turns every
-function's already-encoded bytes (`codegen.py`) plus the shared
-string-literal pool into one `.text` blob and resolves the fixups
-`codegen.py` could not (calls to other functions, RIP-relative loads
-of `.rodata` data) now that every function's address within `.text`
--- and, once `.text`'s total size is known, `.rodata`'s own base
-address -- is fixed (elf.md §3: "addresses are assigned... internal
-relocations are applied only after").
+"""Whole-program linking: turns every function's already-encoded
+bytes plus the shared string-literal pool into one `.text` blob and
+resolves the fixups the per-function codegen could not (calls to
+other functions, RIP-relative loads of `.rodata` data) now that every
+function's address within `.text` -- and, once `.text`'s total size
+is known, `.rodata`'s own base address -- is fixed (elf.md §3:
+"addresses are assigned... internal relocations are applied only
+after").
 
 No external linker is involved (elf.md §1): this *is* the linker,
 just one that only ever has to resolve references within a single
 whole-program compilation (PLAN §4.1: "whole program is one
 compilation unit").
-"""
+
+**M4's naive tier vs. M5's real RegAlloc tier.** `codegen_ssa.py`'s
+register-allocated `compile_function` is the real backend from here
+on (`regalloc_limit=None`); `codegen.py`'s one-stack-slot-per-value
+tier survives only as `--regalloc-limit`'s and the fuzzer's
+reference/comparison path, since both tiers implement the same
+`compile_function(func, mangled_name, rodata, name_map) -> (bytes,
+fixups)` contract and `assemble_function`/`Rodata`/fixup resolution
+below are tier-agnostic either way."""
 
 import struct
 
 from bootstrap.axpc0.elf import mangle, writer
-from bootstrap.axpc0.target.x86_64 import codegen, regs as R
+from bootstrap.axpc0.target.x86_64 import codegen, codegen_ssa, regs as R
 
 START_NAME = "_start"
 
@@ -34,8 +42,14 @@ def _start_ops(main_mangled):
     ]
 
 
-def link_module(ir_module, module_path):
-    """Returns the finished ELF file as `bytes`."""
+def link_module(ir_module, module_path, regalloc_limit=None, naive=False):
+    """Returns the finished ELF file as `bytes`. `regalloc_limit`
+    forces the real tier's register pools down to N entries each
+    (`axp build --regalloc-limit=N`, `tools/regalloc_stress.py`);
+    `naive=True` instead builds with M4's old tier entirely (the
+    `repro`/differential-fuzzing reference path -- the two tiers must
+    agree on every program, since both are checked against the same
+    `ir/interp.py` oracle)."""
     rodata = codegen.Rodata()
     mangled = {f.name: mangle.mangle_function(module_path, f.name) for f in ir_module.functions}
     if any(name == START_NAME for name in mangled.values()):
@@ -47,8 +61,13 @@ def link_module(ir_module, module_path):
         raise codegen.CodegenError("no 'main' function to call from _start")
     main_mangled = mangled["main"]
 
-    compiled = {mangled[f.name]: codegen.compile_function(f, mangled[f.name], rodata, mangled)
-                for f in ir_module.functions}
+    if naive:
+        compiled = {mangled[f.name]: codegen.compile_function(f, mangled[f.name], rodata, mangled)
+                    for f in ir_module.functions}
+    else:
+        compiled = {mangled[f.name]: codegen_ssa.compile_function(
+                        f, mangled[f.name], rodata, mangled, regalloc_limit=regalloc_limit)
+                    for f in ir_module.functions}
     start_bytes, start_fixups = codegen.assemble_function(_start_ops(main_mangled))
 
     text = bytearray(start_bytes)
