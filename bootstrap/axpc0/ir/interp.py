@@ -334,6 +334,11 @@ def _execute(machine, instr, env):
         return machine.global_addr[instr.attrs["name"]]
     if op == "temp_bump":
         return machine.temp_bump(ops[0])
+    if op == "temp_cursor_get":
+        return Addr(machine._temp_seg.segment, machine.temp_cursor)
+    if op == "temp_cursor_set":
+        machine.temp_cursor = ops[0].offset
+        return None
     if op == "load":
         return machine.load(ops[0], ty)
     if op == "store":
