@@ -1,0 +1,19 @@
+module run.struct_ptr;
+
+struct Vec3 {
+    $x: int32;
+    $y: int32;
+    $z: int32;
+}
+
+function bump($v: *Vec3, $by: int32) {
+    $v.x += $by;
+    $v.y += $by * 2;
+}
+
+function main(): int32 {
+    var $v = Vec3(1, 2, 3);
+    bump(&$v, 10);
+    let $px = &$v.x;
+    return *$px + $v.y + $v.z;
+}
