@@ -63,6 +63,17 @@ def global_label(name):
     return "__axp_global${}".format(name)
 
 
+# M6's temp arena (memory.md §1.2): `r15` points at a small, hidden,
+# compiler-internal block (never a `static` global, never visible to
+# AXP source) that `link.py` reserves and `_start` initializes.
+# `COMMIT_END_OFFSET` is the only field `temp_bump`'s own codegen
+# needs to read/write; a `RESERVE_END` field is reserved for the OOM
+# check this round does not implement yet (see the M6 checklist).
+TEMP_CTX_SIZE = 16
+TEMP_CTX_COMMIT_END_OFFSET = 0
+ARENA_GROW_NAME = "__axp_arena_grow"
+
+
 # --------------------------------------------------------------- frame --
 class Frame:
     """Stack layout for one function: `cursor` grows as bytes below
@@ -168,6 +179,9 @@ class FuncCodegen:
             label = global_label(instr.attrs["name"])
             self.ops.append(("lea_rip", R.RAX, label))
             self.store_from(R.RAX, instr)
+            return
+        if op == "temp_bump":
+            self._emit_temp_bump(instr)
             return
         if op == "load":
             w = _width(instr.ty)
@@ -297,6 +311,46 @@ class FuncCodegen:
         for reg, value in zip(self._SYSCALL_REGS, (a, b, c, d, e, f)):
             self.load_into(reg, value)
         self.ops.append(("syscall",))
+        self.store_from(R.RAX, instr)
+
+    def _emit_temp_bump(self, instr):
+        """`temp_alloc($n)` (memory.md §1.2): bump `r14` by `n` bytes
+        (already checked by `lower.py` to be a compile-time constant,
+        a multiple of 16) and return the *old* cursor. The fast path
+        is 5 register-only instructions (mirroring memory.md's own
+        asm sketch); the cold path -- taken only when the bump would
+        cross the arena's currently-committed end -- calls
+        `__axp_arena_grow` (a hand-written, non-AXP function `link.py`
+        places like `_start`) to `mprotect` more of it in, 2 MiB at a
+        time. `rax`/`rcx`/`rdx`/`rdi` are all safe to clobber freely
+        here with no save/restore of their own: `temp_bump` is in
+        `liveness.py`'s `_CALL_LIKE`, so the allocator never lets a
+        general-pool value's live range cross this instruction at all
+        (exactly the same reasoning that already makes a real `call`
+        safe to clobber caller-saved registers around). The *old*
+        cursor is the one value that does need to survive the cold
+        call -- stashed on the stack (`sub rsp,16` keeps 16-byte
+        alignment at the nested `call`, not a pushed odd register),
+        since it is not a value this tier's regalloc knows about at
+        all, only this one instruction's own hand-written sequence."""
+        n = instr.operands[0].value
+        resume_lbl = self.fresh_label("tempbump_resume")
+        self.ops.append(("mov_rr", 8, R.RAX, R.R14))                 # rax = old cursor (the result)
+        self.ops.append(("mov_rr", 8, R.RDX, R.RAX))
+        self.ops.append(("alu_imm", "add", 8, R.RDX, n))              # rdx = new cursor
+        self.ops.append(("load", 8, R.RCX, R.R15, TEMP_CTX_COMMIT_END_OFFSET, False))
+        self.ops.append(("alu", "cmp", 8, R.RDX, R.RCX))
+        self.ops.append(("jcc", "be", resume_lbl))                    # fast path: new cursor already committed
+        self.ops.append(("alu_imm", "sub", 8, R.RSP, 16))
+        self.ops.append(("store", 8, R.RSP, 0, R.RAX))
+        self.ops.append(("mov_rr", 8, R.RDI, R.RDX))                  # arg: the cursor value that must become committed
+        self.ops.append(("call", ARENA_GROW_NAME))
+        self.ops.append(("load", 8, R.RAX, R.RSP, 0, False))
+        self.ops.append(("alu_imm", "add", 8, R.RSP, 16))
+        self.ops.append(("mov_rr", 8, R.RDX, R.RAX))
+        self.ops.append(("alu_imm", "add", 8, R.RDX, n))
+        self.ops.append(("label", resume_lbl))
+        self.ops.append(("mov_rr", 8, R.R14, R.RDX))
         self.store_from(R.RAX, instr)
 
     def _emit_div(self, instr, op):

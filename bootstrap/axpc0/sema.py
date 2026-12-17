@@ -924,6 +924,17 @@ class Sema:
                 return t.INT
             if name == "alloc" and len(expr.args) == 1:
                 return t.Pointer(self._check_expr(expr.args[0].value, scope, ctx))
+            if name == "temp_alloc" and len(expr.args) == 1:
+                # M6's r14 bump allocator (memory.md §1.2). lower.py
+                # additionally requires the argument to be a compile-
+                # time constant (and a multiple of 16) for now -- not
+                # enforced here, since that is a lowering-stage
+                # restriction (ir.md's own scoping style), not a type
+                # error.
+                arg_ty = self._check_expr(expr.args[0].value, scope, ctx, t.UINT)
+                if not self._assignable(arg_ty, t.UINT):
+                    self._type_error(expr.args[0].value, t.UINT, arg_ty)
+                return t.Pointer(t.BYTE)
             if name in ("sizeof", "alignof", "offsetof") and len(expr.args) == 1:
                 # These intrinsics are usable anywhere, not only inside a
                 # `const`; reuse the const-eval machinery for the value,

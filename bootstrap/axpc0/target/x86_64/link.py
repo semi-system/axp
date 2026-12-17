@@ -27,18 +27,79 @@ from bootstrap.axpc0.elf import mangle, writer
 from bootstrap.axpc0.target.x86_64 import codegen, codegen_ssa, regs as R
 
 START_NAME = "_start"
+TEMP_ARENA_RESERVE_SIZE = 0x40000000  # 1 GiB; PROT_NONE reservation costs no real memory (memory.md §1.2)
+_MAP_PRIVATE_ANON_NORESERVE = 0x02 | 0x20 | 0x4000  # MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE
 
 
-def _start_ops(main_mangled):
+def _start_prefix_ops():
+    """Everything before `r15` is known: reserve the temp arena
+    (`mmap(PROT_NONE)`, memory.md §1.2's `reserve`) and seed `r14` at
+    its base (0 bytes committed yet). `r15`'s own value -- the hidden
+    Context block's address -- is not known until `link_module` has
+    computed the whole `.data`/`.bss` layout, which itself needs to
+    know `_start`'s total byte length first; `link_module` assembles
+    this, a one-instruction placeholder `mov r15, 0`, and the suffix
+    below separately, then patches the placeholder's immediate once
+    the real address is known (exactly the same "layout first, patch
+    the bytes after" shape every other fixup already uses, just an
+    absolute 8-byte patch instead of a relative 4-byte one, and done
+    locally here rather than through `codegen.py`'s general fixup
+    list since nothing else ever needs an absolute 64-bit patch)."""
     return [
         # The kernel hands `_start` control with rsp%16==8 (as if it
         # had itself just been `call`ed), one byte short of the
         # alignment `call` requires -- abi.md §1.
         ("alu_imm", "sub", 8, R.RSP, 8),
+        ("mov_imm", R.RAX, 9),                              # SYS_mmap
+        ("mov_imm", R.RDI, 0),                               # addr = NULL
+        ("mov_imm", R.RSI, TEMP_ARENA_RESERVE_SIZE),
+        ("mov_imm", R.RDX, 0),                               # PROT_NONE
+        ("mov_imm", R.R10, _MAP_PRIVATE_ANON_NORESERVE),
+        ("mov_imm", R.R8, 0xFFFFFFFFFFFFFFFF),                # fd = -1
+        ("mov_imm", R.R9, 0),                                 # offset = 0
+        ("syscall",),
+        ("mov_rr", 8, R.R14, R.RAX),                          # r14 = cursor = arena base (nothing committed yet)
+    ]
+
+
+def _start_suffix_ops(main_mangled):
+    return [
+        ("store", 8, R.R15, codegen.TEMP_CTX_COMMIT_END_OFFSET, R.R14),  # Context.commit_end = arena base
         ("call", main_mangled),
         ("mov_rr", 4, R.RDI, R.RETURN_REG),  # exit status = main()'s own return value
         ("mov_imm", R.RAX, 231),              # sys_exit_group
         ("syscall",),
+    ]
+
+
+ARENA_GROW_NAME = codegen.ARENA_GROW_NAME
+_HUGEPAGE = 0x200000  # 2 MiB (memory.md §1.2: commit grows in 2 MiB steps)
+
+
+def _arena_grow_ops():
+    """`__axp_arena_grow(needed: rdi) -> void`: extends the temp
+    arena's committed range up to the next 2 MiB boundary at or above
+    `needed`, in one `mprotect` call, then updates the hidden
+    Context's `COMMIT_END` field -- the cold path `codegen.py`'s
+    `_emit_temp_bump` calls into. No stack frame (it calls nothing
+    and uses no stack-relative addressing): `r8`/`r10` hold the two
+    values that must survive the `mprotect` syscall, since `syscall`
+    itself always clobbers `rax`/`rcx`/`r11` (abi.md §5), never
+    `r8`/`r10`."""
+    return [
+        ("mov_rr", 8, R.RAX, R.RDI),
+        ("alu_imm", "add", 8, R.RAX, _HUGEPAGE - 1),
+        ("alu_imm", "and", 8, R.RAX, -_HUGEPAGE),              # rax = grow_to, rounded up to 2 MiB
+        ("mov_rr", 8, R.R10, R.RAX),                            # stash grow_to (survives `syscall`)
+        ("load", 8, R.R8, R.R15, codegen.TEMP_CTX_COMMIT_END_OFFSET, False),  # r8 = current commit_end
+        ("mov_rr", 8, R.RDI, R.R8),
+        ("mov_rr", 8, R.RSI, R.R10),
+        ("alu", "sub", 8, R.RSI, R.R8),                          # rsi = len = grow_to - commit_end
+        ("mov_imm", R.RDX, 3),                                   # PROT_READ | PROT_WRITE
+        ("mov_imm", R.RAX, 10),                                  # SYS_mprotect
+        ("syscall",),
+        ("store", 8, R.R15, codegen.TEMP_CTX_COMMIT_END_OFFSET, R.R10),
+        ("ret",),
     ]
 
 
@@ -52,8 +113,8 @@ def link_module(ir_module, module_path, regalloc_limit=None, naive=False):
     `ir/interp.py` oracle)."""
     rodata = codegen.Rodata()
     mangled = {f.name: mangle.mangle_function(module_path, f.name) for f in ir_module.functions}
-    if any(name == START_NAME for name in mangled.values()):
-        raise codegen.CodegenError("a user function mangled to the reserved name '_start'")
+    if any(name in (START_NAME, ARENA_GROW_NAME) for name in mangled.values()):
+        raise codegen.CodegenError("a user function mangled to a reserved runtime name")
     if ir_module.function("main") is None:
         # Collect's own qualified-name scheme is not module-prefixed
         # yet (PROGRESS.md's M3 notes), so "main" is still the bare
@@ -68,11 +129,28 @@ def link_module(ir_module, module_path, regalloc_limit=None, naive=False):
         compiled = {mangled[f.name]: codegen_ssa.compile_function(
                         f, mangled[f.name], rodata, mangled, regalloc_limit=regalloc_limit)
                     for f in ir_module.functions}
-    start_bytes, start_fixups = codegen.assemble_function(_start_ops(main_mangled))
+
+    # `_start` is built in three pieces so the `r15` Context-address
+    # immediate can be left as a known-length placeholder (any 64-bit
+    # immediate encodes to the same 10 bytes) until the address itself
+    # is known, further down -- see `_start_prefix_ops`'s docstring.
+    prefix_bytes, prefix_fixups = codegen.assemble_function(_start_prefix_ops())
+    r15_mov_bytes, _r15_fixups = codegen.assemble_function([("mov_imm", R.R15, 0)])
+    suffix_bytes, suffix_fixups = codegen.assemble_function(_start_suffix_ops(main_mangled))
+    r15_imm_offset = len(prefix_bytes) + 2  # REX(1) + opcode(1) precede a mov_imm64's own imm64
+    start_bytes = bytearray(prefix_bytes + r15_mov_bytes + suffix_bytes)
+    suffix_shift = len(prefix_bytes) + len(r15_mov_bytes)
+    start_fixups = (list(prefix_fixups)
+                     + [(off + suffix_shift, kind, target) for off, kind, target in suffix_fixups])
+    arena_grow_bytes, arena_grow_fixups = codegen.assemble_function(_arena_grow_ops())
 
     text = bytearray(start_bytes)
     func_offset = {START_NAME: 0}
     global_fixups = [(off, kind, target) for off, kind, target in start_fixups]
+    func_offset[ARENA_GROW_NAME] = len(text)
+    for local_off, kind, target in arena_grow_fixups:
+        global_fixups.append((len(text) + local_off, kind, target))
+    text += arena_grow_bytes
     for name in sorted(compiled):  # elf.md §3: sorted mangled-name order
         func_offset[name] = len(text)
         body, fixups = compiled[name]
@@ -112,7 +190,13 @@ def link_module(ir_module, module_path, regalloc_limit=None, naive=False):
         global_addr[g.name] = data_vaddr + data_cursor
         data_entries.append((label, padded))
         data_cursor += len(padded)
-    bss_cursor = 0
+    # The hidden Context block (M6, codegen.TEMP_CTX_SIZE bytes) is
+    # always-zero-initialized, so it lives at the very start of `.bss`
+    # -- ahead of any user `static` global, placed the same way, just
+    # never visible to a `global_addr` lookup since AXP source can
+    # never reference it.
+    ctx_vaddr = data_vaddr + data_cursor
+    bss_cursor = codegen.TEMP_CTX_SIZE
     for g in ir_module.globals:
         if g.init is not None:
             continue
@@ -120,6 +204,12 @@ def link_module(ir_module, module_path, regalloc_limit=None, naive=False):
         global_addr[g.name] = data_vaddr + data_cursor + bss_cursor
         bss_cursor += padded_size
     bss_size = bss_cursor
+    # `_start` sits at text offset 0 (`func_offset[START_NAME] == 0`),
+    # so `r15_imm_offset` is already the right offset into `text`
+    # itself, not just the standalone `start_bytes` this was sliced
+    # from -- `text` is the buffer every fixup below, and the final
+    # ELF, actually uses.
+    text[r15_imm_offset:r15_imm_offset + 8] = struct.pack("<Q", ctx_vaddr)
 
     for patch_off, kind, target in global_fixups:
         if kind == "call":
@@ -139,7 +229,8 @@ def link_module(ir_module, module_path, regalloc_limit=None, naive=False):
         rel = target_addr - insn_end
         text[patch_off:patch_off + 4] = struct.pack("<i", rel)
 
-    symbols = [(START_NAME, func_offset[START_NAME], len(start_bytes), True)]
+    symbols = [(START_NAME, func_offset[START_NAME], len(start_bytes), True),
+               (ARENA_GROW_NAME, func_offset[ARENA_GROW_NAME], len(arena_grow_bytes), False)]
     for name, (body, _fixups) in compiled.items():
         symbols.append((name, func_offset[name], len(body), False))
 

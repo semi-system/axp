@@ -16,6 +16,7 @@ _NOT_FOLDABLE = {
     "alloca", "global_addr", "load", "store", "gep", "call", "call.intrinsic", "call.err",
     "br", "cbr", "switch", "ret", "ret.err", "unreachable", "select", "musttail",
     "atomic.load", "atomic.store", "atomic.rmw.add", "atomic.rmw.sub", "atomic.cas", "fence", "syscall",
+    "temp_bump",
 }
 
 

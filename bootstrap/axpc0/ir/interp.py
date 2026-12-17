@@ -91,12 +91,27 @@ class Machine:
             if g.init is not None:
                 self.segments[addr.segment][:] = g.init
             self.global_addr[g.name] = addr
+        # The temp arena (`temp_alloc`/`temp_bump`, M6): one segment
+        # that only ever grows, standing in for the real r14 bump
+        # allocator/`mprotect` machinery -- the interpreter's job is
+        # correct *values*, the same reason `alloca` is just
+        # `new_segment` rather than a simulated real stack. No
+        # "commit" step is needed since a Python `bytearray` has no
+        # fixed capacity to run out of.
+        self._temp_seg = self.new_segment(0)
+        self.temp_cursor = 0
 
     def new_segment(self, size):
         sid = self._next_segment
         self._next_segment += 1
         self.segments[sid] = bytearray(size)
         return Addr(sid, 0)
+
+    def temp_bump(self, size):
+        old_cursor = self.temp_cursor
+        self.segments[self._temp_seg.segment].extend(bytearray(size))
+        self.temp_cursor += size
+        return Addr(self._temp_seg.segment, old_cursor)
 
     def load(self, addr, ty):
         if ty == "ptr":
@@ -317,6 +332,8 @@ def _execute(machine, instr, env):
         return machine.new_segment(instr.attrs["size"])
     if op == "global_addr":
         return machine.global_addr[instr.attrs["name"]]
+    if op == "temp_bump":
+        return machine.temp_bump(ops[0])
     if op == "load":
         return machine.load(ops[0], ty)
     if op == "store":

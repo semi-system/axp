@@ -993,15 +993,35 @@ class FnLower:
                 return self._lower_atomic(name, expr)
             if name == "syscall6" and len(expr.args) == 7:
                 return self._lower_syscall6(expr)
+            if name == "temp_alloc" and len(expr.args) == 1:
+                return self._lower_temp_alloc(expr)
             if name in self.program.functions:
                 return self._lower_direct_call(name, expr, expected)
         raise LowerError("call to an unsupported callee ({}) is not lowered in M5; only direct calls "
-                          "to known free functions, print/println, select, syscall6 and the atomic_* "
-                          "builtins are".format(type(expr.callee).__name__))
+                          "to known free functions, print/println, select, syscall6, temp_alloc and the "
+                          "atomic_* builtins are".format(type(expr.callee).__name__))
 
     def _lower_syscall6(self, expr):
         args = [self.lower_expr(a.value, "i64") for a in expr.args]
         return self.b.emit("syscall", "i64", args)
+
+    def _lower_temp_alloc(self, expr):
+        """`temp_alloc($size): *byte` -- the r14 bump allocator
+        (memory.md §1.2). Scoped to a compile-time-constant size for
+        now (checked here, not in sema.py: this is a lowering-stage
+        restriction on an otherwise ordinary `*byte`-returning call,
+        not a type error), and that size must already be a multiple
+        of 16 (memory.md's own invariant: "r14 luon can 16 byte",
+        "kich thuoc cap phat duoc lam tron len boi so cua 16" -- the
+        rounding itself is the caller's job, exactly as the spec says
+        it is foldable at compile time when the size is known)."""
+        size = self.lower_expr(expr.args[0].value, "i64")
+        if not isinstance(size, ir.Const):
+            raise LowerError("temp_alloc with a non-constant size is not lowered in M6 yet")
+        if size.value % 16 != 0:
+            raise LowerError("temp_alloc's size must be a multiple of 16 (memory.md §1.2), got {}".format(
+                size.value))
+        return self.b.emit("temp_bump", "ptr", [size])
 
     def _lower_select(self, expr):
         b = self.b

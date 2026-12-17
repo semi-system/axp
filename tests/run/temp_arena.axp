@@ -1,0 +1,25 @@
+module run.temp_arena;
+
+// M6: the r14 bump allocator / VM arena (memory.md §1.2). `temp_bump`
+// is in liveness.py's `_CALL_LIKE` (its cold path calls
+// `__axp_arena_grow`), so a value that must survive across a
+// `temp_alloc` call -- `$marker` below -- can only end up in the
+// callee-saved register pool or a spill slot; this is exactly the
+// kind of value `tools/run_tests.py`'s `regalloc-stress` stage forces
+// to actually prove it under `--regalloc-limit`.
+function touch($p: *byte, $v: int32) {
+    *$p = $v as byte;
+}
+
+function read_it($p: *byte): byte {
+    return *$p;
+}
+
+function main(): int32 {
+    let $marker: int32 = 17;
+    let $a = temp_alloc(3145728);   // 3 MiB: forces a grow to 4 MiB committed
+    let $b = temp_alloc(3145728);   // cursor now at 6 MiB: forces a second grow
+    touch($b, $marker);
+    let $v = read_it($b);
+    return ($v as int32) + $marker;
+}
