@@ -1,17 +1,16 @@
 # AXP — Progress
 
-Last updated: 2026-12-17 (M5 merged; build order updated, M9 moved ahead of M7/M8)
+Last updated: 2026-12-17 (M5 merged; build order updated; M6 checkpoint 1: `static` globals)
 
 ## Current status
-- **Active milestone:** M5 — ISel, two-address/fixed-reg lowering, linear-scan RegAlloc, frame/AXP-ABI
-  (error unions via the Carry Flag, `syscall6`), atomics, `become`, `select`, runtime `asm`. M0 through
-  M4 are done. This round added the real thing M5 was always building up to: a genuine SSA-aware
-  linear-scan register allocator (`liveness.py`/`regalloc.py`/`parallel_copy.py`/`codegen_ssa.py`)
-  replacing M4's "everything lives on the stack" tier as the actual native backend -- see the
-  checklist below for the design and the two real bugs a dedicated register-pressure stress stage
-  caught before merge.
+- **Active milestone:** M6 — runtime + core std (Context, `r14` cold path, VM arena, `using`/`temp`/
+  `defer`, panic, `static`, constructors, debug allocator). M0 through M5 are done and merged (M5's real
+  SSA linear-scan RegAlloc landed last round). M6's first checkpoint -- `static` module-level globals,
+  end to end from `lower.py` through a real third `PT_LOAD` (`.data`/`.bss`) ELF segment -- is
+  implemented and locally verified; see the M6 checklist below for what's next.
 - **Target:** x86_64. The arm64 track is not started; it waits for x86_64 M9.
-- **Branch:** `main` (`m5/isel-regalloc` merged `--no-ff`, CI green on `main`).
+- **Branch:** `main` (`m5/isel-regalloc` merged `--no-ff`, CI green on `main`); this round is on
+  `m6/runtime`.
 - **Build order change (2026-12-17):** M9 (self-host) now runs right after M6, ahead of M7/M8 -- see
   PLAN §7's "Actual execution order" note and the milestone table below. `bootstrap/axpc0` freezes once
   `axpc2 == axpc3`; M7-M14 are then written directly in AXP inside `compiler/`, never ported into
@@ -30,7 +29,7 @@ directly in AXP inside `compiler/`, never implemented in Python first.
 | M3 | AXP-IR, Braun SSA, verifier, interpreter | Done |
 | M4 | x86_64 encoder (base + SSE2 + VEX), relocation, ELF writer | Done |
 | M5 | ISel, two-address, linear scan, frame, AXP-ABI, atomics | Done (error unions, `select`, atomics, `become`, `syscall6`, struct-by-value params, and a real SSA linear-scan register allocator; merged, CI green on `main`) |
-| M6 | Runtime + core std, vDSO, debug allocator | Not started -- **next** |
+| M6 | Runtime + core std, vDSO, debug allocator | In progress -- checkpoint 1 (`static` globals, `.data`/`.bss`) done; Context/arena/`using`/`temp`/`defer`/panic/`Heap` not started |
 | M9 | Self-host (`axpc2 == axpc3`); `bootstrap/axpc0` frozen afterward | Not started -- moved up, right after M6 |
 | M7 | Core optimizer | Not started -- written in AXP inside `compiler/`, after M9 |
 | M8 | SIMD, EVEX, `.altinstructions`, `@cpu_dispatch` | Not started -- written in AXP inside `compiler/`, after M9 |
@@ -362,13 +361,64 @@ each hazard's actual resolution.
       above was actually relying on to catch the pool-overlap bug -- a separate verifier would be
       genuine defense in depth, not a gap this round shipped without checking
 
+## M6 checklist
+M6's scope (PLAN §2, §4.6, §6): Context (`r15`), `r14`'s cold-path bump allocator, VM arena,
+`using`/`temp`/`defer`, panic, `static` globals, constructors, vDSO, hugepage/prefault, debug allocator,
+single-thread `Heap`, scalar `std.math`, MXCSR default + `@denormal`. This is the largest milestone
+attempted directly in `axpc0` so far; it is being built as a sequence of checkpoints, each merged once
+green, rather than attempted as one round.
+
+### M6, checkpoint 1: `static` module-level globals end to end
+- [x] `bootstrap/axpc0/ir/ir.py`'s `Global_Decl`/`Module.globals` (reserved since M3, unused until now)
+      are populated by `lower.py`'s `_lower_static`, scoped to scalar types only (same scoping style as
+      everywhere else in this file): an array/struct/SoA static needs this file's own layout-aware byte
+      packing extended to match, not just a bigger dispatch table, and nothing in `tests/run/*.axp` needs
+      it yet. A static with an all-zero initializer (explicit `= 0` or no initializer at all) is placed in
+      `.bss`; any other constant initializer is packed to its exact byte width (`_pack_scalar_const`, the
+      same little-endian pack-format/mask convention `ir/interp.py`'s own `_FMT`/`_MASK` already use) and
+      placed in `.data` (memory.md §1.2's own rule, not a new one)
+- [x] Reading/writing a `static $name` goes through a new IR instruction `global_addr` (`ptr`, no
+      operands, `attrs["name"]` = the bare static name) -- hooked into `_resolve_base`/`_lower_varref`'s
+      existing address-backed-name fallback (`FnLower._global_base`) so a static behaves exactly like any
+      other address-backed name, and into `_lower_assign`'s dispatch (a static must not be mistaken for an
+      ordinary SSA-register local, which has no address to read `_var_types` from)
+- [x] `ir/interp.py`: `Machine.__init__` allocates one persistent segment per global (not per-call like
+      `alloca`'s locals), initialized from its packed bytes or left zero; `global_addr`'s execution looks
+      up that segment
+- [x] `target/x86_64/codegen.py`: `global_addr` reuses the exact same `lea_rip`/`"rip"`-fixup machinery
+      `.rodata` string literals already use (`codegen.global_label` names the symbol); inherited unchanged
+      by `codegen_ssa.py`'s subclass, consistent with that tier's whole design (only value-location and
+      copy resolution are overridden, never per-instruction translation)
+- [x] `elf/writer.py`: the third `PT_LOAD` (R-W) segment elf.md §2 always specified, covering `.data`
+      (real file bytes) followed by `.bss` (`SHT_NOBITS`, reserved address space only, `memsz > filesz`)
+      in one segment as elf.md §2 requires -- omitted entirely (not written empty) for any program with no
+      `static` globals, verified byte-for-byte identical to the pre-M6 output for all 11 existing fixtures
+- [x] `target/x86_64/link.py`: computes `.data`/`.bss` layout and each global's final absolute address
+      before resolving fixups (RIP-relative patches must land in `text` bytes *before* `writer.build_elf`
+      runs); every entry padded to a multiple of 8 bytes so alignment up to 8 is satisfied without
+      `writer.py` needing per-global alignment awareness at all
+- [x] `tests/run/static_globals.axp` (exit 103): one `.bss` global mutated across 3 calls, one always-zero
+      `.bss` global, one non-zero `.data` global -- interpreter and native agree, and the `.data`/`.bss`
+      section sizes/offsets/bytes were hand-verified once against `readelf -lS`/`xxd` during development
+      (the `.data` bytes are exactly `64 00 00 00 00 00 00 00`, i.e. `100i32` padded to 8 bytes)
+- [x] Full regression: all 12 `tests/run/*.axp` fixtures pass under `ir-interp`/`native`/`repro`/
+      `regalloc-stress` (all four `--regalloc-limit` values) -- no regression in any pre-existing fixture
+- [ ] Context (`r15`), `r14`'s bump allocator and cold-path `mprotect` commit, VM arena, `using`/`temp`,
+      `defer`/`errdefer`, panic, constructors, debug allocator, `Heap`, `std.math`, vDSO: none of this
+      started yet -- the next checkpoints
+- [ ] CI green on `main` for this checkpoint
+
 ## Next steps
 1. ~~Push `m5/isel-regalloc`, confirm CI is green, merge to `main`.~~ Done (merge commit `b51ee92`, CI
    green on `main`).
 2. ~~Reorder the milestone table: self-host (M9) moves right after M6, ahead of M7/M8.~~ Done: PLAN §7
    got an "Actual execution order" note, and this file's own milestone table above now reflects it.
-3. Move to M6 (runtime + core std, Context/r14 cold path, VM arena, `using`/`temp`/`defer`, panic,
-   static, constructors, debug allocator) -- the only remaining milestone before attempting self-host.
+3. ~~Move to M6.~~ In progress: `static` globals checkpoint done locally (see M6 checklist above),
+   pending push/CI/merge. Next checkpoint: Context (`r15`) + `r14`'s cold-path bump allocator + VM
+   arena (memory.md's single hardest, most specific piece of M6), then `using`/`temp`/`defer`, then
+   panic + the debug allocator + single-thread `Heap`, then scalar `std.math`/vDSO -- in that order,
+   since each later piece needs the one before it (arena before `using`; `using`/`defer` before a real
+   `try`-with-cleanup story; panic before any debug-mode check that traps).
 
 ## Environment notes
 - **Development machine:** Windows 10 IoT Enterprise LTSC 2021.
@@ -437,6 +487,9 @@ each hazard's actual resolution.
 | 2026-12-17 | `codegen_ssa.py` subclasses M4's `FuncCodegen` instead of a parallel from-scratch codegen, overriding only value-location resolution (`load_into`/`store_from`) and edge/call-argument copy resolution; every per-instruction translation method is inherited unchanged | codegen_ssa.py |
 | 2026-12-17 | `tools/run_tests.py` gained a `regalloc-stress` stage (`--regalloc-limit` swept over 1-4) as a permanent CI stage, not a one-off script, specifically because ordinary fixtures almost never pressure spilling/cycle-breaks/fixed-register contention on their own | tools/run_tests.py |
 | 2026-12-17 | M4's naive tier is kept (not deleted) as `--naive-regalloc`, the repro/differential-fuzzing reference path, since both tiers must agree on every program against the same `ir/interp.py` oracle | link.py |
+| 2026-12-17 | M6's `static` globals are scoped to scalar types only (int/float/bool); array/struct/SoA statics raise `LowerError` until this file's layout-aware byte packing is extended to match | lower.py |
+| 2026-12-17 | Every `.data`/`.bss` global entry is padded to a multiple of 8 bytes at placement time, so `elf/writer.py` never needs to know a global's own alignment -- simple and sufficient since M6's scalar-only scope never exceeds 8-byte alignment | link.py, elf/writer.py |
+| 2026-12-17 | M6 is being built as a sequence of merged checkpoints (`static` globals first), not attempted as one round, given its size (Context, arena, `using`/`temp`/`defer`, panic, debug allocator, `Heap`, `std.math`, vDSO) | PROGRESS.md M6 checklist |
 
 ## Bugs found and fixed while writing M5 (kept here as a record, not in code comments, per RULE §9)
 - **`regalloc.py`'s two register pools silently shared physical registers without the allocator knowing

@@ -90,6 +90,36 @@ def link_module(ir_module, module_path, regalloc_limit=None, naive=False):
         terminated = data + b"\x00"  # elf.md §4: one literal, one trailing NUL
         rodata_entries.append((label, terminated))
         cursor += len(terminated)
+    rodata_size = writer.rodata_segment_size(rodata_entries)
+
+    # M6: `.data` (non-zero `static` globals, real bytes) + `.bss`
+    # (zero ones, address space only) start right after `.rodata`,
+    # one page-aligned RW segment (elf.md §2). Every entry is padded
+    # up to a multiple of 8 bytes before being placed, which is enough
+    # to satisfy any alignment this scope ever hands out (scalars,
+    # <=8 bytes) without `writer.py` needing to know per-global
+    # alignment at all -- see `codegen.global_label` for the matching
+    # `lea_rip` fixup label each `global_addr` instruction emits.
+    data_vaddr = writer.align_up(rodata_vaddr + rodata_size, writer.PAGE)
+    global_addr = {}
+    data_entries = []
+    data_cursor = 0
+    for g in ir_module.globals:
+        if g.init is None:
+            continue
+        label = codegen.global_label(g.name)
+        padded = g.init + b"\x00" * ((-len(g.init)) % 8)
+        global_addr[g.name] = data_vaddr + data_cursor
+        data_entries.append((label, padded))
+        data_cursor += len(padded)
+    bss_cursor = 0
+    for g in ir_module.globals:
+        if g.init is not None:
+            continue
+        padded_size = g.size + ((-g.size) % 8)
+        global_addr[g.name] = data_vaddr + data_cursor + bss_cursor
+        bss_cursor += padded_size
+    bss_size = bss_cursor
 
     for patch_off, kind, target in global_fixups:
         if kind == "call":
@@ -97,9 +127,12 @@ def link_module(ir_module, module_path, regalloc_limit=None, naive=False):
                 raise codegen.CodegenError("call to undefined function '{}'".format(target))
             target_addr = text_vaddr + func_offset[target]
         elif kind == "rip":
-            if target not in rodata_offset:
-                raise codegen.CodegenError("reference to undefined rodata label '{}'".format(target))
-            target_addr = rodata_vaddr + rodata_offset[target]
+            if target in rodata_offset:
+                target_addr = rodata_vaddr + rodata_offset[target]
+            elif target.startswith("__axp_global$") and target[len("__axp_global$"):] in global_addr:
+                target_addr = global_addr[target[len("__axp_global$"):]]
+            else:
+                raise codegen.CodegenError("reference to undefined rodata/global label '{}'".format(target))
         else:
             raise codegen.CodegenError("unknown fixup kind '{}'".format(kind))
         insn_end = text_vaddr + patch_off + 4
@@ -110,4 +143,5 @@ def link_module(ir_module, module_path, regalloc_limit=None, naive=False):
     for name, (body, _fixups) in compiled.items():
         symbols.append((name, func_offset[name], len(body), False))
 
-    return writer.build_elf(bytes(text), symbols, rodata_entries, text_vaddr + func_offset[START_NAME])
+    return writer.build_elf(bytes(text), symbols, rodata_entries, text_vaddr + func_offset[START_NAME],
+                             data_entries=data_entries, bss_size=bss_size)

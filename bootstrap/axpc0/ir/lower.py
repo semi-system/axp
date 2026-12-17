@@ -28,6 +28,7 @@ maintained node-type list).
 """
 
 import dataclasses
+import struct
 
 from bootstrap.axpc0 import ast
 from bootstrap.axpc0 import layout
@@ -85,6 +86,20 @@ def _align_of_ir(ir_ty):
     return {"i8": 1, "i16": 2, "i32": 4, "i64": 8, "f32": 4, "f64": 8, "ptr": 8}[ir_ty]
 
 
+# Same convention `ir/interp.py`'s `_FMT`/`_MASK` already use for a loaded/stored scalar --
+# little-endian, unsigned pack-format with an explicit mask for ints (so a negative Python int
+# encodes as the correct two's-complement bit pattern), signed/float pack-format for floats
+# (determinism.md: "float constants are stored as their bit pattern via struct.pack").
+_INIT_FMT = {"i8": "<B", "i16": "<H", "i32": "<I", "i64": "<Q", "f32": "<f", "f64": "<d"}
+_INIT_MASK = {"i8": 0xFF, "i16": 0xFFFF, "i32": 0xFFFFFFFF, "i64": 0xFFFFFFFFFFFFFFFF}
+
+
+def _pack_scalar_const(ir_ty, value):
+    if ir_ty in _INIT_MASK:
+        return struct.pack(_INIT_FMT[ir_ty], int(value) & _INIT_MASK[ir_ty])
+    return struct.pack(_INIT_FMT[ir_ty], float(value))
+
+
 def _resolve_ast_type(program, node):
     """A small subset of sema.py's `_resolve_type`: only what M3's
     test fixtures use (primitives, struct names, pointers). No
@@ -133,7 +148,33 @@ class Lower:
             if method.generics or method.ast_node is None or method.ast_node.body is None:
                 continue
             mod.functions.append(self._lower_function(name, method))
+        for name in sorted(self.program.statics):
+            mod.globals.append(self._lower_static(name, self.program.statics[name]))
         return mod
+
+    def _lower_static(self, name, static):
+        """`static $name: T = <const-expr>;` -> `ir.Global_Decl` (ir.md
+        §1, M6). Scoped to scalar types only, same as everywhere else
+        in this file -- an array/struct/SoA static needs this file's
+        own layout-aware byte packing extended to match, not just a
+        bigger dispatch table, and nothing in `tests/run/*.axp` needs
+        it yet."""
+        _item, sty, value = static
+        ir_ty = ir_scalar_type(sty)
+        if ir_ty is None or ir_ty == "void":
+            raise LowerError("static '${}': type '{}' is not lowered in M6 (scalars only)".format(
+                name, t.display(sty)))
+        size = align = _align_of_ir(ir_ty)
+        if value is None:
+            return ir.Global_Decl(name, ir_ty, size, align, None)
+        if ir_ty == "ptr":
+            raise LowerError(
+                "static '${}': a non-null pointer initializer needs a data-segment relocation, "
+                "not lowered in M6".format(name))
+        init = _pack_scalar_const(ir_ty, value)
+        if init == bytes(size):
+            init = None  # all-zero -> .bss (memory.md §1.2), never written as literal zero bytes
+        return ir.Global_Decl(name, ir_ty, size, align, init)
 
     def _lower_function(self, name, method):
         param_irtypes = []
@@ -548,7 +589,8 @@ class FnLower:
     def _lower_assign(self, stmt):
         b = self.b
         base_op = stmt.op[:-1] if stmt.op != "=" else None  # '+=' -> '+', etc.
-        if isinstance(stmt.target, ast.VarRef) and stmt.target.name not in self.mem:
+        if (isinstance(stmt.target, ast.VarRef) and stmt.target.name not in self.mem
+                and stmt.target.name[1:] not in self.program.statics):
             name = stmt.target.name
             if name in self.ptr_pointee:
                 cur = b.read_var(name)
@@ -708,12 +750,33 @@ class FnLower:
             raise LowerError("type '{}' is not lowered in M3".format(t.display(axp_type)))
         return ir_ty
 
+    def _global_base(self, dollar_name):
+        """`(addr, kind)` for a `static $name: T` global, or `None` if
+        `dollar_name` is not one -- the single place both
+        `_resolve_base` and `_lower_varref` check, so a static behaves
+        exactly like any other address-backed name (`self.mem`'s own
+        entries) rather than needing its own separate read/write
+        lowering path."""
+        bare = dollar_name[1:]
+        static = self.program.statics.get(bare)
+        if static is None:
+            return None
+        _item, sty, _value = static
+        kind = self.field_kind(sty)
+        if isinstance(kind, t.Struct):
+            raise LowerError("struct-by-value static '{}' is not lowered in M6 yet".format(dollar_name))
+        addr = self.b.emit("global_addr", "ptr", [], {"name": bare})
+        return addr, kind
+
     def _resolve_base(self, expr):
         if isinstance(expr, ast.VarRef):
             if expr.name in self.mem:
                 return self.mem[expr.name]
             if expr.name in self.ptr_pointee:
                 return self.b.read_var(expr.name), self.ptr_pointee[expr.name]
+            global_base = self._global_base(expr.name)
+            if global_base is not None:
+                return global_base
             raise LowerError("'{}' has no address in M3's lowering".format(expr.name))
         if isinstance(expr, ast.UnaryExpr) and expr.op == "*":
             # `expr.operand` is itself a pointer-valued VarRef, whose
@@ -783,6 +846,10 @@ class FnLower:
             return b.emit("load", kind, [addr], {"align": _align_of_ir(kind)})
         if name in b._var_types:
             return b.read_var(name)
+        global_base = self._global_base(name)
+        if global_base is not None:
+            addr, kind = global_base
+            return b.emit("load", kind, [addr], {"align": _align_of_ir(kind)})
         raise LowerError("'{}' is not lowered (unknown or unsupported binding)".format(name))
 
     def _lower_unary(self, expr, expected):
