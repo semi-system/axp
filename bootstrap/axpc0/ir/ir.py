@@ -24,7 +24,13 @@ FLOAT_TYPES = ("f32", "f64")
 # `musttail` (M5): a guaranteed tail call (PLAN §1.8's `return become`)
 # -- it has no successor edges of its own; control passes to the
 # callee, which returns directly to *our* caller.
-TERMINATORS = ("br", "cbr", "switch", "ret", "ret.err", "call.err", "unreachable", "musttail")
+TERMINATORS = ("br", "cbr", "switch", "ret", "ret.err", "call.err", "unreachable", "musttail", "panic")
+# `panic` (semantics.md §9) has no successor edges of its own, same as
+# `unreachable` -- it never returns (writes a message + a return
+# address to stderr, then `exit_group(134)`), and deliberately does
+# *not* unwind (ScopeBalance's own exit-point list, ir/verify.py,
+# does not include it on purpose: an open `temp`/`defer` scope at a
+# `panic` site is correct, not a verifier error).
 
 
 class Instr:

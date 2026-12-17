@@ -1,0 +1,21 @@
+module run.panic_stmt;
+
+// M6: `panic($msg)` (semantics.md §9) -- prints the message and this
+// process's own call-site return address to stderr, then
+// `exit_group(134)`, no unwinding. Hand-verified once during
+// development (not part of this automated comparison, since
+// tools/run_tests.py's native stage only checks stdout + exit code,
+// matching real `strace`/`objdump` output: stderr was exactly
+// `panic: something went wrong\n  at 0x<addr>\n`, and `<addr>`
+// matched the byte right after the real `call __axp_panic`
+// instruction in the disassembly.
+function check($n: int32): int32 {
+    if $n < 0 {
+        panic("negative input");
+    }
+    return $n * 2;
+}
+
+function main(): int32 {
+    return check(21);
+}

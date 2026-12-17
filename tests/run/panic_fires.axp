@@ -1,0 +1,12 @@
+module run.panic_fires;
+
+function check($n: int32): int32 {
+    if $n == 99 {
+        panic("bad input");
+    }
+    return $n * 2;
+}
+
+function main(): int32 {
+    return check(99);
+}

@@ -103,6 +103,72 @@ def _arena_grow_ops():
     ]
 
 
+PANIC_NAME = codegen.PANIC_NAME
+_PANIC_ADDR_PREFIX = b"  at 0x"
+
+
+def _panic_ops():
+    """`__axp_panic(rdi=msg_ptr, rsi=msg_len) -> never` (semantics.md
+    §9): writes the already-formatted `(ptr, len)` message to stderr,
+    then `"  at 0x"` plus the 16 hex digits of *this function's own
+    return address* (i.e. exactly where `panic(...)` was called from
+    -- a real `call`, not an inlined sequence, is what makes that
+    address available at `[rsp]` on entry at all) plus a newline, then
+    `exit_group(134)`. Never returns, so needs no epilogue and no
+    saved registers: `r12` (callee-saved, but nothing here is ever
+    returned to) holds the return address across the first `syscall`,
+    since `syscall` itself always clobbers `rax`/`rcx`/`r11`.
+
+    Not yet *symbolised* (semantics.md's own word) -- resolving an
+    address to a function name needs a real symbol-table walk at
+    runtime, DWARF/M14 territory; printing the raw address is this
+    checkpoint's honest subset, not a silent shortcut."""
+    ops = [("load", 8, R.R12, R.RSP, 0, False)]  # save the return address before touching rsp at all
+    ops += [
+        ("mov_rr", 8, R.RDX, R.RSI),
+        ("mov_rr", 8, R.RSI, R.RDI),
+        ("mov_imm", R.RDI, 2),  # fd = stderr
+        ("mov_imm", R.RAX, 1),  # SYS_write
+        ("syscall",),
+    ]
+    ops.append(("alu_imm", "sub", 8, R.RSP, 32))
+    for i, c in enumerate(_PANIC_ADDR_PREFIX):
+        ops.append(("mov_imm", R.RCX, c))
+        ops.append(("store", 1, R.RSP, i, R.RCX))
+    base = len(_PANIC_ADDR_PREFIX)
+    for i in range(16):
+        shift_amt = (15 - i) * 4
+        ops.append(("mov_rr", 8, R.RAX, R.R12))
+        if shift_amt:
+            ops.append(("mov_imm", R.RCX, shift_amt))
+            ops.append(("shift", "shr", 8, R.RAX))
+        ops.append(("alu_imm", "and", 8, R.RAX, 0xF))
+        low_lbl = "__axp_panic$hexlow${}".format(i)
+        done_lbl = "__axp_panic$hexdone${}".format(i)
+        ops.append(("alu_imm", "cmp", 8, R.RAX, 10))
+        ops.append(("jcc", "b", low_lbl))
+        ops.append(("alu_imm", "add", 8, R.RAX, ord("a") - 10))
+        ops.append(("jmp", done_lbl))
+        ops.append(("label", low_lbl))
+        ops.append(("alu_imm", "add", 8, R.RAX, ord("0")))
+        ops.append(("label", done_lbl))
+        ops.append(("store", 1, R.RSP, base + i, R.RAX))
+    ops.append(("mov_imm", R.RCX, ord("\n")))
+    ops.append(("store", 1, R.RSP, base + 16, R.RCX))
+    total_len = base + 17
+    ops += [
+        ("mov_rr", 8, R.RSI, R.RSP),
+        ("mov_imm", R.RDX, total_len),
+        ("mov_imm", R.RDI, 2),
+        ("mov_imm", R.RAX, 1),
+        ("syscall",),
+        ("mov_imm", R.RDI, 134),
+        ("mov_imm", R.RAX, 231),  # SYS_exit_group
+        ("syscall",),
+    ]
+    return ops
+
+
 def link_module(ir_module, module_path, regalloc_limit=None, naive=False):
     """Returns the finished ELF file as `bytes`. `regalloc_limit`
     forces the real tier's register pools down to N entries each
@@ -113,7 +179,7 @@ def link_module(ir_module, module_path, regalloc_limit=None, naive=False):
     `ir/interp.py` oracle)."""
     rodata = codegen.Rodata()
     mangled = {f.name: mangle.mangle_function(module_path, f.name) for f in ir_module.functions}
-    if any(name in (START_NAME, ARENA_GROW_NAME) for name in mangled.values()):
+    if any(name in (START_NAME, ARENA_GROW_NAME, PANIC_NAME) for name in mangled.values()):
         raise codegen.CodegenError("a user function mangled to a reserved runtime name")
     if ir_module.function("main") is None:
         # Collect's own qualified-name scheme is not module-prefixed
@@ -143,6 +209,7 @@ def link_module(ir_module, module_path, regalloc_limit=None, naive=False):
     start_fixups = (list(prefix_fixups)
                      + [(off + suffix_shift, kind, target) for off, kind, target in suffix_fixups])
     arena_grow_bytes, arena_grow_fixups = codegen.assemble_function(_arena_grow_ops())
+    panic_bytes, panic_fixups = codegen.assemble_function(_panic_ops())
 
     text = bytearray(start_bytes)
     func_offset = {START_NAME: 0}
@@ -151,6 +218,10 @@ def link_module(ir_module, module_path, regalloc_limit=None, naive=False):
     for local_off, kind, target in arena_grow_fixups:
         global_fixups.append((len(text) + local_off, kind, target))
     text += arena_grow_bytes
+    func_offset[PANIC_NAME] = len(text)
+    for local_off, kind, target in panic_fixups:
+        global_fixups.append((len(text) + local_off, kind, target))
+    text += panic_bytes
     for name in sorted(compiled):  # elf.md §3: sorted mangled-name order
         func_offset[name] = len(text)
         body, fixups = compiled[name]
@@ -230,7 +301,8 @@ def link_module(ir_module, module_path, regalloc_limit=None, naive=False):
         text[patch_off:patch_off + 4] = struct.pack("<i", rel)
 
     symbols = [(START_NAME, func_offset[START_NAME], len(start_bytes), True),
-               (ARENA_GROW_NAME, func_offset[ARENA_GROW_NAME], len(arena_grow_bytes), False)]
+               (ARENA_GROW_NAME, func_offset[ARENA_GROW_NAME], len(arena_grow_bytes), False),
+               (PANIC_NAME, func_offset[PANIC_NAME], len(panic_bytes), False)]
     for name, (body, _fixups) in compiled.items():
         symbols.append((name, func_offset[name], len(body), False))
 

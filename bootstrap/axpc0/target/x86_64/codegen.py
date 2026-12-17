@@ -72,6 +72,7 @@ def global_label(name):
 TEMP_CTX_SIZE = 16
 TEMP_CTX_COMMIT_END_OFFSET = 0
 ARENA_GROW_NAME = "__axp_arena_grow"
+PANIC_NAME = "__axp_panic"  # semantics.md §9; placed in link.py like _start/__axp_arena_grow
 
 
 # --------------------------------------------------------------- frame --
@@ -480,7 +481,25 @@ class FuncCodegen:
         if op == "unreachable":
             self.ops.append(("int3",))
             return
+        if op == "panic":
+            self._emit_panic(term)
+            return
         raise CodegenError("terminator '{}' is not lowered to native code in M5".format(op))
+
+    def _emit_panic(self, term):
+        """`panic($msg)` (semantics.md §9): the message is a compile-
+        time constant (`lower.py` requires a string literal), interned
+        into `.rodata` with a `"panic: "` prefix and a trailing
+        newline added here -- `__axp_panic` (`link.py`, placed like
+        `_start`/`__axp_arena_grow`) just writes whatever `(ptr, len)`
+        it is handed to stderr, prints its own return address in hex,
+        and calls `exit_group(134)`; it never returns, so nothing
+        needs to follow this `call` in the block."""
+        data = b"panic: " + term.attrs["bytes"] + b"\n"
+        label = self.rodata.intern(data)
+        self.ops.append(("lea_rip", R.RDI, label))
+        self.ops.append(("mov_imm", R.RSI, len(data)))
+        self.ops.append(("call", PANIC_NAME))
 
     def _emit_musttail(self, term):
         """A guaranteed tail call: restore *our* frame first (`leave`,

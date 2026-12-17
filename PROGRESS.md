@@ -1,17 +1,17 @@
 # AXP — Progress
 
-Last updated: 2026-12-17 (M5 merged; build order updated; M6 checkpoints 1-4: `static` globals, Context/arena, `temp { }`, `defer`/scope-stack cleanup)
+Last updated: 2026-12-17 (M5 merged; build order updated; M6 checkpoints 1-5: `static` globals, Context/arena, `temp { }`, `defer`/scope-stack cleanup, `panic`)
 
 ## Current status
 - **Active milestone:** M6 — runtime + core std (Context, `r14` cold path, VM arena, `using`/`temp`/
-  `defer`, panic, `static`, constructors, debug allocator). M0 through M5 are done and merged. Four M6
+  `defer`, panic, `static`, constructors, debug allocator). M0 through M5 are done and merged. Five M6
   checkpoints are done: `static` module-level globals (a real third `PT_LOAD`/`.data`/`.bss` ELF
   segment); Context (`r15`)/`r14`'s lazy-commit bump allocator/VM arena -- a real `mmap`+`mprotect`
-  mechanism, hand-verified against `strace`; `temp { }` blocks; and the scope-stack cleanup machinery
-  (`defer`, plus `temp { }` with an early `return`/`break`/`continue` inside it) -- each verified during
-  development via `strace` with inputs specifically chosen to distinguish correct cleanup from a plausible
-  bug, not just by matching an exit code. See the M6 checklist below for what's next (`using`, panic,
-  debug allocator, `Heap`).
+  mechanism, hand-verified against `strace`; `temp { }` blocks; the scope-stack cleanup machinery
+  (`defer`, plus `temp { }` with an early `return`/`break`/`continue` inside it); and `panic` (a real
+  native function reached via an ordinary `call`, so its own `[rsp]` return address is genuine --
+  hand-verified against both `strace` and `objdump`). See the M6 checklist below for what's next
+  (`using`, debug allocator, `Heap`).
 - **Target:** x86_64. The arm64 track is not started; it waits for x86_64 M9.
 - **Branch:** `main` (`m5/isel-regalloc` merged `--no-ff`, CI green); this round is on `m6/runtime`.
 - **Build order change (2026-12-17):** M9 (self-host) now runs right after M6, ahead of M7/M8 -- see
@@ -32,7 +32,7 @@ directly in AXP inside `compiler/`, never implemented in Python first.
 | M3 | AXP-IR, Braun SSA, verifier, interpreter | Done |
 | M4 | x86_64 encoder (base + SSE2 + VEX), relocation, ELF writer | Done |
 | M5 | ISel, two-address, linear scan, frame, AXP-ABI, atomics | Done (error unions, `select`, atomics, `become`, `syscall6`, struct-by-value params, and a real SSA linear-scan register allocator; merged, CI green on `main`) |
-| M6 | Runtime + core std, vDSO, debug allocator | In progress -- checkpoints 1 (`static` globals), 2 (Context/`r14`/VM arena), 3 (`temp { }`) and 4 (`defer`, scope-stack cleanup) done; `using`/panic/`Heap`/`std.math`/vDSO not started |
+| M6 | Runtime + core std, vDSO, debug allocator | In progress -- checkpoints 1 (`static` globals), 2 (Context/`r14`/VM arena), 3 (`temp { }`), 4 (`defer`, scope-stack cleanup) and 5 (`panic`) done; `using`/debug allocator/`Heap`/`std.math`/vDSO not started |
 | M9 | Self-host (`axpc2 == axpc3`); `bootstrap/axpc0` frozen afterward | Not started -- moved up, right after M6 |
 | M7 | Core optimizer | Not started -- written in AXP inside `compiler/`, after M9 |
 | M8 | SIMD, EVEX, `.altinstructions`, `@cpu_dispatch` | Not started -- written in AXP inside `compiler/`, after M9 |
@@ -545,6 +545,39 @@ LIFO order on any exit), so this builds it once for both rather than bolting one
 - [ ] **Carry-forwards:** `errdefer`; `using { }` (needs a real Allocator abstraction); `return become`
       is rejected rather than made to work inside an open scope (PLAN already says this must be a
       compile error, so nothing is actually owed here, just noting it is enforced now)
+- [x] CI green on `main` for this checkpoint (merge commit `3fb8366`)
+
+### M6, checkpoint 5: `panic`
+- [x] `panic($msg): never` (semantics.md §9): prints the message and `exit_group(134)`, deliberately
+      **without** unwinding (`_lower_panic` never touches `self.cleanup_stack`, so an open `temp`/`defer`
+      scope at a `panic` site is correct, not a bug -- `ir/verify.py`'s ScopeBalance exit-point list does
+      not include `"panic"` for exactly this reason). Scoped to a string-literal message, the same
+      restriction `print`/`println` already have (runtime formatting is `std.fmt`, not built yet)
+- [x] `panic` is a new IR *terminator* (added to `ir.TERMINATORS`, no successor edges, same shape as
+      `unreachable`) rather than an ordinary `void`-returning call, since it never returns and nothing
+      after it in its own block is ever reachable -- `b.is_terminated()` becomes true immediately once
+      it is emitted, so dead code after a `panic(...)` statement is skipped the same way dead code after
+      `return` already is
+- [x] The actual message-printing/address/exit logic is `__axp_panic`, a small hand-written native
+      function placed like `_start`/`__axp_arena_grow` (`link.py`), called via an ordinary `call` from
+      wherever `panic($msg)` appears -- deliberately a *real* call, not inlined, specifically so the
+      callee's own `[rsp]` on entry is a genuine return address (abi.md's usual convention, nothing
+      special needed): writes the caller-formatted `(ptr, len)` message to stderr (fd 2), then
+      `"  at 0x"` plus 16 hex digits of that return address plus a newline (built with 16 unrolled
+      nibble-to-ASCII steps -- compare-and-branch rather than a table lookup, since x86-64's RIP-relative
+      addressing has no indexed form to look a digit up with directly), then `exit_group(134)`
+- [x] Hand-verified end to end, not just by matching the exit code: natively, stderr came back as
+      exactly `panic: something went wrong\n  at 0x0000000000401538\n`, and `objdump` confirmed
+      `0x401538` is precisely the byte right after the real `call __axp_panic` instruction
+      (`e8 74 fb ff ff` at `0x401533`, a 5-byte instruction) in the disassembly
+- [x] **Not yet *symbolised*** (semantics.md's own word for this): resolving the printed address to a
+      function name needs a real symbol-table walk at runtime, DWARF/M14 territory -- printing the raw
+      address is this checkpoint's honest, explicitly-scoped subset, not a silent shortcut
+- [x] `tests/run/panic_stmt.axp` (exit 42): `panic` present in a function but not on the taken path,
+      proving its presence does not disturb ordinary control flow. `tests/run/panic_fires.axp`
+      (exit 134): the panic path actually taken
+- [x] Full regression: all 18 `tests/run/*.axp` fixtures pass under `ir-interp`/`native`/`repro`/
+      `regalloc-stress` (all four limits)
 - [ ] CI green on `main` for this checkpoint
 
 ## Next steps
@@ -552,12 +585,12 @@ LIFO order on any exit), so this builds it once for both rather than bolting one
    green on `main`).
 2. ~~Reorder the milestone table: self-host (M9) moves right after M6, ahead of M7/M8.~~ Done: PLAN §7
    got an "Actual execution order" note, and this file's own milestone table above now reflects it.
-3. M6 in progress: checkpoints 1 (`static` globals), 2 (Context/`r14`/VM arena), 3 (`temp { }`) and 4
-   (`defer`/scope-stack cleanup) are done locally, checkpoint 4 pending push/CI/merge. Next: panic
-   (semantics.md §9 -- symbolised address, exit 134, no unwind), needed before any debug-mode check that
-   traps can exist; then the debug allocator + single-thread `Heap`; then scalar `std.math`/vDSO.
-   `using { }` (swapping `ctx.alloc`) stays carried forward until a real Allocator abstraction exists --
-   it is the one piece of M6's own checklist the cleanup machinery above did not also unblock.
+3. M6 in progress: checkpoints 1 (`static` globals), 2 (Context/`r14`/VM arena), 3 (`temp { }`), 4
+   (`defer`/scope-stack cleanup) and 5 (`panic`) are done locally, checkpoint 5 pending push/CI/merge.
+   Next: the debug allocator + single-thread `Heap` (panic is now available for any debug-mode check
+   that needs to trap); then scalar `std.math`/vDSO. `using { }` (swapping `ctx.alloc`) stays carried
+   forward until a real Allocator abstraction exists -- it is the one piece of M6's own checklist the
+   cleanup machinery did not also unblock.
 
 ## Environment notes
 - **Development machine:** Windows 10 IoT Enterprise LTSC 2021.
@@ -637,6 +670,9 @@ LIFO order on any exit), so this builds it once for both rather than bolting one
 | 2026-12-17 | `defer`'s scope is the lexical `{ }` block it is written in (runs when that block's own lowering ends, in LIFO order with siblings), not the whole enclosing function (Go-style) -- matches abi.md §3.1b's own "errdefer -> defer -> exit using/temp" unwind-on-any-scope-exit wording more directly than function-only scoping would | lower.py |
 | 2026-12-17 | A deferred statement's AST node is re-lowered at each exit site that needs to run it (not lowered once into a reusable IR fragment) -- correct under Braun-style SSA construction as-is (each site is its own block), at the cost of duplicated code across exit paths; revisit if/when that duplication actually shows up in a benchmark | lower.py |
 | 2026-12-17 | `scope_enter`/`scope_exit` (reserved in the IR since M3) are emitted starting this checkpoint, making `ir/verify.py`'s ScopeBalance check real from here on; both are zero-cost no-ops in codegen.py/interp.py | lower.py, verify.py |
+| 2026-12-17 | `panic` reaches its own message/address/exit logic through a real native `call` to `__axp_panic` (not an inlined sequence), specifically so that function's own `[rsp]` on entry is a genuine return address usable for the "symbolised return address" the spec asks for, with no special-casing needed | codegen.py, link.py |
+| 2026-12-17 | `panic`'s printed address is not yet symbolised to a function name (needs a real runtime symbol-table walk, DWARF/M14 territory); printing the raw hex address is this checkpoint's explicitly-scoped subset | link.py, semantics.md §9 |
+| 2026-12-17 | `panic` deliberately does not run `temp`/`defer` cleanup (semantics.md §9: "no unwinding"); `ir/verify.py`'s ScopeBalance exit-point check does not include `"panic"`, so an open scope at a panic site is correct, not flagged | ir.py, lower.py |
 
 ## Bugs found and fixed while writing M5 (kept here as a record, not in code comments, per RULE §9)
 - **`regalloc.py`'s two register pools silently shared physical registers without the allocator knowing

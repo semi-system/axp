@@ -1086,11 +1086,13 @@ class FnLower:
                 return self._lower_syscall6(expr)
             if name == "temp_alloc" and len(expr.args) == 1:
                 return self._lower_temp_alloc(expr)
+            if name == "panic" and len(expr.args) == 1:
+                return self._lower_panic(expr)
             if name in self.program.functions:
                 return self._lower_direct_call(name, expr, expected)
         raise LowerError("call to an unsupported callee ({}) is not lowered in M5; only direct calls "
-                          "to known free functions, print/println, select, syscall6, temp_alloc and the "
-                          "atomic_* builtins are".format(type(expr.callee).__name__))
+                          "to known free functions, print/println, select, syscall6, temp_alloc, panic "
+                          "and the atomic_* builtins are".format(type(expr.callee).__name__))
 
     def _lower_syscall6(self, expr):
         args = [self.lower_expr(a.value, "i64") for a in expr.args]
@@ -1113,6 +1115,23 @@ class FnLower:
             raise LowerError("temp_alloc's size must be a multiple of 16 (memory.md §1.2), got {}".format(
                 size.value))
         return self.b.emit("temp_bump", "ptr", [size])
+
+    def _lower_panic(self, expr):
+        """`panic($msg): never` (semantics.md §9): prints the message
+        and a return address to stderr, then `exit_group(134)`, with
+        no unwinding (`temp`/`defer` cleanup is deliberately skipped
+        -- this is a hard abort, not a normal exit). Scoped to a
+        string-literal message for now, the same restriction
+        `print`/`println` already have and for the same reason
+        (runtime string formatting is `std.fmt`, not this file's job);
+        `self.cleanup_stack` is intentionally left untouched here,
+        unlike every other terminator, since panic must not run it."""
+        if not isinstance(expr.args[0].value, ast.StringLit):
+            raise LowerError("'panic' only accepts a string-literal argument in M6's lowering "
+                              "(runtime formatting is std.fmt, not yet implemented)")
+        msg = expr.args[0].value.value
+        self.b.emit("panic", None, (), {"bytes": msg})
+        return ir.Const("void", 0)
 
     def _lower_select(self, expr):
         b = self.b

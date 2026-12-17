@@ -41,6 +41,14 @@ class InterpError(Exception):
     pass
 
 
+class Panicked(Exception):
+    """Raised when the interpreted program itself calls `panic(...)`
+    (semantics.md §9) -- a real program behaviour, not a compiler bug
+    like `InterpError`, caught by `run_program` and translated into
+    the same exit status (134) the native build's `exit_group` uses."""
+    pass
+
+
 class Addr:
     __slots__ = ("segment", "offset")
 
@@ -79,6 +87,7 @@ class Machine:
         self.segments = {}
         self._next_segment = 1  # 0 is reserved for the null pointer (see _store_ptr/_load_ptr)
         self.stdout = bytearray()
+        self.stderr = bytearray()
         # Every `static` gets exactly one segment, allocated once here
         # (not per-call like `alloca`'s locals) and initialized from
         # its own packed bytes, or left zero for a `.bss` global
@@ -447,6 +456,9 @@ def _execute_terminator(machine, instr, env):
         return _Return(run_function(machine, fn, args))
     if op == "unreachable":
         raise InterpError("reached `unreachable`")
+    if op == "panic":
+        machine.stderr += b"panic: " + instr.attrs["bytes"] + b"\n"
+        raise Panicked()
     raise InterpError("terminator '{}' has no interpreter implementation (M3 scope)".format(op))
 
 
@@ -462,6 +474,9 @@ def run_program(module, entry="main"):
     fn = module.function(entry)
     if fn is None:
         raise InterpError("no @{} function in this module".format(entry))
-    result = run_function(machine, fn, [])
+    try:
+        result = run_function(machine, fn, [])
+    except Panicked:
+        return bytes(machine.stdout), 134  # semantics.md §9: exit_group(134), no unwinding
     code = (result or 0) & 0xFF
     return bytes(machine.stdout), code
