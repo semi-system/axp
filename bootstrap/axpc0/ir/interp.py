@@ -79,6 +79,18 @@ class Machine:
         self.segments = {}
         self._next_segment = 1  # 0 is reserved for the null pointer (see _store_ptr/_load_ptr)
         self.stdout = bytearray()
+        # Every `static` gets exactly one segment, allocated once here
+        # (not per-call like `alloca`'s locals) and initialized from
+        # its own packed bytes, or left zero for a `.bss` global
+        # (`ir.Global_Decl.init is None`) -- `module.globals` is
+        # already in deterministic (sorted-by-name) order, so segment
+        # ids are assigned deterministically too.
+        self.global_addr = {}
+        for g in module.globals:
+            addr = self.new_segment(g.size)
+            if g.init is not None:
+                self.segments[addr.segment][:] = g.init
+            self.global_addr[g.name] = addr
 
     def new_segment(self, size):
         sid = self._next_segment
@@ -303,6 +315,8 @@ def _execute(machine, instr, env):
 
     if op == "alloca":
         return machine.new_segment(instr.attrs["size"])
+    if op == "global_addr":
+        return machine.global_addr[instr.attrs["name"]]
     if op == "load":
         return machine.load(ops[0], ty)
     if op == "store":

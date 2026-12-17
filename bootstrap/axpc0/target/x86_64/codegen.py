@@ -56,6 +56,13 @@ def _width(ty):
     return _WIDTH[ty]
 
 
+def global_label(name):
+    """The symbol a `static $name` global's `lea_rip` fixup resolves
+    against -- shared with `link.py`, which builds the `.data`/`.bss`
+    segment these labels point into (elf.md §2, M6)."""
+    return "__axp_global${}".format(name)
+
+
 # --------------------------------------------------------------- frame --
 class Frame:
     """Stack layout for one function: `cursor` grows as bytes below
@@ -151,6 +158,15 @@ class FuncCodegen:
         if op == "alloca":
             off = self.frame.alloca_offset[id(instr)]
             self.ops.append(("lea_mem", R.RAX, R.RBP, off))
+            self.store_from(R.RAX, instr)
+            return
+        if op == "global_addr":
+            # A `static $name: T` global's address -- same RIP-relative
+            # `lea` + "rip" fixup `lea_rip` already uses for `.rodata`
+            # string literals; `link.py` just also resolves this label
+            # against the `.data`/`.bss` segment it builds for M6.
+            label = global_label(instr.attrs["name"])
+            self.ops.append(("lea_rip", R.RAX, label))
             self.store_from(R.RAX, instr)
             return
         if op == "load":

@@ -1,0 +1,21 @@
+module run.static_globals;
+
+// M6: `static` module-level globals. `$frames`/`$zeroed` initialize to
+// 0 and land in `.bss` (no file bytes); `$base` initializes non-zero
+// and lands in `.data` (real file bytes, hand-verified against a
+// `readelf -lS`/`xxd` dump of the built binary during development).
+static $frames: int32 = 0;
+static $zeroed: int32 = 0;
+static $base: int32 = 100;
+
+function bump(): int32 {
+    $frames += 1;
+    return $frames;
+}
+
+function main(): int32 {
+    bump();
+    bump();
+    let $x = bump();
+    return $x + $zeroed + $base;
+}
