@@ -1,0 +1,20 @@
+module run.atomics;
+
+function main(): int32 {
+    var $counter: int64 = 5;
+    let $p = &$counter;
+
+    let $old1 = atomic_fetch_add($p, 3);
+    let $old2 = atomic_fetch_sub($p, 2);
+
+    atomic_store($p, 50);
+    let $loaded = atomic_load($p);
+
+    let $cas_old1 = atomic_cas($p, 50, 70);
+    let $cas_old2 = atomic_cas($p, 999, 80);
+
+    atomic_fence();
+    let $final = atomic_load($p);
+
+    return ($old1 + $old2 + $loaded + $cas_old1 + $cas_old2 + $final) as int32;
+}

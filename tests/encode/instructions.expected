@@ -48,3 +48,10 @@ add rsp,32: 4881c420000000
 sub rsp,0x1234: 4881ec34120000
 leave: c9
 int3: cc
+clc: f8
+stc: f9
+mfence: 0faef0
+xchg [rax],rcx: 488708
+lock xadd [rax],rcx: f0480fc108
+lock cmpxchg [rdx],rcx: f0480fb10a
+lock xadd [rax],ecx: f00fc108

@@ -70,4 +70,11 @@ def cases():
         ("sub rsp,0x1234", _b(E.alu_imm32("sub", 8, R.RSP, 0x1234))),
         ("leave", _b(E.leave())),
         ("int3", _b(E.int3())),
+        ("clc", _b(E.clc())),
+        ("stc", _b(E.stc())),
+        ("mfence", _b(E.mfence())),
+        ("xchg [rax],rcx", _b(E.xchg(8, E.Mem(R.RAX, 0), R.RCX))),
+        ("lock xadd [rax],rcx", _b(E.lock_xadd(8, E.Mem(R.RAX, 0), R.RCX))),
+        ("lock cmpxchg [rdx],rcx", _b(E.lock_cmpxchg(8, E.Mem(R.RDX, 0), R.RCX))),
+        ("lock xadd [rax],ecx", _b(E.lock_xadd(4, E.Mem(R.RAX, 0), R.RCX))),
     ]

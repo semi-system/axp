@@ -215,7 +215,51 @@ class FuncCodegen:
             self.ops.append(("label", end_lbl))
             self.store_from(R.RCX, instr)
             return
-        raise CodegenError("instruction '{}' is not lowered to native code in M4".format(op))
+        if op == "atomic.load":
+            # A naturally-aligned load/store up to 8 bytes is already
+            # atomic on x86-64 (its strong TSO memory model) -- no
+            # special instruction is needed, matching PLAN §1.8's own
+            # x86 lowering table.
+            w = _width(instr.ty)
+            self.load_into(R.RAX, instr.operands[0])
+            self.ops.append(("load", w, R.RCX, R.RAX, 0, False))
+            self.store_from(R.RCX, instr)
+            return
+        if op == "atomic.store":
+            addr, value = instr.operands
+            w = _width(value.ty)
+            self.load_into(R.RAX, addr)
+            self.load_into(R.RCX, value)
+            # SeqCst store needs the full fence `xchg` gives (PLAN §1.8:
+            # "store SeqCst dung xchg"); every M5 atomic op is SeqCst.
+            self.ops.append(("xchg", w, R.RAX, R.RCX))
+            return
+        if op in ("atomic.rmw.add", "atomic.rmw.sub"):
+            addr, value = instr.operands
+            w = _width(value.ty)
+            self.load_into(R.RAX, addr)
+            self.load_into(R.RCX, value)
+            if op == "atomic.rmw.sub":
+                self.ops.append(("neg_not", "neg", w, R.RCX))
+            self.ops.append(("lock_xadd", w, R.RAX, R.RCX))  # old value ends up in RCX
+            self.store_from(R.RCX, instr)
+            return
+        if op == "atomic.cas":
+            addr, expected, new = instr.operands
+            w = _width(expected.ty)
+            # `cmpxchg`'s comparison operand is *architecturally* rax --
+            # the address has to live somewhere else (rdx), or loading
+            # `expected` into rax would stomp it first.
+            self.load_into(R.RDX, addr)
+            self.load_into(R.RAX, expected)
+            self.load_into(R.RCX, new)
+            self.ops.append(("lock_cmpxchg", w, R.RDX, R.RCX))
+            self.store_from(R.RAX, instr)  # rax now holds the memory's actual old value either way
+            return
+        if op == "fence":
+            self.ops.append(("mfence",))
+            return
+        raise CodegenError("instruction '{}' is not lowered to native code in M5".format(op))
 
     def _emit_div(self, instr, op):
         w = _width(instr.ty)
@@ -298,13 +342,50 @@ class FuncCodegen:
         if op == "ret":
             if term.operands:
                 self.load_into(R.RETURN_REG, term.operands[0])
+            if self.func.attrs.get("err_type") is not None:
+                self.ops.append(("clc",))  # abi.md §3: CF=0 signals success
             self.ops.append(("leave",))
             self.ops.append(("ret",))
+            return
+        if op == "ret.err":
+            self.load_into(R.RETURN_REG, term.operands[0])
+            self.ops.append(("stc",))  # abi.md §3: CF=1 signals an error, E in rax
+            self.ops.append(("leave",))
+            self.ops.append(("ret",))
+            return
+        if op == "call.err":
+            self._emit_call_err(term)
             return
         if op == "unreachable":
             self.ops.append(("int3",))
             return
-        raise CodegenError("terminator '{}' is not lowered to native code in M4".format(op))
+        raise CodegenError("terminator '{}' is not lowered to native code in M5".format(op))
+
+    def _emit_call_err(self, term):
+        """abi.md §3-4: `call` then `jc` *immediately* after it, with
+        nothing else emitted in between (the result -- T on the
+        success path, E on the error path -- is already in `rax` per
+        §2/§3, exactly where each arm's edge copy below reads it from)."""
+        callee = self.name_map[term.operands[0].name]
+        args = term.operands[1:]
+        if len(args) > len(R.ARG_REGS):
+            raise CodegenError("more than {} call arguments are not lowered in M5".format(len(R.ARG_REGS)))
+        for reg, arg in zip(R.ARG_REGS, args):
+            self.load_into(reg, arg)
+        self.ops.append(("call", callee))
+        err_lbl = self.fresh_label("callerr_err")
+        self.ops.append(("jcc", "b", err_lbl))  # JC/JB share one opcode: CF=1
+        self._emit_edge_copy_with_result(term.attrs["ok_target"], term.attrs["ok_args"])
+        self.ops.append(("jmp", term.attrs["ok_target"].label))
+        self.ops.append(("label", err_lbl))
+        self._emit_edge_copy_with_result(term.attrs["err_target"], term.attrs["err_args"])
+        self.ops.append(("jmp", term.attrs["err_target"].label))
+
+    def _emit_edge_copy_with_result(self, target, extra_args):
+        self.store_from(R.RETURN_REG, target.params[0])
+        for value, param in zip(extra_args, target.params[1:]):
+            self.load_into(R.RAX, value)
+            self.store_from(R.RAX, param)
 
     def _emit_edge_copy(self, target, args):
         for value, param in zip(args, target.params):
@@ -403,6 +484,21 @@ def _encode_one(op, local_offset, label_offsets, fixups_out):
         return E.syscall()
     if kind == "int3":
         return E.int3()
+    if kind == "clc":
+        return E.clc()
+    if kind == "stc":
+        return E.stc()
+    if kind == "mfence":
+        return E.mfence()
+    if kind == "xchg":
+        _, w, addr_reg, value_reg = op
+        return E.xchg(w, E.Mem(addr_reg, 0), value_reg)
+    if kind == "lock_xadd":
+        _, w, addr_reg, value_reg = op
+        return E.lock_xadd(w, E.Mem(addr_reg, 0), value_reg)
+    if kind == "lock_cmpxchg":
+        _, w, addr_reg, value_reg = op
+        return E.lock_cmpxchg(w, E.Mem(addr_reg, 0), value_reg)
     raise CodegenError("unknown abstract op '{}'".format(kind))
 
 

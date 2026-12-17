@@ -1,0 +1,22 @@
+module run.error_union;
+
+function half($x: int64): int64|int32 {
+    if $x % 2 != 0 {
+        return 7 as int32;
+    }
+    return $x / 2;
+}
+
+function double_half($x: int64): int64|int32 {
+    let $h = try half($x);
+    return $h * 2;
+}
+
+function main(): int32 {
+    half(10) catch $e {
+        return 2;
+    };
+    let $a = double_half(10) catch $e => -1;
+    let $b = double_half(11) catch $e => $e as int64;
+    return ($a + $b) as int32;
+}

@@ -1,13 +1,15 @@
 # AXP — Progress
 
-Last updated: 2026-12-17 (M4)
+Last updated: 2026-12-17 (M5)
 
 ## Current status
 - **Active milestone:** M5 — ISel, two-address/fixed-reg lowering, linear-scan RegAlloc, frame/AXP-ABI
   (error unions via the Carry Flag, `syscall6`), atomics, `become`, `select`, runtime `asm`. M0 through
-  M4 are done.
+  M4 are done; M5's error unions, `select` and atomics are implemented and locally verified (both
+  natively and under the interpreter), see the checklist below for exactly what's in this round and
+  what is explicitly still carried forward.
 - **Target:** x86_64. The arm64 track is not started; it waits for x86_64 M9.
-- **Branch:** `main` (`m4/encoder` merged with `--no-ff`, CI green on `main`).
+- **Branch:** `m5/isel`, not yet merged to `main`.
 
 ## x86_64 milestones
 | M | Scope (see PLAN §7) | Status |
@@ -17,7 +19,7 @@ Last updated: 2026-12-17 (M4)
 | M2 | Sema (6 passes), layout, const-eval, `let/var`, interfaces | Done |
 | M3 | AXP-IR, Braun SSA, verifier, interpreter | Done |
 | M4 | x86_64 encoder (base + SSE2 + VEX), relocation, ELF writer | Done |
-| M5 | ISel, two-address, linear scan, frame, AXP-ABI, atomics | Not started |
+| M5 | ISel, two-address, linear scan, frame, AXP-ABI, atomics | In progress (error unions, `select`, atomics implemented and locally verified; see checklist) |
 | M6 | Runtime + core std, vDSO, debug allocator | Not started |
 | M7 | Core optimizer | Not started |
 | M8 | SIMD, EVEX, `.altinstructions`, `@cpu_dispatch` | Not started |
@@ -211,15 +213,60 @@ Last updated: 2026-12-17 (M4)
       cross-process, cross-seed SHA-256 comparison, since same-seed-twice alone cannot catch a hash-order
       bug that is merely *consistent within* one seed)
 - [ ] EVEX (AVX-512) -- explicitly out of scope until M8, per PLAN's own milestone table
-- [ ] Real instruction selection, register allocation (linear scan), the full AXP-ABI calling convention
-      (struct/aggregate classification, `T|E` via the Carry Flag, `syscall6`, `become`/tail calls),
-      atomics and inline `asm` -- all M5
+- [x] Real instruction selection, register allocation (linear scan), struct/aggregate ABI
+      classification, `syscall6`, `become`/tail calls and inline `asm` -- M5 implements error unions via
+      the Carry Flag and atomics instead (see the M5 checklist); the rest is still carried forward, now
+      explicitly to "whenever M7/M10's performance work or M14's FFI actually need it" rather than a
+      blanket "M5"
 - [ ] `axp check --core` (still not needed until M9)
 - [x] CI green on `main` for `m4/encoder` (merged `--no-ff`, run 49987447239, 2026-12-17)
 
+## M5 checklist
+- [x] Error unions end to end: function signatures returning `T|E` (`ir.Function.attrs["err_type"]`,
+      already reserved for this by M3), `try` (propagates the error arm outward via `ret.err`), `catch`
+      (both the `=> value` and `{ block }` forms), and the real AXP-ABI Carry-Flag convention in native
+      codegen (abi.md §3: `clc`/`stc` as the last flag-writing instruction before `leave`/`ret`; the
+      caller's `jc`/`jb` immediately after `call`, nothing allowed between them)
+- [x] `ir/verify.py`, `ir/interp.py`, `ir/builder.py`: `call.err`'s own result (T on the ok edge, E on the
+      err edge) is delivered through each target's `params[0]`, set up directly by `lower.py` rather than
+      through the edge's ordinary phi/`args` mechanism (ir.md §3's own carve-out, M3 left unfinished);
+      `dce.py`'s block-parameter pruning now knows never to remove that specific param in isolation, which
+      would silently shift every *other* param at that target down by one
+  - `select` wired end to end (IR instruction already existed since M3, nothing emitted it)
+  - Atomics as prelude-style **builtin functions** over a `*T` pointer (`atomic_load`, `atomic_store`,
+      `atomic_fetch_add`, `atomic_fetch_sub`, `atomic_cas`, `atomic_fence`), not yet PLAN's own
+      `$x.fetch_add()` method syntax -- general struct/atomic method dispatch doesn't exist in `lower.py`
+      yet, and building it just for this isn't worth it before M9's self-host push needs it anyway.
+      Every op is unconditionally SeqCst (`Ordering` isn't a usable value to plumb through yet). New IR
+      instructions `atomic.load/store/rmw.{add,sub}/cas` and `fence`, added to `sema.py`'s checked
+      builtins, `lower.py`, both DCE/const-fold passes (as side-effecting / never-foldable), `interp.py`
+      (single-threaded value semantics -- correct load-modify-store ordering, not real arbitration), and
+      `codegen.py` with *real* `lock xadd`/`lock cmpxchg`/`xchg`/`mfence` encodings (byte-verified against
+      `objdump`, same as every M4 encoder addition)
+- [x] `bootstrap/axpc0/target/x86_64/encode.py`: `clc`/`stc`/`mfence`/`xchg`/`lock_xadd`/`lock_cmpxchg`
+      added, each checked against `objdump` and folded into `tests/encode/instructions.{py,expected}`
+      (57 cases now, up from 50)
+- [x] `tests/run/error_union.axp` and `atomics.axp`: two new fixtures exercising all of the above,
+      verified identical between the interpreter and a real native binary (exit 17 and 253)
+- [ ] Real ISel/RegAlloc replacing M4's naive "everything on the stack" tier: **not done in this round**.
+      Every function, error-union-returning or not, still goes through the same per-value stack slot
+      scheme; this round only added the new terminators/instructions (`call.err`/`ret.err`/atomics) to
+      that same naive tier. A real linear-scan allocator stays carried forward until it actually starts
+      mattering for speed (M7/M10), consistent with M4's own "naive codegen" decision
+- [ ] `become`/tail calls: still raises `LowerError` exactly as M3 left it ("not lowered until M9"); not
+      attempted this round
+- [ ] Inline `asm` in `runtime/`: no `runtime/` files exist yet (that's M6), so there is nothing to lower
+      yet either; deferred until M6 actually writes some
+- [ ] The `$x.fetch_add()` atomic *method* syntax PLAN's own examples use (see above)
+- [ ] Struct/aggregate ABI classification (eightbyte splitting, `sret`), `syscall6`, the full
+      `abi_frozen`/FFI boundary: still not exercised by anything (no struct-by-value params/returns, no
+      `@extern` lowering yet)
+- [ ] CI green on `main` for `m5/isel`
+
 ## Next steps
-1. Start M5 (ISel, two-address/fixed-reg lowering, linear-scan RegAlloc, frame/AXP-ABI, atomics,
-   `become`, `select`, runtime `asm`) on a new `m5/isel` branch.
+1. Push `m5/isel`, confirm CI is green, merge to `main`.
+2. Continue M5 (real ISel/RegAlloc, `become`, struct ABI) or move to M6 (runtime + core std) -- revisit
+   once this round is merged.
 
 ## Environment notes
 - **Development machine:** Windows 10 IoT Enterprise LTSC 2021.
@@ -274,6 +321,37 @@ Last updated: 2026-12-17 (M4)
 | 2026-12-17 | A value's own stack slot and the backing bytes of an `alloca` are read/written at exactly that value's declared IR-type width, never a blanket 8 bytes "and hope the rest is zero" -- there is no hardware zero-extension guarantee for a stack slot the way there is for a 32-bit register write | codegen.py |
 | 2026-12-17 | The `encode` test stage checks encoder output against bytes verified once by hand against a real `objdump` disassembly, committed as the golden file -- the automated stage itself stays Linux/`objdump`-free (`needs_linux = False`) | PLAN §9, tests/encode/instructions.py |
 | 2026-12-17 | M4 writes only two of elf.md §2's three `PT_LOAD` segments (`.text` R-X, `.rodata`+note R); the third (`.data`/`.bss`, R-W) is omitted rather than written empty, since no `static` global is lowered before M6's runtime exists | elf.md §2 |
+| 2026-12-17 | M5 scopes down to error unions + `select` + atomics, on M4's still-naive codegen tier; real ISel/RegAlloc, `become`, struct-ABI classification and inline `asm` are explicitly carried forward (not "M5 is done", a scoped slice of it is) | PROGRESS.md M5 checklist |
+| 2026-12-17 | A `call.err` target's result lives in `params[0]`, set directly by `lower.py` (never through the edge's own phi/`args` list); DCE treats that specific param as always-live so removing it can never shift every other param at that target down by one | ir.md §3, builder.py, dce.py |
+| 2026-12-17 | `return <expr>;` inside a `T|E`-returning function picks ok vs. err by the expression's own statically-known type (an explicit `as` cast settles it outright; a bare literal defaults to ok) -- sema.py accepts either arm without recording which one was meant (a pre-existing hole, see the M5 bug list), so lowering has to decide on its own | lower.py |
+| 2026-12-17 | M5's atomics are prelude-style builtin functions over a `*T` pointer (`atomic_load($p)`, ...), not PLAN's own `$x.fetch_add()` method syntax; every op is unconditionally SeqCst | ir.md §3, lower.py, sema.py |
+
+## Bugs found and fixed while writing M5 (kept here as a record, not in code comments, per RULE §9)
+- **`verify.py` required every `call.err` target to have a non-empty `params` list, which is wrong**:
+  once a `catch { ... }`'s result is genuinely unused (e.g. used only for its side effect, like an early
+  `return`), DCE correctly removes the now-dead result param -- that isn't a verification failure, it's
+  DCE doing its job. The real bug this masked was worse: removing `params[0]` in isolation would have
+  shifted every *other* param at that target down by one index without `codegen.py`/`interp.py` knowing
+  to stop treating the new index 0 as the implicit result. Fixed by having `dce.py`'s block-parameter
+  pruning treat a `call.err` target's `params[0]` as always-live, so it is simply never removed (a small,
+  deliberate loss of optimisation, not a correctness compromise) -- caught by `tests/run/error_union.axp`,
+  specifically the one statement that discards a `catch`'s result.
+- **`atomic_cas`'s native codegen loaded the address and the expected value into the same register
+  (`rax`)**, with the second load silently clobbering the first -- `cmpxchg`'s comparison operand is
+  architecturally `rax`/`eax`, which collided with using `rax` for the memory address too. Fixed by
+  moving the address into `rdx` instead, leaving `rax` free for the value `cmpxchg` actually needs there.
+  Caught before it ever ran, by re-deriving the x86 operand convention by hand while writing the
+  `codegen.py` case -- a good reminder that "which register does this instruction's encoding hard-code"
+  is exactly the kind of thing worth checking against the manual rather than assuming the calling
+  convention's usual registers are free to reuse.
+- A `$?`-reporting shell quirk already on record from M3 (this sandbox's WSL-through-git-Bash wrapper
+  loses a command's real exit status across `;`/newline-separated commands in one `wsl.exe bash -lc`
+  call) produced a *second* false alarm this round: both the interpreter and the native build of
+  `error_union.axp`/a minimal catch-value reduction appeared to return 0 instead of the expected 5/17.
+  Calling `driver.main([...])` directly in Python, and checking the native binary's exit status via
+  `subprocess.run(...).returncode`, confirmed both were correct all along (5 and 17) -- the bug was
+  purely in how this one shell reports `$?`, not in any AXP code. Recorded again here specifically so a
+  future session does not re-lose time to the same artifact a third time.
 
 ## Bugs found and fixed while writing M4 (kept here as a record, not in code comments, per RULE §9)
 - **Four real encoder bugs, every one caught by comparing against a real `objdump` disassembly, not by

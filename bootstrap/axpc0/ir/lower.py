@@ -49,6 +49,16 @@ _SCALAR_IR = {
 }
 _UNSIGNED = t.UNSIGNED_NAMES | {"bool", "byte"}
 
+# M5's atomics are exposed as prelude-style builtin functions over a
+# plain `*T` pointer (`atomic_load($p)`, ...), not the `$x.fetch_add()`
+# method syntax PLAN's own examples use: general struct/atomic method
+# dispatch does not exist in lower.py yet (free functions only, see
+# the module docstring), and is not worth building just for this.
+# Every op is unconditionally SeqCst -- plumbing an `Ordering` argument
+# through needs that enum to be a real, usable value first.
+_ATOMIC_BUILTINS = {"atomic_load", "atomic_store", "atomic_fetch_add", "atomic_fetch_sub",
+                     "atomic_cas", "atomic_fence"}
+
 
 def ir_scalar_type(axp_type):
     """None for a type this file does not give register representation
@@ -134,17 +144,28 @@ class Lower:
                     "function '{}': parameter '{}' has a type M3 does not lower by value yet "
                     "('{}') -- only scalars and pointers are".format(name, p.name, t.display(p.type)))
             param_irtypes.append(ir_ty)
-        ret_ir = ir_scalar_type(method.return_type)
-        if ret_ir is None:
-            raise LowerError("function '{}': return type '{}' is not lowered in M3".format(
-                name, t.display(method.return_type)))
 
-        func = ir.Function(name, param_irtypes, [p.name for p in method.params], ret_ir)
+        err_ir = None
+        if isinstance(method.return_type, t.ErrorUnion):
+            ret_ir = ir_scalar_type(method.return_type.ok)
+            err_ir = ir_scalar_type(method.return_type.err)
+            if ret_ir is None or err_ir is None:
+                raise LowerError(
+                    "function '{}': error-union arms must be scalar in M5 ('{}')".format(
+                        name, t.display(method.return_type)))
+        else:
+            ret_ir = ir_scalar_type(method.return_type)
+            if ret_ir is None:
+                raise LowerError("function '{}': return type '{}' is not lowered in M5".format(
+                    name, t.display(method.return_type)))
+
+        attrs = {"err_type": err_ir} if err_ir is not None else None
+        func = ir.Function(name, param_irtypes, [p.name for p in method.params], ret_ir, attrs)
         b = Builder(func)
         entry = b.new_block("entry")
         b.set_block(entry)
 
-        fl = FnLower(self.program, b, method.return_type)
+        fl = FnLower(self.program, b, ret_ir, err_ir)
         addr_taken = _address_taken_vars(method.ast_node.body)
 
         for p, ir_ty in zip(method.params, param_irtypes):
@@ -172,11 +193,11 @@ class Lower:
 
 
 class FnLower:
-    def __init__(self, program, b, return_type):
+    def __init__(self, program, b, return_ir, err_ir=None):
         self.program = program
         self.b = b
-        self.return_type = return_type
-        self.return_ir = ir_scalar_type(return_type)
+        self.return_ir = return_ir  # the ok arm's ir type when err_ir is set, else the plain return type
+        self.err_ir = err_ir        # None unless this function itself returns T|E (ir.md §3, abi.md §3)
         self.mem = {}          # name -> (alloca_addr, kind)   kind: Struct | ir-type-str
         self.ptr_pointee = {}  # name -> kind (pointee of a pointer-typed SSA var/param)
         self.loop_stack = []
@@ -204,6 +225,12 @@ class FnLower:
                 raise LowerError("`return become` is not lowered until M9 (self-host tail calls)")
             if stmt.value is None:
                 b.ret(None)
+            elif self.err_ir is not None:
+                arm = self._classify_return_arm(stmt.value)
+                if arm == "ok":
+                    b.ret(self.lower_expr(stmt.value, self.return_ir))
+                else:
+                    b.ret_err(self.lower_expr(stmt.value, self.err_ir))
             else:
                 b.ret(self.lower_expr(stmt.value, self.return_ir))
         elif isinstance(stmt, ast.IfStmt):
@@ -226,6 +253,153 @@ class FnLower:
             if label is None or entry["label"] == label:
                 return entry
         raise LowerError("'{}' does not name an enclosing loop".format(label))
+
+    # --------------------------------------------------- error unions --
+    def _classify_return_arm(self, value_expr):
+        """Which arm of this function's own `T|E` a bare `return <expr>;`
+        belongs to. sema.py accepts either arm without recording which
+        one was meant (`_assignable` treats a `None` destination as
+        trivially satisfied, so the "enclosing function must return
+        T|E" check it's gated behind never actually fires either --
+        see PROGRESS.md's M5 decision log), so lowering has to decide
+        on its own: an explicit `as` cast settles it outright;
+        otherwise a directly-typed expression (so far, just a named
+        variable) must match exactly one arm; a bare literal defaults
+        to the ok arm, matching the ordinary idiom `return 0;` for
+        success."""
+        if isinstance(value_expr, ast.CastExpr):
+            dest_ir = ir_scalar_type(_resolve_ast_type(self.program, value_expr.type))
+            if dest_ir == self.return_ir:
+                return "ok"
+            if dest_ir == self.err_ir:
+                return "err"
+            raise LowerError("return value's cast target matches neither arm of this function's error union")
+        if isinstance(value_expr, (ast.IntLit, ast.FloatLit, ast.BoolLit)):
+            return "ok"
+        natural = self._natural_ir_type(value_expr)
+        if natural is None:
+            return "ok"
+        if natural == self.return_ir and natural == self.err_ir:
+            raise LowerError("return value's type matches both arms of this function's error union; "
+                              "write an explicit 'as' cast to disambiguate")
+        if natural == self.return_ir:
+            return "ok"
+        if natural == self.err_ir:
+            return "err"
+        raise LowerError("return value's type matches neither arm of this function's error union")
+
+    def _natural_ir_type(self, expr):
+        if isinstance(expr, ast.VarRef):
+            if expr.name in self.b._var_types:
+                return self.b._var_types[expr.name]
+            if expr.name in self.mem and isinstance(self.mem[expr.name][1], str):
+                return self.mem[expr.name][1]
+        return None
+
+    def _call_name(self, call_expr):
+        if isinstance(call_expr.callee, ast.PathExpr) and len(call_expr.callee.segments) == 1 and \
+                call_expr.callee.segments[0] in self.program.functions:
+            return call_expr.callee.segments[0]
+        raise LowerError("'try'/'catch' is only lowered directly on a call to a known free function in M5")
+
+    def _prepare_call(self, name, call_expr):
+        method = self.program.functions[name]
+        if len(call_expr.args) != len(method.params):
+            raise LowerError("'{}' expects {} argument(s), found {}".format(
+                name, len(method.params), len(call_expr.args)))
+        args = []
+        for arg, param in zip(call_expr.args, method.params):
+            if arg.name is not None:
+                raise LowerError("named call arguments are not lowered in M5")
+            ir_ty = ir_scalar_type(param.type)
+            if ir_ty is None:
+                raise LowerError("'{}': parameter '{}' type is not lowered in M5".format(name, param.name))
+            args.append(self.lower_expr(arg.value, ir_ty))
+        return method, args
+
+    def _error_union_arms(self, name, method):
+        if not isinstance(method.return_type, t.ErrorUnion):
+            raise LowerError("'{}' does not return 'T|E'".format(name))
+        ok_ir = ir_scalar_type(method.return_type.ok)
+        err_ir = ir_scalar_type(method.return_type.err)
+        if ok_ir is None or err_ir is None:
+            raise LowerError("'{}': error-union arms are not lowered in M5 (scalars only)".format(name))
+        return ok_ir, err_ir
+
+    def _emit_call_err(self, name, method, args, ok_label, err_label):
+        """Common to `try`/`catch`: emits the `call.err` terminator and
+        returns `(ok_block, ok_param, err_block, err_param)`, each
+        block already sealed (a fresh `call.err` site is always each
+        block's one and only predecessor)."""
+        b = self.b
+        ok_ir, err_ir = self._error_union_arms(name, method)
+        ok_block = b.new_block(ok_label)
+        err_block = b.new_block(err_label)
+        ok_param = ir.BlockParam(ok_ir, "ok")
+        ok_block.params.append(ok_param)
+        ok_param.block = ok_block
+        err_param = ir.BlockParam(err_ir, "err")
+        err_block.params.append(err_param)
+        err_param.block = err_block
+        callee = ir.Global("fn", name)
+        b.call_err(callee, args, ok_block, [], err_block, [])
+        b.seal_block(ok_block)
+        b.seal_block(err_block)
+        return ok_block, ok_param, err_block, err_param
+
+    def _lower_try(self, expr):
+        if self.err_ir is None:
+            raise LowerError("'try' used in a function that does not itself return 'T|E' is not lowered in M5")
+        if not isinstance(expr.operand, ast.CallExpr):
+            raise LowerError("'try' is only lowered directly on a call in M5 (e.g. 'try f()')")
+        b = self.b
+        name = self._call_name(expr.operand)
+        method, args = self._prepare_call(name, expr.operand)
+        _ok_ir, err_ir = self._error_union_arms(name, method)
+        if err_ir != self.err_ir:
+            raise LowerError("'try': error coercion between different error types is not lowered in M5 "
+                              "(the enclosing function's error type must match '{}' exactly)".format(name))
+        ok_block, ok_param, err_block, err_param = self._emit_call_err(name, method, args, "try.ok", "try.err")
+        b.set_block(err_block)
+        b.ret_err(err_param)
+        b.set_block(ok_block)
+        return ok_param
+
+    def _lower_catch(self, expr):
+        if not isinstance(expr.operand, ast.CallExpr):
+            raise LowerError("'catch' is only lowered directly on a call in M5 (e.g. 'f() catch $e {...}')")
+        b = self.b
+        name = self._call_name(expr.operand)
+        method, args = self._prepare_call(name, expr.operand)
+        ok_ir, _err_ir = self._error_union_arms(name, method)
+        ok_block, ok_param, err_block, err_param = self._emit_call_err(name, method, args, "catch.ok", "catch.err")
+
+        merge = b.new_block("catch.merge")
+        tmp = "$__catch{}".format(id(expr))
+        b.declare_var(tmp, ok_ir)
+        b.set_block(ok_block)
+        b.write_var(tmp, ok_block, ok_param)
+        b.br(merge, [])
+
+        b.set_block(err_block)
+        b.declare_var(expr.err_name, _err_ir)
+        b.write_var(expr.err_name, err_block, err_param)
+        if expr.block is not None:
+            self.lower_block(expr.block)
+            if not b.is_terminated():
+                raise LowerError(
+                    "a 'catch { }' block that falls off the end is not lowered in M5 -- it must "
+                    "return/break/continue, or write 'catch $e => value' to produce a value instead")
+        else:
+            value = self.lower_expr(expr.value, ok_ir)
+            b.write_var(tmp, b.current, value)
+            if not b.is_terminated():
+                b.br(merge, [])
+
+        b.finish_dangling(merge)
+        b.seal_block(merge)
+        b.set_block(merge)
+        return b.read_var(tmp)
 
     # ------------------------------------------------- declarations --
     def _lower_decl(self, name, type_node, value_expr, mutable):
@@ -510,7 +684,11 @@ class FnLower:
             return self._lower_binary(expr, expected)
         if isinstance(expr, ast.CallExpr):
             return self._lower_call(expr, expected)
-        raise LowerError("expression not lowered in M3: {}".format(type(expr).__name__))
+        if isinstance(expr, ast.TryExpr):
+            return self._lower_try(expr)
+        if isinstance(expr, ast.CatchExpr):
+            return self._lower_catch(expr)
+        raise LowerError("expression not lowered in M5: {}".format(type(expr).__name__))
 
     def _lower_varref(self, name, expected):
         b = self.b
@@ -658,10 +836,60 @@ class FnLower:
             name = expr.callee.segments[0]
             if name in ("print", "println"):
                 return self._lower_print(name, expr)
+            if name == "select" and len(expr.args) == 3:
+                return self._lower_select(expr)
+            if name in _ATOMIC_BUILTINS:
+                return self._lower_atomic(name, expr)
             if name in self.program.functions:
                 return self._lower_direct_call(name, expr, expected)
-        raise LowerError("call to an unsupported callee ({}) is not lowered in M3; only direct calls "
-                          "to known free functions and print/println are".format(type(expr.callee).__name__))
+        raise LowerError("call to an unsupported callee ({}) is not lowered in M5; only direct calls "
+                          "to known free functions, print/println, select and the atomic_* builtins "
+                          "are".format(type(expr.callee).__name__))
+
+    def _lower_select(self, expr):
+        b = self.b
+        cond = self.lower_expr(expr.args[0].value, "i8")
+        a = self.lower_expr(expr.args[1].value, None)
+        b_val = self.lower_expr(expr.args[2].value, a.ty)
+        return b.emit("select", a.ty, [cond, a, b_val])
+
+    def _pointee_ir_of(self, expr):
+        if isinstance(expr, ast.VarRef) and expr.name in self.ptr_pointee:
+            kind = self.ptr_pointee[expr.name]
+            if isinstance(kind, str):
+                return kind
+        raise LowerError("the pointee type of an atomic_* argument must be a plain pointer "
+                          "variable's declared scalar type in M5")
+
+    def _lower_atomic(self, name, expr):
+        b = self.b
+        if name == "atomic_fence":
+            if expr.args:
+                raise LowerError("'atomic_fence' takes no arguments")
+            b.emit("fence", None, (), {"ordering": "seqcst"})
+            return ir.Const("void", 0)
+        if not expr.args:
+            raise LowerError("'{}' needs a pointer argument".format(name))
+        ptr_expr = expr.args[0].value
+        width_ty = self._pointee_ir_of(ptr_expr)
+        if _align_of_ir(width_ty) not in (4, 8):
+            raise LowerError("atomics are only lowered at 32/64-bit width in M5 (not '{}')".format(width_ty))
+        ptr_val = self.lower_expr(ptr_expr, "ptr")
+        if name == "atomic_load":
+            return b.emit("atomic.load", width_ty, [ptr_val], {"ordering": "seqcst"})
+        if name == "atomic_store":
+            value = self.lower_expr(expr.args[1].value, width_ty)
+            b.emit("atomic.store", None, [ptr_val, value], {"ordering": "seqcst"})
+            return ir.Const("void", 0)
+        if name in ("atomic_fetch_add", "atomic_fetch_sub"):
+            value = self.lower_expr(expr.args[1].value, width_ty)
+            op = "add" if name == "atomic_fetch_add" else "sub"
+            return b.emit("atomic.rmw." + op, width_ty, [ptr_val, value], {"ordering": "seqcst"})
+        if name == "atomic_cas":
+            expected = self.lower_expr(expr.args[1].value, width_ty)
+            new = self.lower_expr(expr.args[2].value, width_ty)
+            return b.emit("atomic.cas", width_ty, [ptr_val, expected, new], {"ordering": "seqcst"})
+        raise LowerError("unknown atomic builtin '{}'".format(name))
 
     def _lower_print(self, name, expr):
         b = self.b
@@ -677,20 +905,12 @@ class FnLower:
 
     def _lower_direct_call(self, name, expr, expected):
         b = self.b
-        method = self.program.functions[name]
-        if len(expr.args) != len(method.params):
-            raise LowerError("'{}' expects {} argument(s), found {}".format(
-                name, len(method.params), len(expr.args)))
-        args = []
-        for arg, param in zip(expr.args, method.params):
-            if arg.name is not None:
-                raise LowerError("named call arguments are not lowered in M3")
-            ir_ty = ir_scalar_type(param.type)
-            if ir_ty is None:
-                raise LowerError("'{}': parameter '{}' type is not lowered in M3".format(name, param.name))
-            args.append(self.lower_expr(arg.value, ir_ty))
+        if isinstance(self.program.functions[name].return_type, t.ErrorUnion):
+            raise LowerError(
+                "'{}' returns 'T|E' and must be called through 'try'/'catch' in M5, not directly".format(name))
+        method, args = self._prepare_call(name, expr)
         ret_ir = ir_scalar_type(method.return_type)
         if ret_ir is None:
-            raise LowerError("'{}': return type is not lowered in M3".format(name))
+            raise LowerError("'{}': return type is not lowered in M5".format(name))
         callee = ir.Global("fn", name)
         return b.emit("call", None if ret_ir == "void" else ret_ir, [callee] + args, {"callee": name})
