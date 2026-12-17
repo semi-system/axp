@@ -9,7 +9,7 @@ Last updated: 2026-12-17 (M5)
   natively and under the interpreter), see the checklist below for exactly what's in this round and
   what is explicitly still carried forward.
 - **Target:** x86_64. The arm64 track is not started; it waits for x86_64 M9.
-- **Branch:** `m5/isel`, not yet merged to `main`.
+- **Branch:** `main` (`m5/isel` merged with `--no-ff`, CI green on `main`).
 
 ## x86_64 milestones
 | M | Scope (see PLAN §7) | Status |
@@ -261,7 +261,7 @@ Last updated: 2026-12-17 (M5)
 - [ ] Struct/aggregate ABI classification (eightbyte splitting, `sret`), `syscall6`, the full
       `abi_frozen`/FFI boundary: still not exercised by anything (no struct-by-value params/returns, no
       `@extern` lowering yet)
-- [ ] CI green on `main` for `m5/isel`
+- [x] CI green on `main` for `m5/isel` (merged `--no-ff`, run 49993259841, 2026-12-17)
 
 ## Next steps
 1. Push `m5/isel`, confirm CI is green, merge to `main`.
