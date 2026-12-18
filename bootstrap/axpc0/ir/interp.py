@@ -348,6 +348,16 @@ def _execute(machine, instr, env):
     if op == "temp_cursor_set":
         machine.temp_cursor = ops[0].offset
         return None
+    if op == "temp_poison":
+        # memory.md §8: "reset temp memory is filled with 0xDD" -- runs
+        # before `temp_cursor_set` restores the cursor (lower.py's
+        # `_emit_cleanup`), so `machine.temp_cursor` here is still the
+        # *current* (not-yet-restored) end of the range this `temp { }`
+        # block committed.
+        start, end = ops[0].offset, machine.temp_cursor
+        if end > start:
+            machine.segments[machine._temp_seg.segment][start:end] = bytes([0xDD]) * (end - start)
+        return None
     if op in ("scope_enter", "scope_exit"):
         return None  # pure compile-time bookkeeping; see codegen.py's own no-op case
     if op == "load":

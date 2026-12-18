@@ -385,6 +385,14 @@ class FnLower:
         for kind, payload, scope_id in frames:
             self.b.emit("scope_exit", None, [], {"id": scope_id})
             if kind == "temp":
+                # memory.md §1.2's own "Lifetime warning": a pointer
+                # into this `temp { }` region must not outlive the
+                # block. The compiler does not check that -- `temp_poison`
+                # is the debug allocator's actual enforcement (§8: "reset
+                # temp memory is filled with 0xDD"), run *before* the
+                # cursor restore below so it still sees the full
+                # [saved, current-r14) range this block committed.
+                self.b.emit("temp_poison", None, [payload])
                 self.b.emit("temp_cursor_set", None, [payload])
             elif kind == "defer":
                 self.lower_stmt(payload) if not isinstance(payload, ast.Block) else self.lower_block(payload)

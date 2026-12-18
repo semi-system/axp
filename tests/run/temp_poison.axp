@@ -1,0 +1,35 @@
+module run.temp_poison;
+
+// M6 checkpoint 6: debug-mode `0xDD` poisoning on `temp { }` exit
+// (memory.md §1.2's own "Lifetime warning": a pointer into a
+// `temp { }` region must not outlive the block -- not checked by the
+// compiler, so the debug allocator fills reset temp memory with
+// 0xDD instead, to expose exactly this violation at the memory
+// level). `$leaked` is assigned a pointer *inside* the block and read
+// again *after* it -- the language does not forbid this (`$leaked`
+// itself is an ordinary function-scoped variable; only the memory it
+// points to becomes logically invalid) -- so a correct poison must
+// turn the byte written as 99 into 0xDD (221) once the block exits.
+// `$outside`, allocated *before* the block, pins the other edge of
+// the poisoned range: it must read back as 0 (untouched), proving the
+// fill starts exactly at the block's own saved cursor, not from the
+// arena's base.
+function touch($p: *byte, $v: int32) {
+    *$p = $v as byte;
+}
+
+function read_it($p: *byte): byte {
+    return *$p;
+}
+
+function main(): int32 {
+    let $outside = temp_alloc(16);
+    var $leaked: *byte = $outside;
+    temp {
+        $leaked = temp_alloc(16);
+        touch($leaked, 99);
+    }
+    let $outside_byte = read_it($outside) as int32;
+    let $leaked_byte = read_it($leaked) as int32;
+    return $outside_byte + $leaked_byte;
+}

@@ -72,6 +72,7 @@ def global_label(name):
 TEMP_CTX_SIZE = 16
 TEMP_CTX_COMMIT_END_OFFSET = 0
 ARENA_GROW_NAME = "__axp_arena_grow"
+TEMP_POISON_NAME = "__axp_temp_poison"
 PANIC_NAME = "__axp_panic"  # semantics.md §9; placed in link.py like _start/__axp_arena_grow
 
 
@@ -195,6 +196,9 @@ class FuncCodegen:
         if op == "temp_cursor_set":
             self.load_into(R.RAX, instr.operands[0])
             self.ops.append(("mov_rr", 8, R.R14, R.RAX))
+            return
+        if op == "temp_poison":
+            self._emit_temp_poison(instr)
             return
         if op in ("scope_enter", "scope_exit"):
             return  # pure compile-time bookkeeping for ir/verify.py's ScopeBalance check; no native effect
@@ -367,6 +371,20 @@ class FuncCodegen:
         self.ops.append(("label", resume_lbl))
         self.ops.append(("mov_rr", 8, R.R14, R.RDX))
         self.store_from(R.RAX, instr)
+
+    def _emit_temp_poison(self, instr):
+        """`temp { }`'s own exit-time `0xDD` fill (memory.md §8,
+        lower.py's `_emit_cleanup`): a real `call` to `__axp_temp_poison`
+        (`link.py`), not inlined here, since `temp_poison` is in
+        `liveness.py`'s `_CALL_LIKE` precisely so the allocator keeps the
+        saved-cursor operand (read again right after by the
+        `temp_cursor_set` that follows) out of the caller-saved pool
+        across it -- the same reasoning `temp_bump`'s own cold-path call
+        already relies on, just unconditional here instead of behind a
+        fast-path check."""
+        self.load_into(R.RDI, instr.operands[0])       # start = the saved cursor
+        self.ops.append(("mov_rr", 8, R.RSI, R.R14))     # end = the current (not yet restored) cursor
+        self.ops.append(("call", TEMP_POISON_NAME))
 
     def _emit_div(self, instr, op):
         w = _width(instr.ty)
