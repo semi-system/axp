@@ -1,6 +1,6 @@
 # AXP — Progress
 
-Last updated: 2026-12-19 (self-host pivot: struct methods, `lower.py`)
+Last updated: 2026-12-19 (self-host pivot, M6 checkpoint 17: struct methods merged, CI green on main)
 
 ## Current status
 - **Pivot (2026-12-19):** the path to M9 self-host (`axpc2 == axpc3`) only needs a correct M5 and "M6's
@@ -1148,6 +1148,7 @@ shape or for a method's own body at all.
       interface, not a concrete struct) is explicitly rejected with a clear `LowerError`, not silently
       miscompiled -- real interface dispatch is its own, larger self-host-blocking item (see "Next
       steps")
+- [x] CI green on `main` for this checkpoint (merge commit `099fcb1`)
 
 ## Next steps
 1. ~~Push `m5/isel-regalloc`, confirm CI is green, merge to `main`.~~ Done (merge commit `b51ee92`, CI
@@ -1183,8 +1184,8 @@ shape or for a method's own body at all.
 15. **Self-host pivot (2026-12-19):** reprioritized away from the remaining letter of the M6 checklist
     (transcendental `std.math`, vDSO, the formal benchmark -- all carried forward, unstarted, not
     needed for M9 per PLAN §7) and toward the frontend gaps that actually block `axpc2 == axpc3`.
-16. ~~M6 checkpoint 17: struct methods (static + instance, implicit `$self`).~~ Lowering done, fixture
-    green locally (interpreter, `--naive-regalloc`, real SSA tier, full suite); not yet pushed/merged.
+16. ~~M6 checkpoint 17: struct methods (static + instance, implicit `$self`).~~ Done (merge commit
+    `099fcb1`, CI green on `main`).
 17. Next, in the order decided with the project owner: `using`/`errdefer` (the rest of M6's own
     self-host-relevant gaps -- `using` needs a real `Allocator` abstraction first, carried forward since
     checkpoint 10), then enum + `match`/`is`, then interfaces (real dispatch, not just the clear-error
