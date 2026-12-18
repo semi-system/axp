@@ -628,7 +628,7 @@ a real, tested behaviour, not just prose.
       this checkpoint has nothing to do with yet -- `temp { }`'s poisoning is the one debug-allocator
       checklist item that was already buildable on top of M6's existing arena mechanism alone; `using
       $arena { }` (swapping `ctx.alloc`) still needs a real Allocator abstraction
-- [ ] CI green on `main` for this checkpoint
+- [x] CI green on `main` for this checkpoint (merge commit `27d5dc4`)
 
 ## Next steps
 1. ~~Push `m5/isel-regalloc`, confirm CI is green, merge to `main`.~~ Done (merge commit `b51ee92`, CI
@@ -638,8 +638,8 @@ a real, tested behaviour, not just prose.
 3. ~~M6 checkpoints 1-5 (`static` globals, Context/`r14`/VM arena, `temp { }`, `defer`/scope-stack
    cleanup, `panic`).~~ Done (merge commits `b404407`, `80c22b0`, `a733b3b`, `3fb8366`, `17e3780`, all
    CI green on `main`).
-4. ~~M6 checkpoint 6: debug-mode `0xDD` poisoning on `temp { }` exit.~~ Done locally (all 19 fixtures
-   green under every stage), pending push/CI/merge.
+4. ~~M6 checkpoint 6: debug-mode `0xDD` poisoning on `temp { }` exit.~~ Done (merge commit `27d5dc4`,
+   CI green on `main`).
 5. M6 checkpoint 7, next: `PageAllocator` (the simplest of `docs/spec/memory.md` §7's other allocators,
    and `Heap`'s own documented fallback for large requests) with the rest of the debug allocator's
    checks layered on it (generation-counter side table, double-free/use-after-free trapping, guard
