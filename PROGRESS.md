@@ -819,7 +819,7 @@ of it for small, common sizes, with no syscall on its fast path at all (the actu
       PLAN itself schedules); a formal, CI-gated `10^8`-allocation benchmark (the Done-criterion's own
       wording) -- this checkpoint makes the *mechanism* capable of sustaining it (no syscall on the fast
       path), but wiring an actual benchmark run into `tools/bench.py` is separate, not yet done
-- [ ] CI green on `main` for this checkpoint
+- [x] CI green on `main` for this checkpoint (merge commit `44151e8`)
 
 ## Next steps
 1. ~~Push `m5/isel-regalloc`, confirm CI is green, merge to `main`.~~ Done (merge commit `b51ee92`, CI
@@ -837,8 +837,8 @@ of it for small, common sizes, with no syscall on its fast path at all (the actu
    green on `main`).
 7. ~~M6 checkpoint 9: MXCSR default (`0x1F80`) set in `_start`.~~ Done (merge commit `565b2d0`, CI
    green on `main`).
-8. ~~M6 checkpoint 10: a real size-classed free-list front end for `std.mem.Heap`.~~ Done locally (all
-   23 fixtures green under every stage, hand-verified via `strace`/`objdump`), pending push/CI/merge.
+8. ~~M6 checkpoint 10: a real size-classed free-list front end for `std.mem.Heap`.~~ Done (merge commit
+   `44151e8`, CI green on `main`).
 9. M6 checkpoint 11, next: `_start` reading `argc`/`argv`/`envp`/auxv (PLAN §4.6 step 1), the
    prerequisite for vDSO `clock_gettime` (`AT_SYSINFO_EHDR`). After that: `std.math` and `@denormal`.
    `using { }` (swapping `ctx.alloc`) stays carried forward until a real Allocator abstraction exists;
