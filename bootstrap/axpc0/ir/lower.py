@@ -444,7 +444,7 @@ class FnLower:
                     b.ret(value)
                 else:
                     value = self.lower_expr(stmt.value, self.err_ir)
-                    self._emit_cleanup(list(reversed(self.cleanup_stack)))
+                    self._emit_cleanup(list(reversed(self.cleanup_stack)), is_err_exit=True)
                     b.ret_err(value)
             else:
                 value = self.lower_expr(stmt.value, self.return_ir)
@@ -477,14 +477,20 @@ class FnLower:
         self._scope_id_counter += 1
         return self._scope_id_counter
 
-    def _emit_cleanup(self, frames):
+    def _emit_cleanup(self, frames, is_err_exit=False):
         """Runs each cleanup `frame` (already in the order they must
         execute: innermost/most-recently-opened first) -- `scope_exit`
         markers let `ir/verify.py`'s ScopeBalance check actually catch
         a path this file forgets to unwind, rather than just trusting
-        this code by inspection."""
+        this code by inspection. `is_err_exit` is syntax.md §6.7's own
+        rule: an `errdefer` frame's body only actually runs when this
+        particular exit is through an error (`return <err-arm>` or a
+        `try`'s own auto-propagation) -- every other frame kind runs on
+        every exit regardless, same as before `errdefer` existed."""
         for kind, payload, scope_id in frames:
             self.b.emit("scope_exit", None, [], {"id": scope_id})
+            if kind == "errdefer" and not is_err_exit:
+                continue
             if kind == "temp":
                 # memory.md §1.2's own "Lifetime warning": a pointer
                 # into this `temp { }` region must not outlive the
@@ -495,23 +501,23 @@ class FnLower:
                 # [saved, current-r14) range this block committed.
                 self.b.emit("temp_poison", None, [payload])
                 self.b.emit("temp_cursor_set", None, [payload])
-            elif kind == "defer":
+            elif kind in ("defer", "errdefer"):
                 self.lower_stmt(payload) if not isinstance(payload, ast.Block) else self.lower_block(payload)
             else:
                 raise LowerError("unknown cleanup frame kind '{}'".format(kind))
 
     def _lower_defer(self, stmt):
-        """`defer <stmt-or-block>;` (semantics.md, ir.md §11.9): runs
-        on every exit from the function from this point on, LIFO with
-        every other open `defer`/`temp`. `errdefer` (only the error
-        exit path) is not lowered yet -- it needs to tell an error
-        return apart from an ok one at the unwind site, which this
-        round's `_emit_cleanup` does not thread through."""
-        if stmt.is_err:
-            raise LowerError("'errdefer' is not lowered in M6 yet (only plain 'defer')")
+        """`defer <stmt-or-block>;` / `errdefer <stmt-or-block>;`
+        (semantics.md, ir.md §11.9, syntax.md §6.7): `defer` runs on
+        every exit from this point on; `errdefer` runs only on an exit
+        through an error (a `return <err-arm>` or a `try`'s own
+        auto-propagation, both of which now pass `is_err_exit=True`
+        into `_emit_cleanup`) -- both LIFO with every other open
+        `defer`/`errdefer`/`temp`."""
         scope_id = self._new_scope_id()
         self.b.emit("scope_enter", None, [], {"id": scope_id})
-        self.cleanup_stack.append(("defer", stmt.body, scope_id))
+        kind = "errdefer" if stmt.is_err else "defer"
+        self.cleanup_stack.append((kind, stmt.body, scope_id))
 
     def _lower_temp(self, stmt):
         """`temp { ... }` (memory.md §1.2): save `r14` on entry,
@@ -693,6 +699,13 @@ class FnLower:
                               "(the enclosing function's error type must match '{}' exactly)".format(name))
         ok_block, ok_param, err_block, err_param = self._emit_call_err(name, method, args, "try.ok", "try.err")
         b.set_block(err_block)
+        # abi.md §4: `try`'s own error path is an error exit from every
+        # scope still open at this point, exactly like `return <err-arm>`
+        # -- it must run `errdefer`/`defer`/`temp` cleanup before
+        # returning, not skip straight to `ret_err` (a real gap before
+        # `errdefer` existed: nothing ever exercised `try` with an open
+        # `defer`/`temp` around it, so this was never caught).
+        self._emit_cleanup(list(reversed(self.cleanup_stack)), is_err_exit=True)
         b.ret_err(err_param)
         b.set_block(ok_block)
         return ok_param

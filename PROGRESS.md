@@ -38,9 +38,11 @@ Last updated: 2026-12-19 (self-host pivot, M6 checkpoint 17: struct methods merg
   16. `@denormal(fast|ieee)` (a whole-function entry/exit MXCSR save-modify-restore, spliced into the
       real SSA tier's own epilogue mechanism) and the `get_mxcsr`/`set_mxcsr` intrinsics
   17. struct methods (static and instance, with an implicit `$self: *Struct` receiver) -- the self-host
-      pivot's first step; see the checkpoint section below
-  See the M6 checklist below for what's next (`using`/`errdefer`, then the larger self-host-blocking
-  frontend gaps -- enum+match, interfaces, generics codegen, slices). The transcendental `std.math`
+      pivot's first step
+  18. `errdefer` (an error-only-exit cleanup frame) -- plus a real pre-existing bug fix found along the
+      way: `try`'s own error-propagation path never ran any cleanup at all, not just `errdefer`
+  See the M6 checklist below for what's next (`using`, then the larger self-host-blocking frontend gaps
+  -- enum+match, interfaces, generics codegen, slices). The transcendental `std.math`
   functions, vDSO and the formal benchmark are carried forward, deprioritized by the pivot above.
 - **Target:** x86_64. The arm64 track is not started; it waits for x86_64 M9.
 - **Branch:** `main` (`m5/isel-regalloc` merged `--no-ff`, CI green); this round is on `m6/runtime`.
@@ -1150,6 +1152,42 @@ shape or for a method's own body at all.
       steps")
 - [x] CI green on `main` for this checkpoint (merge commit `099fcb1`)
 
+### M6, checkpoint 18: `errdefer` (self-host pivot, step 2)
+syntax.md §6.7 / abi.md §4: `errdefer` runs only when its scope exits through an error. The parser and
+`sema.py` already fully handled `errdefer` (same `ast.DeferStmt.is_err` flag, type-checked identically to
+plain `defer`); the gap was entirely in `lower.py`, which raised a clear `LowerError` for it and, more
+subtly, never threaded "is this exit an error exit" through `_emit_cleanup` at all.
+- [x] `_emit_cleanup(frames, is_err_exit=False)`: an `"errdefer"`-kind frame's body is skipped unless
+      `is_err_exit` is true; every other frame kind (`"defer"`, `"temp"`) runs on every exit exactly as
+      before -- `scope_exit` is still emitted unconditionally either way, so `ir/verify.py`'s
+      ScopeBalance check sees a 1:1 match with `scope_enter` regardless of which body actually ran
+- [x] `_lower_defer` pushes `("errdefer", ...)` instead of `("defer", ...)` for `stmt.is_err`; no other
+      change, since `_emit_cleanup` already knows how to run either kind's body identically once allowed to
+- [x] The one `return <err-arm>;` call site now passes `is_err_exit=True`; every other `_emit_cleanup`
+      call site (`return <ok-arm>`/`return;`, `break`/`continue`, a block falling off its own end) keeps
+      the default `False` -- none of those are ever an error exit
+- [x] **A real pre-existing bug, found while wiring this up, not introduced by it:** `_lower_try`'s own
+      error-propagation path (`try f()` where `f()` fails) called `b.ret_err(...)` directly, with no
+      `_emit_cleanup` call at all -- skipping *every* cleanup frame, including plain `defer`, not just
+      `errdefer`. abi.md §4 is explicit that `try`'s error path must run cleanups in LIFO order before
+      returning. Never caught before because no existing fixture combined `try` with an open `defer`/
+      `temp` around it (`tests/run/error_union.axp` has neither). Fixed by adding the same
+      `_emit_cleanup(..., is_err_exit=True)` call `_lower_try`'s `err_block` was missing, right before its
+      `ret_err`
+- [x] `tests/run/errdefer.axp` (module `run.errdefer_stmt` -- `errdefer` itself is a keyword and cannot
+      appear in a dotted module path; caught by the parser, not assumed, on the first run). Exit 61:
+      a `static $log` accumulator (the same side-channel-free style `tests/run/defer.axp` already uses)
+      proves both that `errdefer` never fires on an ok exit and that it fires, in the correct LIFO order
+      against a plain `defer`, specifically on a `try`'s own auto-propagated error exit -- not just on an
+      explicit `return <err-arm>`. Checked via the interpreter, both codegen tiers (native + `--naive-
+      regalloc`), and the full suite (32/32 fixtures, all four `--regalloc-limit` values)
+- [ ] **Carry-forwards:** `try` is specified as an error inside a `defer`/`errdefer` body (syntax.md
+      §6.7) -- not yet diagnosed by `sema.py` (no `in_defer` context flag exists yet); lowering it today
+      would likely miscompile rather than error cleanly, since `_emit_cleanup` just inlines the defer
+      body's statements via the ordinary `lower_stmt`/`lower_block` path, same as it always has, with no
+      awareness that a `try` inside it is invalid
+- [ ] CI green on `main` for this checkpoint (not yet pushed/merged)
+
 ## Next steps
 1. ~~Push `m5/isel-regalloc`, confirm CI is green, merge to `main`.~~ Done (merge commit `b51ee92`, CI
    green on `main`).
@@ -1186,12 +1224,15 @@ shape or for a method's own body at all.
     needed for M9 per PLAN §7) and toward the frontend gaps that actually block `axpc2 == axpc3`.
 16. ~~M6 checkpoint 17: struct methods (static + instance, implicit `$self`).~~ Done (merge commit
     `099fcb1`, CI green on `main`).
-17. Next, in the order decided with the project owner: `using`/`errdefer` (the rest of M6's own
-    self-host-relevant gaps -- `using` needs a real `Allocator` abstraction first, carried forward since
-    checkpoint 10), then enum + `match`/`is`, then interfaces (real dispatch, not just the clear-error
-    rejection checkpoint 17 added), then generics in codegen (monomorphization currently only bound-
-    checks, per the M2 note), then arrays/slices. Closures after that. `using { }`'s own Allocator-swap
-    semantics, the transcendental `std.math` functions, vDSO `clock_gettime`, and the formal
+17. M6 checkpoint 18: `errdefer`, lowering done and fixture green locally (interpreter, both codegen
+    tiers, full suite); not yet pushed/merged.
+18. Next, in the order decided with the project owner: `using` (the rest of M6's own self-host-relevant
+    gaps -- it needs a real `Allocator` abstraction first, carried forward since checkpoint 10), then
+    enum + `match`/`is`, then interfaces (real dispatch, not just the clear-error rejection checkpoint 17
+    added), then generics in codegen (monomorphization currently only bound-checks, per the M2 note),
+    then arrays/slices. Closures after that. `using { }`'s own Allocator-swap semantics, `try` inside a
+    `defer`/`errdefer` body (checkpoint 18's own carry-forward -- syntax.md §6.7 makes it an error, not
+    diagnosed yet), the transcendental `std.math` functions, vDSO `clock_gettime`, and the formal
     `10^8`-allocation benchmark all stay carried forward until self-host lands.
 
 ## Environment notes
@@ -1306,6 +1347,8 @@ shape or for a method's own body at all.
 | 2026-12-19 | `get_mxcsr`/`set_mxcsr` always round-trip through a throwaway stack scratch slot rather than a value's own destination directly -- unlike a float value (always stack-resident by design, checkpoint 14), an ordinary `i32` GP value may be register-allocated with no stack slot at all for `stmxcsr` to target | codegen.py |
 | 2026-12-19 | **Self-host pivot.** Decided with the project owner to stop pursuing the remaining letter of the M6 checklist (transcendental `std.math`, vDSO `clock_gettime`, `@denormal` block form, the formal benchmark) and instead prioritize what PLAN §7 actually requires for M9 (`axpc2 == axpc3`): a correct M5/M6 core plus the AXP-core frontend features `bootstrap/axpc0` does not lower yet -- struct methods, enum+`match`, interfaces, generics codegen, closures, slices -- and `using`/`errdefer`. vDSO's ELF/auxv symbol-resolution research (checkpoint-adjacent, done in `vdso_explore.py`/`vdso_explore2.py`/`vdso_resolve_ref.py`, scratchpad-only) is fully validated against a real kernel but the assembly was never started, and stays that way until self-host lands | PLAN §7, PROGRESS.md |
 | 2026-12-19 | Struct methods (checkpoint 17) always pass `$self` by pointer (`*Struct`), never by value, regardless of `method.mutates_self` -- uniform with how an ordinary `*T` parameter already works for both reading and writing fields (`struct_ptr.axp`'s own pre-existing pattern), so no special-casing is needed for a mutating vs. a non-mutating method at the lowering stage | lower.py |
+| 2026-12-19 | `errdefer` (checkpoint 18) is threaded through `_emit_cleanup` as a single `is_err_exit` boolean the caller passes in, not a second parallel cleanup stack -- every exit site already knew statically whether it was an error exit (`_classify_return_arm`'s own "ok"/"err" split, or `_lower_try`'s dedicated `err_block`), so no new bookkeeping was needed beyond passing that fact one level down | lower.py |
+| 2026-12-19 | Fixing `_lower_try`'s missing-cleanup bug was done in the same checkpoint as `errdefer`, not split into its own, because the fix is one `_emit_cleanup` call reusing machinery `errdefer` itself needed anyway, and no fixture could have exercised the bug in isolation without first having `errdefer` (or a `defer`+`try` combination) to prove it with | lower.py, PROGRESS.md |
 
 ## Bugs found and fixed while writing M5 (kept here as a record, not in code comments, per RULE §9)
 - **`regalloc.py`'s two register pools silently shared physical registers without the allocator knowing
