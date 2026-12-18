@@ -990,7 +990,7 @@ This checkpoint is backend-only: no `sema.py`/`lower.py`/`ir.py`/`interp.py` cha
       workaround one `tests/run/float_convert.axp` expression needed for an unrelated, pre-existing
       `let`-inference quirk with a composite expression shape, not investigated further since it is
       orthogonal to float support itself
-- [ ] CI green on `main` for this checkpoint
+- [x] CI green on `main` for this checkpoint (merge commit `8155692`)
 
 ## Next steps
 1. ~~Push `m5/isel-regalloc`, confirm CI is green, merge to `main`.~~ Done (merge commit `b51ee92`, CI
@@ -1018,8 +1018,7 @@ This checkpoint is backend-only: no `sema.py`/`lower.py`/`ir.py`/`interp.py` cha
 11. ~~M6 checkpoint 13: `madvise(MADV_HUGEPAGE)` on arena growth.~~ Done (merge commit `0973222`, CI
     green on `main`).
 12. ~~M6 checkpoint 14: scalar `f32`/`f64` arithmetic, comparisons and conversions in the backend.~~
-    Done locally (all 28 fixtures green under every stage on the real tier, all four new float
-    fixtures re-verified under `--naive-regalloc`, hand-verified via `objdump`), pending push/CI/merge.
+    Done (merge commit `8155692`, CI green on `main`).
 13. M6 checkpoint 15, next: `std.math`'s first real functions over checkpoint 14's new float backend --
     `sqrt` first (a single correctly-rounded `sqrtsd`/`sqrtss` instruction, zero numerical-approximation
     risk), `abs`/`min`/`max`/`floor`/`ceil`/`round`/`trunc` next (all single SSE4.1/SSE2 instructions
