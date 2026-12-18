@@ -764,7 +764,7 @@ save/restore-on-entry-and-exit machinery or the `cpu.get_mxcsr`/`cpu.set_mxcsr`/
       (need a new `stmxcsr` encoding too, trivially symmetric with `ldmxcsr` but not written yet since
       nothing needs it); the ABI rule that a callee restores MXCSR control bits before returning --
       vacuously true today since nothing changes them yet, not an enforced invariant
-- [ ] CI green on `main` for this checkpoint
+- [x] CI green on `main` for this checkpoint (merge commit `565b2d0`)
 
 ## Next steps
 1. ~~Push `m5/isel-regalloc`, confirm CI is green, merge to `main`.~~ Done (merge commit `b51ee92`, CI
@@ -780,8 +780,8 @@ save/restore-on-entry-and-exit machinery or the `cpu.get_mxcsr`/`cpu.set_mxcsr`/
    trapping.~~ Done (merge commit `e8dfdf3`, CI green on `main`).
 6. ~~M6 checkpoint 8: `@constructor(prio)`/`@destructor(prio)`.~~ Done (merge commit `49a59b0`, CI
    green on `main`).
-7. ~~M6 checkpoint 9: MXCSR default (`0x1F80`) set in `_start`.~~ Done locally (all 22 fixtures green,
-   two new `objdump`-verified encoder golden cases), pending push/CI/merge.
+7. ~~M6 checkpoint 9: MXCSR default (`0x1F80`) set in `_start`.~~ Done (merge commit `565b2d0`, CI
+   green on `main`).
 8. M6 checkpoint 10, next: the mimalloc-style size-classed `Heap` itself (PLAN §2's ~48 classes, 64 KiB
    pages from 4 MiB segments) over checkpoint 7's `PageAllocator` as its large-request fallback -- the
    `10^8 allocations` Done-criterion is a benchmark against this, not against the raw page allocator
