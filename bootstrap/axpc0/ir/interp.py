@@ -25,6 +25,7 @@ as a clear `InterpError` rather than a silent wrong answer, ready for
 whichever milestone starts emitting them.
 """
 
+import math
 import struct
 
 from bootstrap.axpc0.ir import ir
@@ -318,6 +319,18 @@ def _execute(machine, instr, env):
         return _FLOAT_BINOP[op](ops[0], ops[1])
     if op == "fneg":
         return -ops[0]
+    if op == "sqrt":
+        return math.sqrt(ops[0])
+    if op == "fabs":
+        return abs(ops[0])
+    if op == "ffloor":
+        return float(math.floor(ops[0]))
+    if op == "fceil":
+        return float(math.ceil(ops[0]))
+    if op == "fmin":
+        return min(ops[0], ops[1])
+    if op == "fmax":
+        return max(ops[0], ops[1])
 
     if op.startswith("icmp."):
         suffix = op[5:]

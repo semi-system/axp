@@ -60,6 +60,14 @@ _UNSIGNED = t.UNSIGNED_NAMES | {"bool", "byte"}
 _ATOMIC_BUILTINS = {"atomic_load", "atomic_store", "atomic_fetch_add", "atomic_fetch_sub",
                      "atomic_cas", "atomic_fence"}
 
+# M6 checkpoint 15's first `std.math` functions (PLAN §10.C), each a
+# single correctly-rounded x86 instruction -- zero numerical-
+# approximation risk, unlike the genuinely transcendental functions
+# (`exp`/`log`/`sin`/`cos`/`pow`/...) PLAN §1.6's own SLEEF-style
+# accuracy tiers are really about, which stay carried forward.
+_MATH_UNARY_OP = {"sqrt": "sqrt", "floor": "ffloor", "ceil": "fceil", "abs": "fabs"}
+_MATH_BINARY_OP = {"min": "fmin", "max": "fmax"}
+
 
 def ir_scalar_type(axp_type):
     """None for a type this file does not give register representation
@@ -1136,11 +1144,37 @@ class FnLower:
                 return self._lower_free(expr)
             if name == "panic" and len(expr.args) == 1:
                 return self._lower_panic(expr)
+            if name in ("sqrt", "floor", "ceil", "abs") and len(expr.args) == 1:
+                return self._lower_float_unary(_MATH_UNARY_OP[name], name, expr)
+            if name in ("min", "max") and len(expr.args) == 2:
+                return self._lower_float_binary(_MATH_BINARY_OP[name], name, expr)
             if name in self.program.functions:
                 return self._lower_direct_call(name, expr, expected)
         raise LowerError("call to an unsupported callee ({}) is not lowered in M5; only direct calls "
                           "to known free functions, print/println, select, syscall6, temp_alloc, alloc, "
-                          "free, panic and the atomic_* builtins are".format(type(expr.callee).__name__))
+                          "free, panic, sqrt/floor/ceil/abs/min/max and the atomic_* builtins are".format(
+                              type(expr.callee).__name__))
+
+    def _lower_float_unary(self, op, surface_name, expr):
+        """`sqrt`/`floor`/`ceil`/`abs` (checkpoint 15's first `std.math`
+        functions, exposed for now as bare prelude-style builtins --
+        the same scoping choice M5's atomics already made, since a
+        real `std.math` *module* namespace does not exist yet).
+        Scoped to `float32`/`float64` arguments only: integer `abs` is
+        a real, separate feature (`neg`-if-negative, no float
+        instruction involved at all) carried forward, not silently
+        miscompiled as a float operation."""
+        v = self.lower_expr(expr.args[0].value, "f64")
+        if v.ty not in ir.FLOAT_TYPES:
+            raise LowerError("'{}' is scoped to a float32/float64 argument in M6".format(surface_name))
+        return self.b.emit(op, v.ty, [v])
+
+    def _lower_float_binary(self, op, surface_name, expr):
+        a = self.lower_expr(expr.args[0].value, "f64")
+        if a.ty not in ir.FLOAT_TYPES:
+            raise LowerError("'{}' is scoped to float32/float64 arguments in M6".format(surface_name))
+        b_val = self.lower_expr(expr.args[1].value, a.ty)
+        return self.b.emit(op, a.ty, [a, b_val])
 
     def _lower_syscall6(self, expr):
         args = [self.lower_expr(a.value, "i64") for a in expr.args]

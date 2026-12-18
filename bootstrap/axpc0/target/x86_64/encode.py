@@ -454,15 +454,54 @@ def addsd_rr(xmm_dst, xmm_src):
     return s_binop_rr("add", 8, xmm_dst, xmm_src)
 
 
-_S_BINOP = {"add": 0x58, "mul": 0x59, "sub": 0x5C, "div": 0x5E}
+_S_BINOP = {"add": 0x58, "mul": 0x59, "sub": 0x5C, "div": 0x5E, "min": 0x5D, "max": 0x5F}
 
 
 def s_binop_rr(op, width, xmm_dst, xmm_src):
-    """`{add,sub,mul,div}s{s,d} xmm_dst, xmm_src` (F3/F2 0F {58,5C,59,
-    5E} /r) -- the four scalar arithmetic ops `f32`/`f64` both need."""
+    """`{add,sub,mul,div,min,max}s{s,d} xmm_dst, xmm_src` (F3/F2 0F
+    {58,5C,59,5E,5D,5F} /r) -- the scalar arithmetic ops, plus `min`/
+    `max` (M6 checkpoint 15's `std.math` functions), `f32`/`f64` need."""
     rex_byte = rex(r=_reg_ext(xmm_dst), b=_reg_ext(xmm_src))
     body, _ = _encode_modrm_sib(xmm_dst & 7, Reg(xmm_src))
     return _SCALAR_PREFIX[width] + rex_byte + bytes([0x0F, _S_BINOP[op]]) + body
+
+
+def sqrts_rr(width, xmm_dst, xmm_src):
+    """`sqrtss`/`sqrtsd xmm_dst, xmm_src` (F3/F2 0F 51 /r) -- a single
+    correctly-rounded instruction, `std.math.sqrt`'s entire
+    implementation (M6 checkpoint 15)."""
+    rex_byte = rex(r=_reg_ext(xmm_dst), b=_reg_ext(xmm_src))
+    body, _ = _encode_modrm_sib(xmm_dst & 7, Reg(xmm_src))
+    return _SCALAR_PREFIX[width] + rex_byte + b"\x0F\x51" + body
+
+
+def andp_rr(width, xmm_dst, xmm_src):
+    """`andps`/`andpd xmm_dst, xmm_src` (0F 54 / 66 0F 54 /r) -- `abs`'s
+    entire implementation (M6 checkpoint 15): AND against a
+    clear-sign-bit mask loaded into a scratch register first, the same
+    "never `xorp*`'s own memory form" reasoning `fneg` already
+    established (16-byte alignment `.rodata` cannot guarantee)."""
+    prefix = b"\x66" if width == 8 else b""
+    rex_byte = rex(r=_reg_ext(xmm_dst), b=_reg_ext(xmm_src))
+    body, _ = _encode_modrm_sib(xmm_dst & 7, Reg(xmm_src))
+    return prefix + rex_byte + b"\x0F\x54" + body
+
+
+_ROUND_MODE = {"floor": 1, "ceil": 2}
+
+
+def rounds_rr(mode, width, xmm_dst, xmm_src):
+    """`roundss`/`roundsd xmm_dst, xmm_src, imm8` (66 0F 3A {0A,0B} /r
+    ib) -- SSE4.1, `floor`/`ceil`'s entire implementation (M6
+    checkpoint 15). `imm8` bit 0-1 select the rounding mode (1 =
+    toward `-inf`, i.e. `floor`; 2 = toward `+inf`, i.e. `ceil`); bit 3
+    (`0x8`, always set here) suppresses the inexact-result FP
+    exception, matching every compiler's own default lowering for
+    these two builtins."""
+    opcode = 0x0A if width == 4 else 0x0B
+    rex_byte = rex(r=_reg_ext(xmm_dst), b=_reg_ext(xmm_src))
+    body, _ = _encode_modrm_sib(xmm_dst & 7, Reg(xmm_src))
+    return b"\x66" + rex_byte + bytes([0x0F, 0x3A, opcode]) + body + bytes([_ROUND_MODE[mode] | 0x8])
 
 
 def ucomis_rr(width, xmm_a, xmm_b):

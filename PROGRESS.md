@@ -1,10 +1,10 @@
 # AXP — Progress
 
-Last updated: 2026-12-19 (M6 checkpoint 14: scalar `f32`/`f64` arithmetic in the backend)
+Last updated: 2026-12-19 (M6 checkpoint 15: `std.math`'s first functions -- sqrt/abs/floor/ceil/min/max)
 
 ## Current status
 - **Active milestone:** M6 — runtime + core std (Context, `r14` cold path, VM arena, `using`/`temp`/
-  `defer`, panic, `static`, constructors, debug allocator). M0 through M5 are done and merged. Fourteen
+  `defer`, panic, `static`, constructors, debug allocator). M0 through M5 are done and merged. Fifteen
   M6 checkpoints are done -- see the checkpoint sections below for each one's own detail, hand-
   verification (`strace`/`objdump` throughout) and carry-forwards:
   1. `static` module-level globals (a real third ELF `PT_LOAD`/`.data`/`.bss` segment)
@@ -25,7 +25,10 @@ Last updated: 2026-12-19 (M6 checkpoint 14: scalar `f32`/`f64` arithmetic in the
   14. scalar `f32`/`f64` arithmetic, comparisons and conversions in the native backend -- previously a
       total gap (no `f32`/`f64` parameter passing, return, or codegen at all); the real prerequisite
       `std.math` itself needed before any function in it could be written
-  See the M6 checklist below for what's next (`std.math` itself, vDSO, `using`, `@denormal`).
+  15. `std.math`'s first real functions -- `sqrt`/`abs`/`floor`/`ceil`/`min`/`max`, each one
+      correctly-rounded x86 instruction, exposed as bare prelude-style builtins
+  See the M6 checklist below for what's next (the transcendental `std.math` functions, vDSO, `using`,
+  `@denormal`).
 - **Target:** x86_64. The arm64 track is not started; it waits for x86_64 M9.
 - **Branch:** `main` (`m5/isel-regalloc` merged `--no-ff`, CI green); this round is on `m6/runtime`.
 - **Build order change (2026-12-17):** M9 (self-host) now runs right after M6, ahead of M7/M8 -- see
@@ -46,7 +49,7 @@ directly in AXP inside `compiler/`, never implemented in Python first.
 | M3 | AXP-IR, Braun SSA, verifier, interpreter | Done |
 | M4 | x86_64 encoder (base + SSE2 + VEX), relocation, ELF writer | Done |
 | M5 | ISel, two-address, linear scan, frame, AXP-ABI, atomics | Done (error unions, `select`, atomics, `become`, `syscall6`, struct-by-value params, and a real SSA linear-scan register allocator; merged, CI green on `main`) |
-| M6 | Runtime + core std, vDSO, debug allocator | In progress -- checkpoints 1-14 done (see "Current status" above); `using`/`std.math`/vDSO/`@denormal` not started |
+| M6 | Runtime + core std, vDSO, debug allocator | In progress -- checkpoints 1-15 done (see "Current status" above); `using`/the transcendental `std.math` functions/vDSO/`@denormal` not started |
 | M9 | Self-host (`axpc2 == axpc3`); `bootstrap/axpc0` frozen afterward | Not started -- moved up, right after M6 |
 | M7 | Core optimizer | Not started -- written in AXP inside `compiler/`, after M9 |
 | M8 | SIMD, EVEX, `.altinstructions`, `@cpu_dispatch` | Not started -- written in AXP inside `compiler/`, after M9 |
@@ -992,6 +995,53 @@ This checkpoint is backend-only: no `sema.py`/`lower.py`/`ir.py`/`interp.py` cha
       orthogonal to float support itself
 - [x] CI green on `main` for this checkpoint (merge commit `8155692`)
 
+### M6, checkpoint 15: `std.math`'s first functions -- `sqrt`/`abs`/`floor`/`ceil`/`min`/`max`
+Six functions chosen specifically because each is a single *correctly-rounded* x86 instruction --
+zero numerical-approximation risk, unlike the genuinely transcendental functions (`exp`/`log`/`sin`/
+`cos`/`pow`/...) PLAN §1.6's own SLEEF-style accuracy tiers are really about. `sema.py` already
+type-checked all six since before this session (`_UNARY_SAME_TYPE_BUILTINS = {"sqrt", "floor", "ceil",
+"abs", "min", "max"}` -- a pre-existing, unused hook); only `lower.py`/`codegen.py` had anything left
+to do.
+- [x] `lower.py`'s `_lower_call` dispatches `sqrt`/`floor`/`ceil`/`abs` (unary) and `min`/`max` (binary)
+      to six new IR instructions (`sqrt`, `ffloor`, `fceil`, `fabs`, `fmin`, `fmax`), scoped to
+      `float32`/`float64` arguments only -- integer `abs`/`min`/`max` are a real, separate feature (no
+      float instruction involved at all) carried forward, not silently miscompiled as a float operation
+- [x] Exposed as bare prelude-style builtins, not `math.sqrt(...)` -- the same scoping choice M5's
+      atomics already made, since a real `std.math` *module* namespace needs actual module-qualified
+      builtin dispatch that does not exist yet (nothing in the frontend currently resolves
+      `path.segment(...)` against anything but a struct static/enum variant)
+- [x] `ir/interp.py`: all six reuse Python's own `math.sqrt`/`abs`/`math.floor`/`math.ceil`/`min`/`max`
+      directly, and (deliberately not added to `const_fold.py`'s `_NOT_FOLDABLE`) are constant-foldable
+      for free through the same "run it through the interpreter's own `_execute`" mechanism every other
+      pure op already gets -- confirmed separately: an all-literal-argument version of this checkpoint's
+      own test folds away to a single constant at compile time, which is also *why* the committed
+      fixture uses function parameters instead, to actually exercise the new codegen
+- [x] `target/x86_64/encode.py`: `sqrts_rr` (`sqrtss`/`sqrtsd`), `andp_rr` (`andps`/`andpd`, `abs`'s
+      clear-sign-bit mask -- loaded into a scratch register first, never used as `andp*`'s own memory
+      operand directly, the same alignment reasoning checkpoint 14's `fneg` fix already established),
+      `rounds_rr` (`roundss`/`roundsd`, SSE4.1's 3-byte `0F 3A` opcode map plus an immediate rounding-
+      mode byte -- `floor`/`ceil` map onto modes 1/2, with the inexact-exception-suppression bit always
+      set, matching every other compiler's own default lowering), and `min`/`max` added directly to the
+      existing `s_binop_rr`'s opcode table (`minsd`/`maxsd` are byte-for-byte the same instruction shape
+      as `add`/`sub`/`mul`/`div`). 9 new golden cases in `tests/encode/instructions.{py,expected}` (83
+      total, up from 74), each confirmed against a real `objdump` disassembly
+- [x] Hand-verified via `objdump` beyond the golden cases: `compute`'s own disassembly shows
+      `sqrtsd`/`andpd`/`roundsd xmm0,xmm0,0x9`/`roundsd xmm0,xmm0,0xa`/`minsd`/`maxsd` in exactly the
+      order the source calls them, `0x9`/`0xa` matching `floor`/`ceil`'s mode-1/mode-2-plus-
+      suppress-inexact encoding exactly as designed
+- [x] `tests/run/math_builtins.axp` (exit 33): all six functions over function *parameters*, not
+      literals (literals alone would constant-fold away before reaching any of the new codegen at all)
+- [x] Full regression: all 29 `tests/run/*.axp` fixtures pass under `ir-interp`/`native`/`repro`/
+      `regalloc-stress` (all four limits)
+- [ ] **Carry-forwards:** integer `abs`/`min`/`max` (a real, separate feature); the transcendental
+      `std.math` functions (`exp`/`log`/`sin`/`cos`/`pow`/...), which need real SLEEF-style polynomial
+      approximation to meet PLAN §1.6's own accuracy tiers, not just a single hardware instruction; the
+      real `std.math` module namespace (today's bare builtin names are a deliberate stand-in); `round`/
+      `trunc` (not in `sema.py`'s own pre-existing `_UNARY_SAME_TYPE_BUILTINS` set, so out of this
+      checkpoint's scope on the same "match the existing design intent" reasoning that kept it to
+      exactly these six)
+- [ ] CI green on `main` for this checkpoint
+
 ## Next steps
 1. ~~Push `m5/isel-regalloc`, confirm CI is green, merge to `main`.~~ Done (merge commit `b51ee92`, CI
    green on `main`).
@@ -1019,17 +1069,18 @@ This checkpoint is backend-only: no `sema.py`/`lower.py`/`ir.py`/`interp.py` cha
     green on `main`).
 12. ~~M6 checkpoint 14: scalar `f32`/`f64` arithmetic, comparisons and conversions in the backend.~~
     Done (merge commit `8155692`, CI green on `main`).
-13. M6 checkpoint 15, next: `std.math`'s first real functions over checkpoint 14's new float backend --
-    `sqrt` first (a single correctly-rounded `sqrtsd`/`sqrtss` instruction, zero numerical-approximation
-    risk), `abs`/`min`/`max`/`floor`/`ceil`/`round`/`trunc` next (all single SSE4.1/SSE2 instructions
-    too). The genuinely transcendental functions (`exp`/`log`/`sin`/`cos`/`pow`/...) need real
-    polynomial-approximation work to meet PLAN §1.6's own accuracy tiers (SLEEF-style, <=1.0 ULP
-    accurate / <=3.5 ULP fast) and stay carried forward as their own, much larger piece. After that:
-    `_start` reading `argc`/`argv`/`envp`/auxv (PLAN §4.6 step 1), the prerequisite for vDSO
-    `clock_gettime` (`AT_SYSINFO_EHDR`) -- the remaining ELF dynamic-symbol lookup needed to actually
-    *use* the vDSO is a large, high-risk piece of its own, carried forward separately from this
-    plumbing step. `using { }` (swapping `ctx.alloc`) stays carried forward until a real Allocator
-    abstraction exists; a formal `10^8`-allocation benchmark run is also still open.
+13. ~~M6 checkpoint 15: `std.math`'s first functions -- `sqrt`/`abs`/`floor`/`ceil`/`min`/`max`.~~
+    Done locally (all 29 fixtures green, 9 new `objdump`-verified encoder golden cases), pending
+    push/CI/merge.
+14. M6 checkpoint 16, next: the genuinely transcendental `std.math` functions (`exp`/`log`/`sin`/`cos`/
+    `pow`/...) need real polynomial-approximation work to meet PLAN §1.6's own accuracy tiers (SLEEF-
+    style, <=1.0 ULP accurate / <=3.5 ULP fast) -- a much larger, separate undertaking than checkpoint
+    15's single-instruction functions. After that: `_start` reading `argc`/`argv`/`envp`/auxv (PLAN
+    §4.6 step 1), the prerequisite for vDSO `clock_gettime` (`AT_SYSINFO_EHDR`) -- the remaining ELF
+    dynamic-symbol lookup needed to actually *use* the vDSO is a large, high-risk piece of its own,
+    carried forward separately from this plumbing step. `using { }` (swapping `ctx.alloc`) stays
+    carried forward until a real Allocator abstraction exists; a formal `10^8`-allocation benchmark run
+    is also still open.
 
 ## Environment notes
 - **Development machine:** Windows 10 IoT Enterprise LTSC 2021.
@@ -1135,6 +1186,9 @@ This checkpoint is backend-only: no `sema.py`/`lower.py`/`ir.py`/`interp.py` cha
 | 2026-12-19 | `xorps`/`xorpd`'s own memory-operand form is never used for float negation (checkpoint 14) -- it requires a 16-byte-*aligned* address, which an arbitrary `.rodata` offset is not guaranteed to be, and a real run (not encoding review) caught the `#GP`/`SIGSEGV` this causes; the mask is always loaded into a scratch XMM register via the alignment-free `movs_load` first, then XORed register-to-register | encode.py, codegen.py |
 | 2026-12-19 | `uitofp`/`fptoui` (unsigned int <-> float conversions) are carried forward from checkpoint 14 -- x86-64 has no single-instruction unsigned form before AVX-512's `cvtusi2sd`, and the signed-comparison-and-branch software workaround is not worth building before `std.math`/anything else actually needs it | encode.py, codegen.py |
 | 2026-12-19 | `std.math`'s own functions are sequenced by instruction-level risk, not spec order: `sqrt`/`abs`/`min`/`max`/`floor`/`ceil`/`round`/`trunc` (each one correctly-rounded x86 instruction, zero approximation risk) come before the genuinely transcendental functions (`exp`/`log`/`sin`/`cos`/`pow`/...), which need real SLEEF-style polynomial approximation work to meet PLAN §1.6's own ULP accuracy tiers and are a much larger, separate undertaking | PLAN §1.6, §10.C |
+| 2026-12-19 | Checkpoint 15 scopes to exactly `sqrt`/`floor`/`ceil`/`abs`/`min`/`max` -- `sema.py`'s own pre-existing `_UNARY_SAME_TYPE_BUILTINS` set, unused until now -- rather than also adding `round`/`trunc`, which sema never anticipated; matching existing design intent over inventing additional builtins | sema.py, lower.py |
+| 2026-12-19 | `sqrt`/`floor`/`ceil`/`abs`/`min`/`max` are exposed as bare prelude-style builtins, not `math.sqrt(...)` -- the same scoping choice M5's atomics already made, since resolving `path.segment(...)` against a real module namespace (rather than only a struct static/enum variant, the only two cases `_check_call`'s `PathExpr` handling covers today) does not exist in the frontend yet | lower.py |
+| 2026-12-19 | Integer `abs`/`min`/`max` are carried forward from checkpoint 15 -- `sema.py`'s own type rule for these three builtins does not restrict the argument type to float, but this checkpoint's `lower.py` dispatch does (a lowering-stage restriction, not a type error), since an integer version needs real branch/`cmov` codegen, a genuinely separate feature from the float instructions this checkpoint adds | lower.py |
 
 ## Bugs found and fixed while writing M5 (kept here as a record, not in code comments, per RULE §9)
 - **`regalloc.py`'s two register pools silently shared physical registers without the allocator knowing
