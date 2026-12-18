@@ -17,7 +17,7 @@ _NOT_FOLDABLE = {
     "br", "cbr", "switch", "ret", "ret.err", "unreachable", "select", "musttail",
     "atomic.load", "atomic.store", "atomic.rmw.add", "atomic.rmw.sub", "atomic.cas", "fence", "syscall",
     "temp_bump", "temp_cursor_get", "temp_cursor_set", "temp_poison", "scope_enter", "scope_exit",
-    "heap_alloc", "heap_free", "str_addr",
+    "heap_alloc", "heap_free", "str_addr", "get_mxcsr", "set_mxcsr",
 }
 
 

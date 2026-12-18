@@ -91,6 +91,9 @@ class SSAFrame:
         # floats never enter regalloc.allocate's interval computation at all (see
         # SSAFuncCodegen's module docstring addendum), so they need their own slots here,
         # parallel to spill_offset rather than sharing it.
+        self.mxcsr_offset = None  # rbp-relative offset of an 8-byte [saved | scratch] pair,
+        # only when @denormal(fast|ieee) is present (M6 checkpoint 16) -- not tied to any
+        # one SSA value, so it is its own field rather than living in one of the dicts above.
 
     def _bump(self, size, align):
         self.cursor += size
@@ -106,6 +109,9 @@ class SSAFrame:
 
     def alloc_float_slot(self, value):
         self.float_slot_offset[id(value)] = self._bump(8, 8)
+
+    def alloc_mxcsr_slot(self):
+        self.mxcsr_offset = self._bump(8, 8)
 
     def frame_size(self):
         return (self.cursor + 15) // 16 * 16
@@ -131,6 +137,8 @@ def _build_frame(func, num_slots):
                 frame.alloc_alloca(instr)
             elif instr.ty is not None and instr.ty != "void" and _is_float_scalar(instr):
                 frame.alloc_float_slot(instr)
+    if func.attrs.get("denormal_mode") is not None:
+        frame.alloc_mxcsr_slot()
     return frame
 
 
@@ -333,14 +341,42 @@ def compile_function(func, mangled_name, rodata, name_map, regalloc_limit=None):
     param_moves = [(alloc[id(p)], regalloc.InReg(reg), 8)
                    for reg, p in zip(R.ARG_REGS, int_params)]
     cg._emit_moves(param_moves)
-    cg.epilogue_prefix = _epilogue_prefix_ops(callee_saved_used)
+    # `@denormal(fast|ieee)` (M6 checkpoint 16, attributes.md §4): save
+    # the caller's MXCSR, then set (`fast`) or clear (`ieee`) FTZ
+    # (bit 15) + DAZ (bit 6) -- `0x8040` -- in a scratch copy, loaded
+    # back via `ldmxcsr`. Placed after every parameter is already in
+    # its own home, since this also uses `rax` as scratch (free again
+    # by this point) and must run before the function body's own
+    # first instruction either way.
+    denormal_mode = func.attrs.get("denormal_mode")
+    if denormal_mode is not None:
+        off = frame.mxcsr_offset
+        cg.ops.append(("stmxcsr_mem", R.RBP, off))
+        cg.ops.append(("load", 4, R.RAX, R.RBP, off, False))
+        if denormal_mode == "fast":
+            cg.ops.append(("alu_imm", "or", 4, R.RAX, 0x8040))
+        else:  # "ieee"
+            cg.ops.append(("alu_imm", "and", 4, R.RAX, 0xFFFF7FBF))
+        cg.ops.append(("store", 4, R.RBP, off + 4, R.RAX))
+        cg.ops.append(("ldmxcsr_mem", R.RBP, off + 4))
+    cg.epilogue_prefix = _epilogue_prefix_ops(callee_saved_used, frame.mxcsr_offset)
     _patch_terminators_for_epilogue(cg)
     cg.emit_function_body()
     return naive.assemble_function(cg.ops)
 
 
-def _epilogue_prefix_ops(callee_saved_used):
-    return [("pop", reg) for reg in reversed(callee_saved_used)]
+def _epilogue_prefix_ops(callee_saved_used, mxcsr_offset=None):
+    """Spliced in before every `leave` (`_EpilogueOpsProxy`, below):
+    callee-saved register restores, plus (M6 checkpoint 16) restoring
+    the caller's own MXCSR when `@denormal` changed it on entry.
+    `ldmxcsr` touches no GP register and no flag, so its position
+    relative to the `pop`s is not load-bearing -- it only has to run
+    before `leave` tears down the frame `mxcsr_offset` is relative to."""
+    ops = []
+    if mxcsr_offset is not None:
+        ops.append(("ldmxcsr_mem", R.RBP, mxcsr_offset))
+    ops += [("pop", reg) for reg in reversed(callee_saved_used)]
+    return ops
 
 
 class _EpilogueOpsProxy(list):

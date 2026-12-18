@@ -1,10 +1,10 @@
 # AXP — Progress
 
-Last updated: 2026-12-19 (M6 checkpoint 15: `std.math`'s first functions -- sqrt/abs/floor/ceil/min/max)
+Last updated: 2026-12-19 (M6 checkpoint 16: `@denormal(fast|ieee)` and the MXCSR intrinsics)
 
 ## Current status
 - **Active milestone:** M6 — runtime + core std (Context, `r14` cold path, VM arena, `using`/`temp`/
-  `defer`, panic, `static`, constructors, debug allocator). M0 through M5 are done and merged. Fifteen
+  `defer`, panic, `static`, constructors, debug allocator). M0 through M5 are done and merged. Sixteen
   M6 checkpoints are done -- see the checkpoint sections below for each one's own detail, hand-
   verification (`strace`/`objdump` throughout) and carry-forwards:
   1. `static` module-level globals (a real third ELF `PT_LOAD`/`.data`/`.bss` segment)
@@ -27,6 +27,8 @@ Last updated: 2026-12-19 (M6 checkpoint 15: `std.math`'s first functions -- sqrt
       `std.math` itself needed before any function in it could be written
   15. `std.math`'s first real functions -- `sqrt`/`abs`/`floor`/`ceil`/`min`/`max`, each one
       correctly-rounded x86 instruction, exposed as bare prelude-style builtins
+  16. `@denormal(fast|ieee)` (a whole-function entry/exit MXCSR save-modify-restore, spliced into the
+      real SSA tier's own epilogue mechanism) and the `get_mxcsr`/`set_mxcsr` intrinsics
   See the M6 checklist below for what's next (the transcendental `std.math` functions, vDSO, `using`,
   `@denormal`).
 - **Target:** x86_64. The arm64 track is not started; it waits for x86_64 M9.
@@ -49,7 +51,7 @@ directly in AXP inside `compiler/`, never implemented in Python first.
 | M3 | AXP-IR, Braun SSA, verifier, interpreter | Done |
 | M4 | x86_64 encoder (base + SSE2 + VEX), relocation, ELF writer | Done |
 | M5 | ISel, two-address, linear scan, frame, AXP-ABI, atomics | Done (error unions, `select`, atomics, `become`, `syscall6`, struct-by-value params, and a real SSA linear-scan register allocator; merged, CI green on `main`) |
-| M6 | Runtime + core std, vDSO, debug allocator | In progress -- checkpoints 1-15 done (see "Current status" above); `using`/the transcendental `std.math` functions/vDSO/`@denormal` not started |
+| M6 | Runtime + core std, vDSO, debug allocator | In progress -- checkpoints 1-16 done (see "Current status" above); `using`/the transcendental `std.math` functions/vDSO not started |
 | M9 | Self-host (`axpc2 == axpc3`); `bootstrap/axpc0` frozen afterward | Not started -- moved up, right after M6 |
 | M7 | Core optimizer | Not started -- written in AXP inside `compiler/`, after M9 |
 | M8 | SIMD, EVEX, `.altinstructions`, `@cpu_dispatch` | Not started -- written in AXP inside `compiler/`, after M9 |
@@ -1042,6 +1044,58 @@ to do.
       exactly these six)
 - [x] CI green on `main` for this checkpoint (merge commit `895d2e4`)
 
+### M6, checkpoint 16: `@denormal(fast|ieee)` and the MXCSR intrinsics
+semantics.md §4: `@denormal(fast)` sets FTZ+DAZ in MXCSR on entry and restores the previous state on
+exit; `@denormal(ieee)` forces IEEE handling back on. Scoped to a whole *function* here -- the spec's
+own "or block" form needs a block to have a single well-defined entry/exit pair the way a function's
+prologue/epilogue already does, which a bare `{ }` does not, and is carried forward.
+- [x] `lower.py`'s `_check_lifecycle_attrs` (the same method checkpoint 8's `@constructor`/
+      `@destructor` already extended) now also reads `@denormal`, validating its one argument is a
+      bare `fast`/`ieee` identifier -- which parses as a one-segment `PathExpr`, the same shape
+      `@cpu_dispatch(avx512, ...)`'s own feature names already use, not a string or a `$`-prefixed
+      variable -- and records `attrs["denormal_mode"]` on the `ir.Function`, the same place
+      `err_type`/`constructor_prio` already live
+- [x] **Scoped to the real SSA/RegAlloc tier only.** `codegen_ssa.py`'s `compile_function` reserves an
+      extra 8-byte `[saved | scratch]` pair in the frame (`SSAFrame.mxcsr_offset`, parallel to
+      `spill_offset`/`float_slot_offset`, not tied to any one SSA value) and, once every parameter is
+      in its own home, emits `stmxcsr` (save) + `or`/`and` `0x8040` (FTZ bit 15 | DAZ bit 6) + `ldmxcsr`
+      (apply) -- then splices an `ldmxcsr` *restore* into the exact same `_epilogue_prefix_ops`/
+      `_EpilogueOpsProxy` mechanism checkpoint 5's callee-saved-register restores already use, so it
+      runs before every `leave` on every exit path. The naive tier's `compile_function` raises a clear
+      `CodegenError` for `@denormal` instead of miscompiling it -- harmless in practice, since nothing
+      in `tools/run_tests.py`'s own automated stages ever builds with `--naive-regalloc` (confirmed by
+      reading the stage implementations, not assumed)
+- [x] `encode.py`'s new `stmxcsr` is `ldmxcsr`'s own store form (`/3` instead of `/2`, otherwise
+      identical). 2 new golden cases, both confirmed against a real `objdump` disassembly
+- [x] `get_mxcsr()`/`set_mxcsr($v)` (bare prelude-style builtins, the same scoping choice checkpoint 15's
+      `std.math` functions already made) always round-trip through a throwaway stack scratch slot
+      (`sub rsp,16` / `stmxcsr`or`ldmxcsr [rsp]` / `add rsp,16`) rather than a value's own destination
+      directly: unlike a float value, `get_mxcsr`'s `i32` result is an ordinary GP value free to be
+      register-allocated, so it may have no stack slot of its own at all for `stmxcsr` to target
+- [x] `ir/interp.py` simulates the entire feature with a plain `machine.mxcsr` field (defaulting to
+      `0x1F80`, matching `_start`'s own real default) -- `run_function` saves/sets/restores it around a
+      `@denormal` function's own body in a `try`/`finally`, so the interpreter and native agree on
+      every `get_mxcsr()` observation a test can make, not just on ordinary arithmetic results
+- [x] Hand-verified via `objdump`, not just the fixture's own exit code: `with_fast`'s disassembly shows
+      `stmxcsr`/`or eax,0x8040`/`ldmxcsr` on entry and a spliced `ldmxcsr [rbp-8]` (the saved value)
+      right before `leave`, exactly as designed
+- [x] `tests/run/denormal.axp` (exit 15): all four checks pass -- the default before entering, the
+      modified value while inside a `@denormal(fast)` function, the restored default right after it
+      returns, and `set_mxcsr`'s own round trip. (An earlier draft of this fixture used decimal weights
+      1/10/100/1000 instead of 1/2/4/8 and appeared to fail at 87 instead of 1111 -- a pure exit-code-
+      truncation artifact of the test's own design, `1111 & 0xFF == 87`, not a bug in `@denormal` at
+      all; caught by checking each sub-value individually before concluding anything was wrong)
+- [x] Full regression: all 30 `tests/run/*.axp` fixtures pass under `ir-interp`/`native`/`repro`/
+      `regalloc-stress` (all four limits) on the real tier
+- [ ] **Carry-forwards:** `@denormal` on a `{ }` block (needs a real block-scoped entry/exit construct,
+      which does not exist); `@denormal` under `--naive-regalloc` (a clear error today, not silent
+      miscompilation); the compiler-driven hoisting semantics.md §4 describes ("the compiler places the
+      switch at the outermost attributed function or block, never inside a loop") -- not applicable yet
+      since nothing here ever places the switch anywhere *but* the function's own entry/exit; `cpu.
+      set_rounding`/`cpu.set_ftz_daz` (the two named convenience wrappers around `set_mxcsr`, PLAN
+      §1.8 -- `get_mxcsr`/`set_mxcsr` themselves are the two this checkpoint actually needed)
+- [ ] CI green on `main` for this checkpoint
+
 ## Next steps
 1. ~~Push `m5/isel-regalloc`, confirm CI is green, merge to `main`.~~ Done (merge commit `b51ee92`, CI
    green on `main`).
@@ -1071,7 +1125,10 @@ to do.
     Done (merge commit `8155692`, CI green on `main`).
 13. ~~M6 checkpoint 15: `std.math`'s first functions -- `sqrt`/`abs`/`floor`/`ceil`/`min`/`max`.~~
     Done (merge commit `895d2e4`, CI green on `main`).
-14. M6 checkpoint 16, next: the genuinely transcendental `std.math` functions (`exp`/`log`/`sin`/`cos`/
+14. ~~M6 checkpoint 16: `@denormal(fast|ieee)` and the `get_mxcsr`/`set_mxcsr` intrinsics.~~ Done
+    locally (all 30 fixtures green on the real tier, 2 new `objdump`-verified encoder golden cases),
+    pending push/CI/merge.
+15. M6 checkpoint 17, next: the genuinely transcendental `std.math` functions (`exp`/`log`/`sin`/`cos`/
     `pow`/...) need real polynomial-approximation work to meet PLAN §1.6's own accuracy tiers (SLEEF-
     style, <=1.0 ULP accurate / <=3.5 ULP fast) -- a much larger, separate undertaking than checkpoint
     15's single-instruction functions. After that: `_start` reading `argc`/`argv`/`envp`/auxv (PLAN
@@ -1188,6 +1245,9 @@ to do.
 | 2026-12-19 | Checkpoint 15 scopes to exactly `sqrt`/`floor`/`ceil`/`abs`/`min`/`max` -- `sema.py`'s own pre-existing `_UNARY_SAME_TYPE_BUILTINS` set, unused until now -- rather than also adding `round`/`trunc`, which sema never anticipated; matching existing design intent over inventing additional builtins | sema.py, lower.py |
 | 2026-12-19 | `sqrt`/`floor`/`ceil`/`abs`/`min`/`max` are exposed as bare prelude-style builtins, not `math.sqrt(...)` -- the same scoping choice M5's atomics already made, since resolving `path.segment(...)` against a real module namespace (rather than only a struct static/enum variant, the only two cases `_check_call`'s `PathExpr` handling covers today) does not exist in the frontend yet | lower.py |
 | 2026-12-19 | Integer `abs`/`min`/`max` are carried forward from checkpoint 15 -- `sema.py`'s own type rule for these three builtins does not restrict the argument type to float, but this checkpoint's `lower.py` dispatch does (a lowering-stage restriction, not a type error), since an integer version needs real branch/`cmov` codegen, a genuinely separate feature from the float instructions this checkpoint adds | lower.py |
+| 2026-12-19 | `@denormal(fast\|ieee)` (checkpoint 16) is scoped to a whole function, never a `{ }` block -- semantics.md §4's "or block" form needs a block to have a single well-defined entry/exit pair the way a function's own prologue/epilogue already does, which a bare block does not | semantics.md §4, lower.py |
+| 2026-12-19 | `@denormal` is real on the SSA/RegAlloc tier only; the naive tier raises a clear `CodegenError` instead of silently miscompiling it -- confirmed, by reading `tools/run_tests.py`'s own stage implementations rather than assuming, that no automated stage ever builds with `--naive-regalloc` | codegen.py, tools/run_tests.py |
+| 2026-12-19 | `get_mxcsr`/`set_mxcsr` always round-trip through a throwaway stack scratch slot rather than a value's own destination directly -- unlike a float value (always stack-resident by design, checkpoint 14), an ordinary `i32` GP value may be register-allocated with no stack slot at all for `stmxcsr` to target | codegen.py |
 
 ## Bugs found and fixed while writing M5 (kept here as a record, not in code comments, per RULE §9)
 - **`regalloc.py`'s two register pools silently shared physical registers without the allocator knowing
