@@ -866,7 +866,7 @@ argument), `lower_expr` had no case for `ast.StringLit` at all and raised `Lower
       `lower_expr`'s generic dispatch, which is enough for `syscall6` and similar call sites, not a
       general `string`/`zstring` type with its own operations (`std.fmt`, M6+ per `_lower_print`'s own
       docstring, still not built)
-- [ ] CI green on `main` for this checkpoint
+- [x] CI green on `main` for this checkpoint (merge commit `033d47f`)
 
 ## Next steps
 1. ~~Push `m5/isel-regalloc`, confirm CI is green, merge to `main`.~~ Done (merge commit `b51ee92`, CI
@@ -887,8 +887,8 @@ argument), `lower_expr` had no case for `ast.StringLit` at all and raised `Lower
 8. ~~M6 checkpoint 10: a real size-classed free-list front end for `std.mem.Heap`.~~ Done (merge commit
    `44151e8`, CI green on `main`).
 9. ~~M6 checkpoint 11: string literals as ordinary pointer-valued expressions (`str_addr`),
-   satisfying the "`openat` takes a literal without copying" Done-criterion.~~ Done locally (all 24
-   fixtures green, hand-verified via `objdump` for the real `openat` case), pending push/CI/merge.
+   satisfying the "`openat` takes a literal without copying" Done-criterion.~~ Done (merge commit
+   `033d47f`, CI green on `main`).
 10. M6 checkpoint 12, next: `_start` reading `argc`/`argv`/`envp`/auxv (PLAN §4.6 step 1), the
     prerequisite for vDSO `clock_gettime` (`AT_SYSINFO_EHDR`) -- the remaining ELF dynamic-symbol
     lookup needed to actually *use* the vDSO is a large, high-risk piece of its own, carried forward
