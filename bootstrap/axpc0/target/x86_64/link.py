@@ -162,111 +162,216 @@ HEAP_SLOT_SIZE = 24  # ptr(8) + size(8) + alive(8), scanned linearly -- see the 
 HEAP_TABLE_BYTES = HEAP_TABLE_SLOTS * HEAP_SLOT_SIZE
 _MAP_PRIVATE_ANON = 0x02 | 0x20  # MAP_PRIVATE | MAP_ANONYMOUS (no NORESERVE: these pages are meant to be used)
 
+# M6 checkpoint 10: the size-classed front end over checkpoint 7's raw
+# page allocator (now the *large-request fallback* memory.md §6 always
+# said it would be). `CLASS_SIZES` is a small, honestly-scoped subset
+# of PLAN §2's own ~48 classes up to 32 KiB -- the free-list/refill
+# *mechanism* is the real, tested thing this checkpoint adds; covering
+# every class PLAN eventually wants is a straightforward, larger table
+# to carry forward, not a different architecture.
+CLASS_SIZES = (32, 128, 512)
+NUM_CLASSES = len(CLASS_SIZES)
+HEAP_HEADER_SIZE = 16  # [0]=class index while alive / HEAP_FREED_MARK once freed, [8]=next-free-block pointer
+HEAP_CHUNK_SIZE = 0x10000  # 64 KiB -- memory.md §6's own "pages of 64 KiB"
+HEAP_FREED_MARK = NUM_CLASSES  # any header value >= this is "not a live small-class block"
+HEAP_LARGE_SENTINEL = 0xFFFFFFFFFFFFFFFF
+FREE_LIST_NAME = "__free_list"  # NUM_CLASSES * 8 bytes in .bss, one head pointer per class
+
 
 def _heap_alloc_ops(rodata):
-    """`__axp_heap_alloc(rdi=size) -> rax=ptr` (memory.md §6/§7): the
-    M6 single-thread `Heap`'s backing allocator for `alloc(...)` --
-    scoped all the way down to a raw per-request `mmap`, rounded up to
-    a whole page, with no size classes yet (PLAN §2's own ~48-class
-    design is carried forward to a later checkpoint). The linear scan
-    for a free slot in `__heap_table` is this checkpoint's debug-
-    allocator side table (memory.md §8), not a performance path --
-    `HEAP_TABLE_SLOTS` is a small, fixed, honestly-scoped cap, not a
-    growable/hashed table."""
-    scan_lbl = "__axp_heap_alloc$scan"
-    found_lbl = "__axp_heap_alloc$found"
-    full_lbl = "__axp_heap_alloc$full"
-    msg = b"heap: allocation table exhausted\n"
-    msg_label = rodata.intern(msg)
+    """`__axp_heap_alloc(rdi=size) -> rax=ptr` (memory.md §6/§7): a
+    classic free-list allocator for `CLASS_SIZES`'s few small classes
+    (no syscall on the fast path -- pop the class's own free list),
+    falling through to checkpoint 7's raw per-request `mmap` for
+    anything larger. Every block, small or large, carries a
+    `HEAP_HEADER_SIZE`-byte header right before the pointer handed
+    back to AXP source, which is what lets `free` tell the two kinds
+    apart without guessing."""
+    free_list_label = codegen.global_label(FREE_LIST_NAME)
     table_label = codegen.global_label(HEAP_TABLE_NAME)
-    return [
-        ("mov_rr", 8, R.RAX, R.RDI),
+    full_msg = b"heap: allocation table exhausted\n"
+    full_msg_label = rodata.intern(full_msg)
+
+    ops = [("mov_rr", 8, R.RAX, R.RDI)]
+    class_labels = []
+    for size in CLASS_SIZES:
+        lbl = "__axp_heap_alloc$class{}".format(size)
+        class_labels.append(lbl)
+        ops.append(("alu_imm", "cmp", 8, R.RAX, size))
+        ops.append(("jcc", "be", lbl))
+    ops.append(("jmp", "__axp_heap_alloc$large"))
+    for i, (size, lbl) in enumerate(zip(CLASS_SIZES, class_labels)):
+        ops.append(("label", lbl))
+        ops.append(("mov_imm", R.R9, i))                         # r9 = class index
+        ops.append(("mov_imm", R.R8, HEAP_HEADER_SIZE + size))    # r8 = this class's own block size
+        ops.append(("jmp", "__axp_heap_alloc$common"))
+
+    ops += [
+        # r9 = class index, r8 = block size (both set by whichever
+        # class-N branch above jumped here; both survive the `refill`
+        # path below via the stack, so jumping back here after a
+        # refill still has them correct).
+        ("label", "__axp_heap_alloc$common"),
+        ("lea_rip", R.R11, free_list_label),
+        ("mov_rr", 8, R.RDX, R.R9),
+        ("mov_imm", R.RCX, 3),
+        ("shift", "shl", 8, R.RDX),                                 # rdx = class index * 8 (pointer size)
+        ("alu", "add", 8, R.R11, R.RDX),                              # r11 = &free_list[class]
+        ("load", 8, R.RAX, R.R11, 0, False),
+        ("alu_imm", "cmp", 8, R.RAX, 0),
+        ("jcc", "e", "__axp_heap_alloc$refill"),
+        ("load", 8, R.RDX, R.RAX, 8, False),                           # this block's own "next free" field
+        ("store", 8, R.R11, 0, R.RDX),                                   # free_list[class] = next
+        ("jmp", "__axp_heap_alloc$got"),
+
+        ("label", "__axp_heap_alloc$refill"),
+        # `mmap` clobbers rax/rcx/r11; r8/r9/r11 must all survive it.
+        ("alu_imm", "sub", 8, R.RSP, 32),
+        ("store", 8, R.RSP, 0, R.R8),
+        ("store", 8, R.RSP, 8, R.R9),
+        ("store", 8, R.RSP, 16, R.R11),
+        ("mov_imm", R.RDI, 0),
+        ("mov_imm", R.RSI, HEAP_CHUNK_SIZE),
+        ("mov_imm", R.RDX, 3),
+        ("mov_imm", R.R10, _MAP_PRIVATE_ANON),
+        ("mov_imm", R.R8, 0xFFFFFFFFFFFFFFFF),
+        ("mov_imm", R.R9, 0),
+        ("mov_imm", R.RAX, 9),
+        ("syscall",),
+        ("load", 8, R.R8, R.RSP, 0, False),
+        ("load", 8, R.R9, R.RSP, 8, False),
+        ("load", 8, R.R11, R.RSP, 16, False),
+        ("alu_imm", "add", 8, R.RSP, 32),
+        ("mov_rr", 8, R.RCX, R.RAX),               # rcx = carve cursor, starts at the new chunk's base
+        ("mov_imm", R.RDX, HEAP_CHUNK_SIZE),         # rdx = bytes remaining to carve
+        ("label", "__axp_heap_alloc$carve"),
+        ("alu", "cmp", 8, R.RDX, R.R8),
+        ("jcc", "b", "__axp_heap_alloc$common"),       # not enough left for another block -- retry the pop above
+        ("load", 8, R.RAX, R.R11, 0, False),             # rax = current free_list[class] head
+        ("store", 8, R.RCX, 8, R.RAX),                     # this new block's "next free" field = old head
+        ("store", 8, R.R11, 0, R.RCX),                       # free_list[class] = this new block
+        ("alu", "sub", 8, R.RDX, R.R8),
+        ("alu", "add", 8, R.RCX, R.R8),
+        ("jmp", "__axp_heap_alloc$carve"),
+
+        ("label", "__axp_heap_alloc$got"),
+        ("store", 8, R.RAX, 0, R.R9),                 # header = this class's own index (marks it alive)
+        ("alu_imm", "add", 8, R.RAX, HEAP_HEADER_SIZE),
+        ("ret",),
+
+        ("label", "__axp_heap_alloc$large"),
+        # rax still holds the original `size` argument -- the classify
+        # chain above only ever reads it (`cmp`), never writes it.
+        ("alu_imm", "add", 8, R.RAX, HEAP_HEADER_SIZE),
         ("alu_imm", "add", 8, R.RAX, 4095),
-        ("alu_imm", "and", 8, R.RAX, -4096),          # rax = size rounded up to a page
+        ("alu_imm", "and", 8, R.RAX, -4096),              # rax = (header + size) rounded up to a page
         ("alu_imm", "sub", 8, R.RSP, 16),
-        ("store", 8, R.RSP, 0, R.RAX),                  # stash the rounded size -- `syscall` leaves no
-                                                           # caller-saved register free to hold it otherwise
+        ("store", 8, R.RSP, 0, R.RAX),
         ("mov_rr", 8, R.RSI, R.RAX),
         ("mov_imm", R.RDI, 0),
-        ("mov_imm", R.RDX, 3),                             # PROT_READ | PROT_WRITE
+        ("mov_imm", R.RDX, 3),
         ("mov_imm", R.R10, _MAP_PRIVATE_ANON),
-        ("mov_imm", R.R8, 0xFFFFFFFFFFFFFFFF),                # fd = -1
+        ("mov_imm", R.R8, 0xFFFFFFFFFFFFFFFF),
         ("mov_imm", R.R9, 0),
-        ("mov_imm", R.RAX, 9),                                  # SYS_mmap
-        ("syscall",),                                             # rax = base (mmap failure is a carry-forward:
-                                                                      # not checked here, see the decision log)
+        ("mov_imm", R.RAX, 9),
+        ("syscall",),                                        # rax = mmap base (mmap failure is a carry-forward)
         ("load", 8, R.RCX, R.RSP, 0, False),
         ("alu_imm", "add", 8, R.RSP, 16),
         ("lea_rip", R.R11, table_label),
         ("mov_imm", R.R8, 0),
-        ("label", scan_lbl),
+        ("label", "__axp_heap_alloc$scan"),
         ("alu_imm", "cmp", 8, R.R8, HEAP_TABLE_BYTES),
-        ("jcc", "ae", full_lbl),
+        ("jcc", "ae", "__axp_heap_alloc$full"),
         ("mov_rr", 8, R.R9, R.R11),
         ("alu", "add", 8, R.R9, R.R8),
-        ("load", 8, R.RDX, R.R9, 16, False),              # this slot's own "alive" field
+        ("load", 8, R.RDX, R.R9, 16, False),
         ("alu_imm", "cmp", 8, R.RDX, 0),
-        ("jcc", "e", found_lbl),
+        ("jcc", "e", "__axp_heap_alloc$found"),
         ("alu_imm", "add", 8, R.R8, HEAP_SLOT_SIZE),
-        ("jmp", scan_lbl),
-        ("label", found_lbl),
-        ("store", 8, R.R9, 0, R.RAX),                        # slot.ptr = the mmap'd base (the result)
-        ("store", 8, R.R9, 8, R.RCX),                          # slot.size = rounded size (`free` needs it for munmap)
+        ("jmp", "__axp_heap_alloc$scan"),
+        ("label", "__axp_heap_alloc$found"),
+        ("store", 8, R.R9, 0, R.RAX),                   # slot.ptr = the mmap'd base
+        ("store", 8, R.R9, 8, R.RCX),                     # slot.size = rounded (header + size)
         ("mov_imm", R.RDX, 1),
-        ("store", 8, R.R9, 16, R.RDX),                          # slot.alive = 1
+        ("store", 8, R.R9, 16, R.RDX),                     # slot.alive = 1
+        ("mov_imm", R.RDX, HEAP_LARGE_SENTINEL),
+        ("store", 8, R.RAX, 0, R.RDX),                       # header = "this is a large block"
+        ("alu_imm", "add", 8, R.RAX, HEAP_HEADER_SIZE),
         ("ret",),
-        ("label", full_lbl),
-        # `call` requires 16-byte alignment (abi.md §3); entry rsp%16
-        # is 8 here (an ordinary callee's own, untouched by the
-        # sub/add rsp,16 pair above, which nets to zero) -- no `push
-        # rbp` prologue exists in this leaf helper to fix it the way
-        # an ordinary AXP function body's frame already does.
-        ("alu_imm", "sub", 8, R.RSP, 8),
-        ("lea_rip", R.RDI, msg_label),
-        ("mov_imm", R.RSI, len(msg)),
+        ("label", "__axp_heap_alloc$full"),
+        ("alu_imm", "sub", 8, R.RSP, 8),  # restores 16-byte alignment for `call` (abi.md §3), as in checkpoint 7
+        ("lea_rip", R.RDI, full_msg_label),
+        ("mov_imm", R.RSI, len(full_msg)),
         ("call", codegen.PANIC_NAME),
     ]
+    return ops
 
 
 def _heap_free_ops(rodata):
-    """`__axp_heap_free(rdi=ptr) -> void` (memory.md §8): the other
-    half of checkpoint 7's debug allocator -- a linear scan of
-    `__heap_table` for a slot whose own `ptr` field matches exactly.
-    Not found at all, or found but already `alive == 0`, are both
-    "a stale or duplicate pointer" (memory.md §8's own wording covers
-    both; this round does not need two different messages to satisfy
-    it) and both trap via `__axp_panic` rather than return."""
-    scan_lbl = "__axp_heap_free$scan"
-    next_lbl = "__axp_heap_free$next"
-    bad_lbl = "__axp_heap_free$invalid"
+    """`__axp_heap_free(rdi=ptr) -> void` (memory.md §8): checks the
+    `__heap_table` *first*, by address value only (never dereferencing
+    `ptr` itself) -- safe even when `ptr` names a large block already
+    `munmap`'d, which checkpoint 7's own double-free trap always
+    relied on (comparing addresses in `__heap_table`, itself always-
+    mapped `.bss`, never needed to touch the freed memory). Only once
+    nothing in the table matches does it fall through to reading the
+    small-class header at `ptr - HEAP_HEADER_SIZE` -- safe precisely
+    because a small block is never `munmap`'d, so that memory is
+    always valid to read. A header value that is neither a live
+    small-class index nor a match in the table is "a stale or
+    duplicate pointer" (memory.md §8's own wording covers both one
+    message's worth)."""
+    free_list_label = codegen.global_label(FREE_LIST_NAME)
+    table_label = codegen.global_label(HEAP_TABLE_NAME)
     msg = b"heap: invalid or double free\n"
     msg_label = rodata.intern(msg)
-    table_label = codegen.global_label(HEAP_TABLE_NAME)
     return [
+        ("mov_rr", 8, R.R10, R.RDI),
+        ("alu_imm", "sub", 8, R.R10, HEAP_HEADER_SIZE),  # r10 = block base (works for either kind)
         ("lea_rip", R.R11, table_label),
         ("mov_imm", R.R8, 0),
-        ("label", scan_lbl),
+        ("label", "__axp_heap_free$scan"),
         ("alu_imm", "cmp", 8, R.R8, HEAP_TABLE_BYTES),
-        ("jcc", "ae", bad_lbl),
+        ("jcc", "ae", "__axp_heap_free$notfound"),
         ("mov_rr", 8, R.R9, R.R11),
         ("alu", "add", 8, R.R9, R.R8),
         ("load", 8, R.RDX, R.R9, 0, False),
-        ("alu", "cmp", 8, R.RDX, R.RDI),
-        ("jcc", "ne", next_lbl),
+        ("alu", "cmp", 8, R.RDX, R.R10),
+        ("jcc", "ne", "__axp_heap_free$next"),
+        # found in the table -- this is, or was, a large block
         ("load", 8, R.RDX, R.R9, 16, False),
         ("alu_imm", "cmp", 8, R.RDX, 0),
-        ("jcc", "e", bad_lbl),                            # matched but already dead -- double free
+        ("jcc", "e", "__axp_heap_free$bad"),               # found but already dead -- double free
         ("mov_imm", R.RDX, 0),
-        ("store", 8, R.R9, 16, R.RDX),                      # slot.alive = 0
-        ("load", 8, R.RSI, R.R9, 8, False),                   # rsi = this block's own size, for munmap
-        ("mov_imm", R.RAX, 11),                                 # SYS_munmap
+        ("store", 8, R.R9, 16, R.RDX),                       # slot.alive = 0
+        ("load", 8, R.RSI, R.R9, 8, False),                    # rsi = this block's own (rounded) size
+        ("mov_rr", 8, R.RDI, R.R10),
+        ("mov_imm", R.RAX, 11),                                  # SYS_munmap
         ("syscall",),
         ("ret",),
-        ("label", next_lbl),
+        ("label", "__axp_heap_free$next"),
         ("alu_imm", "add", 8, R.R8, HEAP_SLOT_SIZE),
-        ("jmp", scan_lbl),
-        ("label", bad_lbl),
-        ("alu_imm", "sub", 8, R.RSP, 8),  # see _heap_alloc_ops's matching comment: fixes `call`'s 16-byte alignment
+        ("jmp", "__axp_heap_free$scan"),
+        ("label", "__axp_heap_free$notfound"),
+        # not a large block at all -- safe to read its header, since a
+        # small-class block is never `munmap`'d
+        ("load", 8, R.RAX, R.R10, 0, False),
+        ("alu_imm", "cmp", 8, R.RAX, NUM_CLASSES),
+        ("jcc", "ae", "__axp_heap_free$bad"),             # not a live class index (covers HEAP_FREED_MARK too)
+        ("mov_rr", 8, R.R9, R.RAX),                          # r9 = class index
+        ("lea_rip", R.R11, free_list_label),
+        ("mov_rr", 8, R.RDX, R.R9),
+        ("mov_imm", R.RCX, 3),
+        ("shift", "shl", 8, R.RDX),
+        ("alu", "add", 8, R.R11, R.RDX),                       # r11 = &free_list[class]
+        ("load", 8, R.RDX, R.R11, 0, False),                     # rdx = current head
+        ("store", 8, R.R10, 8, R.RDX),                             # this block's "next free" field = old head
+        ("mov_imm", R.RDX, HEAP_FREED_MARK),
+        ("store", 8, R.R10, 0, R.RDX),                               # header = "freed" (a second free is now caught)
+        ("store", 8, R.R11, 0, R.R10),                                 # free_list[class] = this block
+        ("ret",),
+        ("label", "__axp_heap_free$bad"),
+        ("alu_imm", "sub", 8, R.RSP, 8),
         ("lea_rip", R.RDI, msg_label),
         ("mov_imm", R.RSI, len(msg)),
         ("call", codegen.PANIC_NAME),
@@ -480,6 +585,11 @@ def link_module(ir_module, module_path, regalloc_limit=None, naive=False):
     # this can never collide with a real `static` global.
     global_addr[HEAP_TABLE_NAME] = data_vaddr + data_cursor + bss_cursor
     bss_cursor += HEAP_TABLE_BYTES
+    # The free-list heads (checkpoint 10's size-classed front end) are
+    # reserved the same way -- one 8-byte, always-NULL-initialized
+    # pointer per class, `NUM_CLASSES * 8` bytes total.
+    global_addr[FREE_LIST_NAME] = data_vaddr + data_cursor + bss_cursor
+    bss_cursor += NUM_CLASSES * 8
     bss_size = bss_cursor
     # `_start` sits at text offset 0 (`func_offset[START_NAME] == 0`),
     # so `r15_imm_offset` is already the right offset into `text`

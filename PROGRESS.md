@@ -1,10 +1,10 @@
 # AXP — Progress
 
-Last updated: 2026-12-18 (M6 checkpoint 9: MXCSR default in `_start`)
+Last updated: 2026-12-18 (M6 checkpoint 10: size-classed `Heap` front end over the page allocator)
 
 ## Current status
 - **Active milestone:** M6 — runtime + core std (Context, `r14` cold path, VM arena, `using`/`temp`/
-  `defer`, panic, `static`, constructors, debug allocator). M0 through M5 are done and merged. Nine M6
+  `defer`, panic, `static`, constructors, debug allocator). M0 through M5 are done and merged. Ten M6
   checkpoints are done: `static` module-level globals (a real third `PT_LOAD`/`.data`/`.bss` ELF
   segment); Context (`r15`)/`r14`'s lazy-commit bump allocator/VM arena -- a real `mmap`+`mprotect`
   mechanism, hand-verified against `strace`; `temp { }` blocks; the scope-stack cleanup machinery
@@ -16,10 +16,12 @@ Last updated: 2026-12-18 (M6 checkpoint 9: MXCSR default in `_start`)
   traps a double or invalid `free` (PLAN's own M6 "Done when": "debug catches double-free"), hand-
   verified against `strace` and `objdump`; `@constructor(prio)`/`@destructor(prio)` -- `_start`'s
   own steps 5 and 7 (PLAN §4.6), hand-verified via `objdump` to call in the right order around `main`
-  with its return value kept intact across the destructor calls; and `_start`'s own step 3, setting
+  with its return value kept intact across the destructor calls; `_start`'s own step 3, setting
   MXCSR to `0x1F80` (abi.md §1.8) via a new `ldmxcsr` encoder instruction, hand-verified against
-  `objdump`. See the M6 checklist below for what's next (`using`, the mimalloc-style size-classed
-  `Heap` itself, `std.math`, vDSO, `@denormal`).
+  `objdump`; and a real size-classed free-list front end (`std.mem.Heap`'s own fast path, memory.md
+  §6) over checkpoint 7's page allocator -- no syscall on the fast path, hand-verified via `strace` to
+  make exactly one `mmap` per 64 KiB refill and none at all on an ordinary free. See the M6 checklist
+  below for what's next (`using`, the full ~48-class table, `std.math`, vDSO, `@denormal`).
 - **Target:** x86_64. The arm64 track is not started; it waits for x86_64 M9.
 - **Branch:** `main` (`m5/isel-regalloc` merged `--no-ff`, CI green); this round is on `m6/runtime`.
 - **Build order change (2026-12-17):** M9 (self-host) now runs right after M6, ahead of M7/M8 -- see
@@ -40,7 +42,7 @@ directly in AXP inside `compiler/`, never implemented in Python first.
 | M3 | AXP-IR, Braun SSA, verifier, interpreter | Done |
 | M4 | x86_64 encoder (base + SSE2 + VEX), relocation, ELF writer | Done |
 | M5 | ISel, two-address, linear scan, frame, AXP-ABI, atomics | Done (error unions, `select`, atomics, `become`, `syscall6`, struct-by-value params, and a real SSA linear-scan register allocator; merged, CI green on `main`) |
-| M6 | Runtime + core std, vDSO, debug allocator | In progress -- checkpoints 1 (`static` globals), 2 (Context/`r14`/VM arena), 3 (`temp { }`), 4 (`defer`, scope-stack cleanup), 5 (`panic`), 6 (debug-mode `temp { }` poisoning), 7 (`alloc`/`free`, double-free trap), 8 (`@constructor`/`@destructor`) and 9 (MXCSR default) done; `using`/the size-classed `Heap`/`std.math`/vDSO/`@denormal` not started |
+| M6 | Runtime + core std, vDSO, debug allocator | In progress -- checkpoints 1 (`static` globals), 2 (Context/`r14`/VM arena), 3 (`temp { }`), 4 (`defer`, scope-stack cleanup), 5 (`panic`), 6 (debug-mode `temp { }` poisoning), 7 (`alloc`/`free`, double-free trap), 8 (`@constructor`/`@destructor`), 9 (MXCSR default) and 10 (size-classed `Heap` front end) done; `using`/the full ~48-class table/`std.math`/vDSO/`@denormal` not started |
 | M9 | Self-host (`axpc2 == axpc3`); `bootstrap/axpc0` frozen afterward | Not started -- moved up, right after M6 |
 | M7 | Core optimizer | Not started -- written in AXP inside `compiler/`, after M9 |
 | M8 | SIMD, EVEX, `.altinstructions`, `@cpu_dispatch` | Not started -- written in AXP inside `compiler/`, after M9 |
@@ -766,6 +768,59 @@ save/restore-on-entry-and-exit machinery or the `cpu.get_mxcsr`/`cpu.set_mxcsr`/
       vacuously true today since nothing changes them yet, not an enforced invariant
 - [x] CI green on `main` for this checkpoint (merge commit `565b2d0`)
 
+### M6, checkpoint 10: a real size-classed front end for `std.mem.Heap`
+Checkpoint 7's raw per-request `mmap`/`munmap` page allocator becomes what memory.md §6 always said it
+would be -- `Heap`'s own *large-request fallback* -- now that a real free-list front end sits in front
+of it for small, common sizes, with no syscall on its fast path at all (the actual point of having a
+`Heap` instead of just a page allocator everywhere).
+- [x] `link.py`'s `__axp_heap_alloc`/`__axp_heap_free` (the exact same two symbols and calling
+      convention `alloc`/`free` already call through -- no `sema.py`/`lower.py`/`ir.py`/`codegen.py`/
+      `interp.py` change needed anywhere) now classify `size` against `CLASS_SIZES = (32, 128, 512)`
+      -- a small, honestly-scoped subset of PLAN §2's own ~48 classes up to 32 KiB. Anything larger
+      falls straight through to the unchanged large-object path (mmap/`__heap_table`/munmap)
+- [x] Every block, small or large, carries a 16-byte header right before the pointer handed back to
+      AXP source: `[0]` is the class index while alive (or `HEAP_FREED_MARK` once freed) for a small
+      block, or `HEAP_LARGE_SENTINEL` for a large one; `[8]` is the "next free block" link while a
+      small block sits on its class's free list. This is what lets `free` tell the two kinds apart
+      without guessing, and without ever needing to dereference memory that might already be `munmap`'d
+      (see the next bullet)
+- [x] **Fast path (both directions, no syscall):** `alloc` pops `free_list[class]`'s head; `free`
+      pushes the freed block back onto it, after first scanning `__heap_table` *by address value only*
+      -- checkpoint 7's own double-free trap already never dereferenced the freed pointer itself, only
+      compared addresses against the always-mapped `.bss` table, which is exactly what makes it safe to
+      run before knowing whether `ptr` is even a small block at all. Only once nothing in the table
+      matches does `free` read the small-class header, safe precisely because a small block is never
+      returned to the OS in this round (a documented carry-forward, not an oversight)
+- [x] **Cold path (refill):** when a class's free list is empty, one `mmap` of a 64 KiB chunk
+      (memory.md §6's own "pages of 64 KiB") is carved into equal blocks and linked onto that class's
+      free list in a simple loop (no `idiv`: the carve loop just subtracts each block's own size from a
+      running remaining-bytes counter), then control jumps back to retry the ordinary pop -- which
+      always succeeds, since one 64 KiB chunk holds many blocks of any of these three classes
+- [x] Small blocks also get real double-free protection now, not just large ones: a block's header is
+      overwritten with `HEAP_FREED_MARK` on free (distinct from every live class index), so a second
+      `free` of the same small pointer is caught by the same header check that routes it, rather than
+      silently corrupting the free list or handing the same pointer out twice
+- [x] Hand-verified against `strace`, not just exit codes: `tests/run/heap_alloc_free.axp` (a 12-byte
+      struct, class 32) now shows exactly one `mmap(..., 65536, ...)` for the chunk refill and **no**
+      `munmap` at all; the new `tests/run/heap_large.axp` (520 bytes, over every class) shows exactly
+      one `mmap(..., 4096, ...)` and a matching `munmap` on `free` -- proving both paths are actually
+      taken, not just asserted. `objdump` confirms `__axp_heap_alloc`'s disassembly matches the classify
+      chain, free-list pop, refill, and carve loop exactly as designed
+- [x] `tests/run/heap_large.axp` (exit 33): a 65-field, 520-byte struct -- bigger than every size class
+      -- allocated, read back (first and last field), and freed, exercising the large-object path
+      through the *same* `alloc`/`free` entry points the small classes use
+- [x] Full regression: all 23 `tests/run/*.axp` fixtures pass under `ir-interp`/`native`/`repro`/
+      `regalloc-stress` (all four limits) -- `tests/run/heap_double_free.axp` (a small-class pointer)
+      still traps correctly, now via the header check rather than the table
+- [ ] **Carry-forwards:** the full ~48-class table up to 32 KiB (three classes prove the mechanism,
+      not the coverage); small blocks are never returned to the OS (no `madvise(MADV_DONTNEED)`/
+      `munmap` for an emptied 64 KiB chunk -- an M12-era "transfer cache" concern per memory.md §6's own
+      milestone split); per-thread heaps/remote free/transfer cache (M12, single-thread only here, as
+      PLAN itself schedules); a formal, CI-gated `10^8`-allocation benchmark (the Done-criterion's own
+      wording) -- this checkpoint makes the *mechanism* capable of sustaining it (no syscall on the fast
+      path), but wiring an actual benchmark run into `tools/bench.py` is separate, not yet done
+- [ ] CI green on `main` for this checkpoint
+
 ## Next steps
 1. ~~Push `m5/isel-regalloc`, confirm CI is green, merge to `main`.~~ Done (merge commit `b51ee92`, CI
    green on `main`).
@@ -782,12 +837,13 @@ save/restore-on-entry-and-exit machinery or the `cpu.get_mxcsr`/`cpu.set_mxcsr`/
    green on `main`).
 7. ~~M6 checkpoint 9: MXCSR default (`0x1F80`) set in `_start`.~~ Done (merge commit `565b2d0`, CI
    green on `main`).
-8. M6 checkpoint 10, next: the mimalloc-style size-classed `Heap` itself (PLAN §2's ~48 classes, 64 KiB
-   pages from 4 MiB segments) over checkpoint 7's `PageAllocator` as its large-request fallback -- the
-   `10^8 allocations` Done-criterion is a benchmark against this, not against the raw page allocator
-   alone -- then vDSO `clock_gettime` (needs `_start` to read `argc`/`argv`/`envp`/auxv first, for
-   `AT_SYSINFO_EHDR`), `std.math`, and `@denormal`. `using { }` (swapping `ctx.alloc`) stays carried
-   forward until a real Allocator abstraction exists.
+8. ~~M6 checkpoint 10: a real size-classed free-list front end for `std.mem.Heap`.~~ Done locally (all
+   23 fixtures green under every stage, hand-verified via `strace`/`objdump`), pending push/CI/merge.
+9. M6 checkpoint 11, next: `_start` reading `argc`/`argv`/`envp`/auxv (PLAN §4.6 step 1), the
+   prerequisite for vDSO `clock_gettime` (`AT_SYSINFO_EHDR`). After that: `std.math` and `@denormal`.
+   `using { }` (swapping `ctx.alloc`) stays carried forward until a real Allocator abstraction exists;
+   the full ~48-class size table (today's three classes prove the mechanism, not the coverage) and a
+   formal `10^8`-allocation benchmark run are also still open.
 
 ## Environment notes
 - **Development machine:** Windows 10 IoT Enterprise LTSC 2021.
@@ -880,6 +936,10 @@ save/restore-on-entry-and-exit machinery or the `cpu.get_mxcsr`/`cpu.set_mxcsr`/
 | 2026-12-18 | `@constructor`/`@destructor`'s priority argument is scoped to a bare integer literal, checked in `lower.py` rather than `sema.py` (a lowering-stage restriction on an otherwise ordinary function, matching `temp_alloc`'s own compile-time-constant restriction) -- a named constant or other compile-time expression is carried forward | lower.py |
 | 2026-12-18 | `_start_suffix_ops` only emits the extra stash-main's-return-value-across-destructors stack traffic when `dtor_mangled` is non-empty -- every program with no `@destructor` (every M6 fixture before checkpoint 8) gets the byte-for-byte original sequence, not a new one that merely happens to behave the same | link.py |
 | 2026-12-18 | MXCSR checkpoint 9 is scoped to `_start`'s own default-setting step alone -- `@denormal`'s save/restore-around-a-region machinery and the `cpu.get_mxcsr`/`set_mxcsr`/`set_rounding`/`set_ftz_daz` intrinsics (which would need a new `stmxcsr` encoding too) are carried forward, since nothing in M6's own checklist needs them before the size-classed `Heap`/`std.math`/vDSO work | abi.md §1.8, PLAN §1.8 |
+| 2026-12-18 | The size-classed `Heap` (checkpoint 10) is scoped to three classes (`32, 128, 512`), not PLAN §2's own ~48 up to 32 KiB -- the free-list/refill *mechanism* (no syscall on the fast path) is the real thing being proven, not class-table coverage, which is a straightforward later enlargement of the same table, not a different architecture | memory.md §6, link.py |
+| 2026-12-18 | Checkpoint 7's raw page allocator is kept exactly as `Heap`'s own large-request fallback (memory.md §6 always said it would be one), reached via the same `__axp_heap_alloc`/`__axp_heap_free` symbols/calling-convention `alloc`/`free` already call -- no `sema.py`/`lower.py`/`ir.py`/`codegen.py`/`interp.py` change was needed anywhere for checkpoint 10 | link.py |
+| 2026-12-18 | Every heap block (small or large) carries a 16-byte header right before the pointer handed back to AXP source, so `free` can tell small from large without guessing and without ever dereferencing memory that might already be `munmap`'d (`free` checks `__heap_table` by address value *before* reading any header, exactly reusing checkpoint 7's own never-dereference-the-freed-pointer property) | link.py |
+| 2026-12-18 | Small heap blocks are never returned to the OS in this round (no `munmap`/`madvise(MADV_DONTNEED)` for an emptied 64 KiB chunk) -- an M12-era "transfer cache" concern per memory.md §6's own milestone split, not an oversight; a block's header is still overwritten with a `HEAP_FREED_MARK` sentinel on free, so double-free detection is real for small blocks too, independent of whether the memory is ever reclaimed | link.py |
 
 ## Bugs found and fixed while writing M5 (kept here as a record, not in code comments, per RULE §9)
 - **`regalloc.py`'s two register pools silently shared physical registers without the allocator knowing
