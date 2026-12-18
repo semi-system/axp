@@ -31,10 +31,14 @@ TEMP_ARENA_RESERVE_SIZE = 0x40000000  # 1 GiB; PROT_NONE reservation costs no re
 _MAP_PRIVATE_ANON_NORESERVE = 0x02 | 0x20 | 0x4000  # MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE
 
 
-def _start_prefix_ops():
+MXCSR_DEFAULT = 0x1F80  # abi.md §1.8: round-to-nearest, all exceptions masked, FTZ/DAZ off (strict IEEE)
+
+
+def _start_prefix_ops(rodata):
     """Everything before `r15` is known: reserve the temp arena
-    (`mmap(PROT_NONE)`, memory.md §1.2's `reserve`) and seed `r14` at
-    its base (0 bytes committed yet). `r15`'s own value -- the hidden
+    (`mmap(PROT_NONE)`, memory.md §1.2's `reserve`), seed `r14` at its
+    base (0 bytes committed yet), and set MXCSR to its default (PLAN
+    §4.6's own `_start` step 3). `r15`'s own value -- the hidden
     Context block's address -- is not known until `link_module` has
     computed the whole `.data`/`.bss` layout, which itself needs to
     know `_start`'s total byte length first; `link_module` assembles
@@ -45,6 +49,7 @@ def _start_prefix_ops():
     absolute 8-byte patch instead of a relative 4-byte one, and done
     locally here rather than through `codegen.py`'s general fixup
     list since nothing else ever needs an absolute 64-bit patch)."""
+    mxcsr_label = rodata.intern(struct.pack("<I", MXCSR_DEFAULT))
     return [
         # The kernel hands `_start` control with rsp%16==8 (as if it
         # had itself just been `call`ed), one byte short of the
@@ -59,6 +64,7 @@ def _start_prefix_ops():
         ("mov_imm", R.R9, 0),                                 # offset = 0
         ("syscall",),
         ("mov_rr", 8, R.R14, R.RAX),                          # r14 = cursor = arena base (nothing committed yet)
+        ("ldmxcsr", mxcsr_label),
     ]
 
 
@@ -375,7 +381,7 @@ def link_module(ir_module, module_path, regalloc_limit=None, naive=False):
     # immediate can be left as a known-length placeholder (any 64-bit
     # immediate encodes to the same 10 bytes) until the address itself
     # is known, further down -- see `_start_prefix_ops`'s docstring.
-    prefix_bytes, prefix_fixups = codegen.assemble_function(_start_prefix_ops())
+    prefix_bytes, prefix_fixups = codegen.assemble_function(_start_prefix_ops(rodata))
     r15_mov_bytes, _r15_fixups = codegen.assemble_function([("mov_imm", R.R15, 0)])
     suffix_bytes, suffix_fixups = codegen.assemble_function(
         _start_suffix_ops(main_mangled, ctor_mangled, dtor_mangled))

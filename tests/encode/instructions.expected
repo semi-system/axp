@@ -55,3 +55,5 @@ xchg [rax],rcx: 488708
 lock xadd [rax],rcx: f0480fc108
 lock cmpxchg [rdx],rcx: f0480fb10a
 lock xadd [rax],ecx: f00fc108
+ldmxcsr [rip+0]: 0fae1500000000
+ldmxcsr [rbp-4]: 0fae55fc

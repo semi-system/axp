@@ -1,10 +1,10 @@
 # AXP — Progress
 
-Last updated: 2026-12-18 (M6 checkpoint 8: `@constructor`/`@destructor`)
+Last updated: 2026-12-18 (M6 checkpoint 9: MXCSR default in `_start`)
 
 ## Current status
 - **Active milestone:** M6 — runtime + core std (Context, `r14` cold path, VM arena, `using`/`temp`/
-  `defer`, panic, `static`, constructors, debug allocator). M0 through M5 are done and merged. Eight M6
+  `defer`, panic, `static`, constructors, debug allocator). M0 through M5 are done and merged. Nine M6
   checkpoints are done: `static` module-level globals (a real third `PT_LOAD`/`.data`/`.bss` ELF
   segment); Context (`r15`)/`r14`'s lazy-commit bump allocator/VM arena -- a real `mmap`+`mprotect`
   mechanism, hand-verified against `strace`; `temp { }` blocks; the scope-stack cleanup machinery
@@ -14,10 +14,12 @@ Last updated: 2026-12-18 (M6 checkpoint 8: `@constructor`/`@destructor`)
   block's own range on exit (memory.md §8's "reset temp memory is filled with 0xDD"); `alloc`/
   `free` over a real per-request `mmap`/`munmap` page allocator with a generation-style side table that
   traps a double or invalid `free` (PLAN's own M6 "Done when": "debug catches double-free"), hand-
-  verified against `strace` and `objdump`; and `@constructor(prio)`/`@destructor(prio)` -- `_start`'s
+  verified against `strace` and `objdump`; `@constructor(prio)`/`@destructor(prio)` -- `_start`'s
   own steps 5 and 7 (PLAN §4.6), hand-verified via `objdump` to call in the right order around `main`
-  with its return value kept intact across the destructor calls. See the M6 checklist below for what's
-  next (`using`, the mimalloc-style size-classed `Heap` itself, `std.math`, vDSO, MXCSR).
+  with its return value kept intact across the destructor calls; and `_start`'s own step 3, setting
+  MXCSR to `0x1F80` (abi.md §1.8) via a new `ldmxcsr` encoder instruction, hand-verified against
+  `objdump`. See the M6 checklist below for what's next (`using`, the mimalloc-style size-classed
+  `Heap` itself, `std.math`, vDSO, `@denormal`).
 - **Target:** x86_64. The arm64 track is not started; it waits for x86_64 M9.
 - **Branch:** `main` (`m5/isel-regalloc` merged `--no-ff`, CI green); this round is on `m6/runtime`.
 - **Build order change (2026-12-17):** M9 (self-host) now runs right after M6, ahead of M7/M8 -- see
@@ -38,7 +40,7 @@ directly in AXP inside `compiler/`, never implemented in Python first.
 | M3 | AXP-IR, Braun SSA, verifier, interpreter | Done |
 | M4 | x86_64 encoder (base + SSE2 + VEX), relocation, ELF writer | Done |
 | M5 | ISel, two-address, linear scan, frame, AXP-ABI, atomics | Done (error unions, `select`, atomics, `become`, `syscall6`, struct-by-value params, and a real SSA linear-scan register allocator; merged, CI green on `main`) |
-| M6 | Runtime + core std, vDSO, debug allocator | In progress -- checkpoints 1 (`static` globals), 2 (Context/`r14`/VM arena), 3 (`temp { }`), 4 (`defer`, scope-stack cleanup), 5 (`panic`), 6 (debug-mode `temp { }` poisoning), 7 (`alloc`/`free`, double-free trap) and 8 (`@constructor`/`@destructor`) done; `using`/the size-classed `Heap`/`std.math`/vDSO/MXCSR not started |
+| M6 | Runtime + core std, vDSO, debug allocator | In progress -- checkpoints 1 (`static` globals), 2 (Context/`r14`/VM arena), 3 (`temp { }`), 4 (`defer`, scope-stack cleanup), 5 (`panic`), 6 (debug-mode `temp { }` poisoning), 7 (`alloc`/`free`, double-free trap), 8 (`@constructor`/`@destructor`) and 9 (MXCSR default) done; `using`/the size-classed `Heap`/`std.math`/vDSO/`@denormal` not started |
 | M9 | Self-host (`axpc2 == axpc3`); `bootstrap/axpc0` frozen afterward | Not started -- moved up, right after M6 |
 | M7 | Core optimizer | Not started -- written in AXP inside `compiler/`, after M9 |
 | M8 | SIMD, EVEX, `.altinstructions`, `@cpu_dispatch` | Not started -- written in AXP inside `compiler/`, after M9 |
@@ -734,6 +736,36 @@ checkpoint, now that this one gives it a real backing allocator to sit on.
       is a named constant or other compile-time expression, not a bare integer literal
 - [x] CI green on `main` for this checkpoint (merge commit `49a59b0`)
 
+### M6, checkpoint 9: MXCSR default in `_start`
+`_start`'s own step 3 (PLAN §4.6, abi.md §1.8): round-to-nearest, all exceptions masked, FTZ/DAZ off
+(strict IEEE) -- the part of MXCSR support that needs nothing else first, unlike `@denormal`'s
+save/restore-on-entry-and-exit machinery or the `cpu.get_mxcsr`/`cpu.set_mxcsr`/`cpu.set_rounding`/
+`cpu.set_ftz_daz` intrinsics (PLAN §1.8), neither of which this checkpoint touches.
+- [x] `target/x86_64/encode.py`'s new `ldmxcsr(rm)` (`0F AE /2`, abi.md §1.8): a memory-only operand,
+      following the exact `_encode_modrm_sib`/patch-offset shape `lea`/`movsd_load` already established
+      for a `RipMem` operand. `codegen.py`'s `_encode_one` gained the matching `"ldmxcsr"` op-tuple case
+      (identical in shape to the existing `"lea_rip"` case)
+- [x] `link.py`'s `_start_prefix_ops` (now taking `rodata`, the same way checkpoint 7's two heap helpers
+      do) interns the 4-byte constant `0x1F80` into `.rodata` and executes `ldmxcsr` against it via
+      `lea_rip`'s own RIP-relative fixup mechanism, right after `r14` is seeded -- MXCSR doesn't depend
+      on `r15`'s own value, so there was no need to wait for the Context block's address the way the
+      constructor calls effectively do
+- [x] Hand-verified against `objdump`, both ways: the two new golden cases in `tests/encode/
+      instructions.{py,expected}` (`ldmxcsr [rip+0]` and `ldmxcsr [rbp-4]`, 59 cases now, up from 57)
+      were independently confirmed by assembling the raw bytes and letting `objdump -D -b binary`
+      disassemble them back to `ldmxcsr DWORD PTR [rip+0x0]`/`ldmxcsr DWORD PTR [rbp-0x4]`; separately,
+      `tests/run/hello.axp`'s own compiled `_start` disassembles to `ldmxcsr DWORD PTR [rip+0xfb3]`
+      pointing at a `.rodata` entry whose bytes are exactly `80 1f 00 00`
+- [x] Full regression: all 22 `tests/run/*.axp` fixtures pass under `ir-interp`/`native`/`repro`/
+      `regalloc-stress` (all four limits) -- no fixture needed a change, since nothing yet reads MXCSR
+      back from AXP source (that is `cpu.get_mxcsr`, a carry-forward) to observe the new default
+- [ ] **Carry-forwards:** `@denormal(fast|ieee)` (save/restore MXCSR around a function or block, hoisted
+      out of loops); the `cpu.get_mxcsr`/`cpu.set_mxcsr`/`cpu.set_rounding`/`cpu.set_ftz_daz` intrinsics
+      (need a new `stmxcsr` encoding too, trivially symmetric with `ldmxcsr` but not written yet since
+      nothing needs it); the ABI rule that a callee restores MXCSR control bits before returning --
+      vacuously true today since nothing changes them yet, not an enforced invariant
+- [ ] CI green on `main` for this checkpoint
+
 ## Next steps
 1. ~~Push `m5/isel-regalloc`, confirm CI is green, merge to `main`.~~ Done (merge commit `b51ee92`, CI
    green on `main`).
@@ -748,13 +780,14 @@ checkpoint, now that this one gives it a real backing allocator to sit on.
    trapping.~~ Done (merge commit `e8dfdf3`, CI green on `main`).
 6. ~~M6 checkpoint 8: `@constructor(prio)`/`@destructor(prio)`.~~ Done (merge commit `49a59b0`, CI
    green on `main`).
-7. M6 checkpoint 9, next: MXCSR default (`0x1F80`) set in `_start` (abi.md §1.8) -- small and
-   self-contained, needs a new `ldmxcsr` encoding. After that: the mimalloc-style size-classed `Heap`
-   itself (PLAN §2's ~48 classes, 64 KiB pages from 4 MiB segments) over checkpoint 7's `PageAllocator`
-   as its large-request fallback -- the `10^8 allocations` Done-criterion is a benchmark against this,
-   not against the raw page allocator alone -- then vDSO `clock_gettime` (needs `_start` to read
-   `argc`/`argv`/`envp`/auxv first, for `AT_SYSINFO_EHDR`) and `std.math`. `using { }` (swapping
-   `ctx.alloc`) stays carried forward until a real Allocator abstraction exists.
+7. ~~M6 checkpoint 9: MXCSR default (`0x1F80`) set in `_start`.~~ Done locally (all 22 fixtures green,
+   two new `objdump`-verified encoder golden cases), pending push/CI/merge.
+8. M6 checkpoint 10, next: the mimalloc-style size-classed `Heap` itself (PLAN §2's ~48 classes, 64 KiB
+   pages from 4 MiB segments) over checkpoint 7's `PageAllocator` as its large-request fallback -- the
+   `10^8 allocations` Done-criterion is a benchmark against this, not against the raw page allocator
+   alone -- then vDSO `clock_gettime` (needs `_start` to read `argc`/`argv`/`envp`/auxv first, for
+   `AT_SYSINFO_EHDR`), `std.math`, and `@denormal`. `using { }` (swapping `ctx.alloc`) stays carried
+   forward until a real Allocator abstraction exists.
 
 ## Environment notes
 - **Development machine:** Windows 10 IoT Enterprise LTSC 2021.
@@ -846,6 +879,7 @@ checkpoint, now that this one gives it a real backing allocator to sit on.
 | 2026-12-18 | A hand-written native helper that itself issues a nested `call` (checkpoint 7's `__axp_heap_alloc`/`__axp_heap_free`, calling `__axp_panic`) must restore 16-byte stack alignment itself with its own one-off `sub rsp, 8` -- none of M6's earlier hand-written helpers (`__axp_arena_grow`, `__axp_panic`, `__axp_temp_poison`) needed this, since none of them made a nested `call` of their own | link.py, abi.md §3 |
 | 2026-12-18 | `@constructor`/`@destructor`'s priority argument is scoped to a bare integer literal, checked in `lower.py` rather than `sema.py` (a lowering-stage restriction on an otherwise ordinary function, matching `temp_alloc`'s own compile-time-constant restriction) -- a named constant or other compile-time expression is carried forward | lower.py |
 | 2026-12-18 | `_start_suffix_ops` only emits the extra stash-main's-return-value-across-destructors stack traffic when `dtor_mangled` is non-empty -- every program with no `@destructor` (every M6 fixture before checkpoint 8) gets the byte-for-byte original sequence, not a new one that merely happens to behave the same | link.py |
+| 2026-12-18 | MXCSR checkpoint 9 is scoped to `_start`'s own default-setting step alone -- `@denormal`'s save/restore-around-a-region machinery and the `cpu.get_mxcsr`/`set_mxcsr`/`set_rounding`/`set_ftz_daz` intrinsics (which would need a new `stmxcsr` encoding too) are carried forward, since nothing in M6's own checklist needs them before the size-classed `Heap`/`std.math`/vDSO work | abi.md §1.8, PLAN §1.8 |
 
 ## Bugs found and fixed while writing M5 (kept here as a record, not in code comments, per RULE §9)
 - **`regalloc.py`'s two register pools silently shared physical registers without the allocator knowing
