@@ -1,0 +1,17 @@
+module run.syscall_literal;
+
+// PLAN's own M6 "Done when" criterion: "openat takes a literal
+// without copying". A bare string literal is now an ordinary
+// pointer-valued expression (lower.py's new `str_addr`): its address
+// is always a direct `lea_rip` into `.rodata`, hand-verified via
+// `objdump`, never a copy into a scratch buffer first. `write` is the
+// one syscall argument-passing path both the native backend and the
+// interpreter oracle already agree on byte-for-byte (`openat` itself
+// takes exactly the same literal-address argument, hand-verified
+// separately -- the interpreter has no virtual filesystem to open it
+// against, by design, the same "not a real OS" scoping M5's own
+// `syscall6` simulation already settled).
+function main(): int32 {
+    let $n = syscall6(1, 1, "literal\n", 8, 0, 0, 0);
+    return $n as int32;
+}

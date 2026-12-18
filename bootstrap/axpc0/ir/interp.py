@@ -379,6 +379,18 @@ def _execute(machine, instr, env):
     if op == "heap_free":
         machine.heap_free(ops[0])
         return None
+    if op == "str_addr":
+        # A bare string literal used as an ordinary expression
+        # (lower.py's `str_addr`) -- its own fresh segment, holding
+        # exactly its decoded bytes, the same "correct values, not
+        # real OS mechanics" simulation every other M6 address-
+        # producing op already uses (native interns/deduplicates these
+        # into `.rodata`; the interpreter has no equivalent concept
+        # and does not need one for correctness).
+        data = instr.attrs["bytes"]
+        addr = machine.new_segment(len(data))
+        machine.segments[addr.segment][:] = data
+        return addr
     if op in ("scope_enter", "scope_exit"):
         return None  # pure compile-time bookkeeping; see codegen.py's own no-op case
     if op == "load":

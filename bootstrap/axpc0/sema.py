@@ -918,6 +918,12 @@ class Sema:
                                       "'syscall6' expects 7 argument(s) ($nr plus 6), found {}".format(
                                           len(expr.args)))
                 for arg in expr.args:
+                    if isinstance(arg.value, ast.StringLit):
+                        # A string literal's own address (lower.py's
+                        # `str_addr`), e.g. a syscall path argument --
+                        # not an `int`, but every pointer is a valid
+                        # 64-bit syscall register value (abi.md §3.2).
+                        continue
                     arg_ty = self._check_expr(arg.value, scope, ctx, t.INT)
                     if not self._assignable(arg_ty, t.INT):
                         self._type_error(arg.value, t.INT, arg_ty)
