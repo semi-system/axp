@@ -1,11 +1,11 @@
 # AXP — Progress
 
-Last updated: 2026-12-18 (M6 checkpoint 10: size-classed `Heap` front end over the page allocator)
+Last updated: 2026-12-18 (M6 checkpoint 11: string literals as ordinary pointer-valued expressions)
 
 ## Current status
 - **Active milestone:** M6 — runtime + core std (Context, `r14` cold path, VM arena, `using`/`temp`/
-  `defer`, panic, `static`, constructors, debug allocator). M0 through M5 are done and merged. Ten M6
-  checkpoints are done: `static` module-level globals (a real third `PT_LOAD`/`.data`/`.bss` ELF
+  `defer`, panic, `static`, constructors, debug allocator). M0 through M5 are done and merged. Eleven
+  M6 checkpoints are done: `static` module-level globals (a real third `PT_LOAD`/`.data`/`.bss` ELF
   segment); Context (`r15`)/`r14`'s lazy-commit bump allocator/VM arena -- a real `mmap`+`mprotect`
   mechanism, hand-verified against `strace`; `temp { }` blocks; the scope-stack cleanup machinery
   (`defer`, plus `temp { }` with an early `return`/`break`/`continue` inside it); `panic` (a real
@@ -18,10 +18,14 @@ Last updated: 2026-12-18 (M6 checkpoint 10: size-classed `Heap` front end over t
   own steps 5 and 7 (PLAN §4.6), hand-verified via `objdump` to call in the right order around `main`
   with its return value kept intact across the destructor calls; `_start`'s own step 3, setting
   MXCSR to `0x1F80` (abi.md §1.8) via a new `ldmxcsr` encoder instruction, hand-verified against
-  `objdump`; and a real size-classed free-list front end (`std.mem.Heap`'s own fast path, memory.md
+  `objdump`; a real size-classed free-list front end (`std.mem.Heap`'s own fast path, memory.md
   §6) over checkpoint 7's page allocator -- no syscall on the fast path, hand-verified via `strace` to
-  make exactly one `mmap` per 64 KiB refill and none at all on an ordinary free. See the M6 checklist
-  below for what's next (`using`, the full ~48-class table, `std.math`, vDSO, `@denormal`).
+  make exactly one `mmap` per 64 KiB refill and none at all on an ordinary free; and a bare string
+  literal used as an ordinary pointer-valued expression (not just `print`/`println`'s own special
+  case), satisfying PLAN's own M6 "Done when": "`openat` takes a literal without copying" -- hand-
+  verified via `objdump` that a real `openat(-100, "/dev/null", 0)` passes the literal's `.rodata`
+  address straight through with no intervening copy. See the M6 checklist below for what's next
+  (`using`, the full ~48-class table, `std.math`, vDSO, `@denormal`).
 - **Target:** x86_64. The arm64 track is not started; it waits for x86_64 M9.
 - **Branch:** `main` (`m5/isel-regalloc` merged `--no-ff`, CI green); this round is on `m6/runtime`.
 - **Build order change (2026-12-17):** M9 (self-host) now runs right after M6, ahead of M7/M8 -- see
@@ -42,7 +46,7 @@ directly in AXP inside `compiler/`, never implemented in Python first.
 | M3 | AXP-IR, Braun SSA, verifier, interpreter | Done |
 | M4 | x86_64 encoder (base + SSE2 + VEX), relocation, ELF writer | Done |
 | M5 | ISel, two-address, linear scan, frame, AXP-ABI, atomics | Done (error unions, `select`, atomics, `become`, `syscall6`, struct-by-value params, and a real SSA linear-scan register allocator; merged, CI green on `main`) |
-| M6 | Runtime + core std, vDSO, debug allocator | In progress -- checkpoints 1 (`static` globals), 2 (Context/`r14`/VM arena), 3 (`temp { }`), 4 (`defer`, scope-stack cleanup), 5 (`panic`), 6 (debug-mode `temp { }` poisoning), 7 (`alloc`/`free`, double-free trap), 8 (`@constructor`/`@destructor`), 9 (MXCSR default) and 10 (size-classed `Heap` front end) done; `using`/the full ~48-class table/`std.math`/vDSO/`@denormal` not started |
+| M6 | Runtime + core std, vDSO, debug allocator | In progress -- checkpoints 1 (`static` globals), 2 (Context/`r14`/VM arena), 3 (`temp { }`), 4 (`defer`, scope-stack cleanup), 5 (`panic`), 6 (debug-mode `temp { }` poisoning), 7 (`alloc`/`free`, double-free trap), 8 (`@constructor`/`@destructor`), 9 (MXCSR default), 10 (size-classed `Heap` front end) and 11 (literal `str_addr` expressions) done; `using`/the full ~48-class table/`std.math`/vDSO/`@denormal` not started |
 | M9 | Self-host (`axpc2 == axpc3`); `bootstrap/axpc0` frozen afterward | Not started -- moved up, right after M6 |
 | M7 | Core optimizer | Not started -- written in AXP inside `compiler/`, after M9 |
 | M8 | SIMD, EVEX, `.altinstructions`, `@cpu_dispatch` | Not started -- written in AXP inside `compiler/`, after M9 |
@@ -821,6 +825,49 @@ of it for small, common sizes, with no syscall on its fast path at all (the actu
       path), but wiring an actual benchmark run into `tools/bench.py` is separate, not yet done
 - [x] CI green on `main` for this checkpoint (merge commit `44151e8`)
 
+### M6, checkpoint 11: string literals as ordinary pointer-valued expressions
+PLAN's own M6 "Done when" criterion: "`openat` takes a literal without copying". Before this
+checkpoint, a string literal could only be lowered inside `print`/`println`'s own special-cased
+argument handling (`lower.py`'s `_lower_print`) -- used anywhere else (e.g. a `syscall6` path
+argument), `lower_expr` had no case for `ast.StringLit` at all and raised `LowerError`.
+- [x] A new IR instruction `str_addr` (`ptr`, no operands, `attrs["bytes"]` = the literal's already-
+      decoded bytes) -- `lower.py`'s `lower_expr` now handles `ast.StringLit` generically by emitting
+      it, the same "carry the bytes through as an attribute, let codegen intern them" shape
+      `call.intrinsic`'s own `"bytes"` attr already established for `print`/`println`. Added to
+      `const_fold.py`'s `_NOT_FOLDABLE` (an address is not a foldable constant *value*); no `dce.py`/
+      `liveness.py` change needed -- it has an ordinary result DCE already keeps alive correctly on its
+      own, and makes no internal call
+- [x] `sema.py`'s `syscall6` argument check now special-cases a string-literal argument (skips the
+      `t.INT`-assignability check that a literal's own sema type, `t.Array(t.BYTE, None)`, would
+      otherwise fail) -- every pointer is a valid 64-bit syscall register value (abi.md §3.2), the exact
+      reasoning `print`/`println` already apply to their own string-literal arguments
+- [x] `ir/interp.py`: `str_addr` allocates a fresh segment holding exactly the literal's bytes (the
+      same "correct values, not real OS mechanics" simulation every other M6 address-producing op
+      already uses) -- `syscall6`'s existing `write(fd, buf, len)` simulation already reads from
+      *any* segment by address, so this needed no interpreter-side `write` change at all
+- [x] `target/x86_64/codegen.py`: `str_addr` is `self.rodata.intern(instr.attrs["bytes"])` + `lea_rip`
+      + `store_from` -- byte-for-byte the same mechanism `_emit_intrinsic`'s `print` case already uses,
+      just producing a value instead of writing it to stdout directly
+- [x] Hand-verified via `objdump`, going beyond the automated fixture: a real `syscall6(257 /*openat*/,
+      -100 /*AT_FDCWD*/, "/dev/null", 0, 0, 0, 0)` disassembles to `lea rax,[rip+...]` straight into
+      `.rodata`, then `mov rsi,rbx` (the path argument, still the same address, no copy anywhere in
+      between) and `syscall` -- and actually succeeds (a non-negative fd) against the real kernel.
+      Not itself a `tests/run/` fixture: the interpreter has no virtual filesystem to open a path
+      against (the same "not a real OS" scoping M5's own `syscall6` simulation already settled), so
+      `openat` specifically cannot be a differential-tested fixture the way `write` can
+- [x] `tests/run/syscall_literal.axp` (exit 8, stdout `"literal\n"`): a string literal passed directly
+      to `syscall6(1 /*write*/, 1, "literal\n", 8, 0, 0, 0)` -- the one syscall argument-passing path
+      both the interpreter oracle and native agree on byte-for-byte, proving the *mechanism* `openat`
+      itself also relies on, even though `openat`'s own result isn't differential-testable
+- [x] Full regression: all 24 `tests/run/*.axp` fixtures pass under `ir-interp`/`native`/`repro`/
+      `regalloc-stress` (all four limits)
+- [ ] **Carry-forwards:** a string literal used anywhere *other* than a direct call argument (e.g.
+      stored into a `let`, compared, concatenated) is still not lowered -- `str_addr` only reaches
+      `lower_expr`'s generic dispatch, which is enough for `syscall6` and similar call sites, not a
+      general `string`/`zstring` type with its own operations (`std.fmt`, M6+ per `_lower_print`'s own
+      docstring, still not built)
+- [ ] CI green on `main` for this checkpoint
+
 ## Next steps
 1. ~~Push `m5/isel-regalloc`, confirm CI is green, merge to `main`.~~ Done (merge commit `b51ee92`, CI
    green on `main`).
@@ -839,11 +886,17 @@ of it for small, common sizes, with no syscall on its fast path at all (the actu
    green on `main`).
 8. ~~M6 checkpoint 10: a real size-classed free-list front end for `std.mem.Heap`.~~ Done (merge commit
    `44151e8`, CI green on `main`).
-9. M6 checkpoint 11, next: `_start` reading `argc`/`argv`/`envp`/auxv (PLAN §4.6 step 1), the
-   prerequisite for vDSO `clock_gettime` (`AT_SYSINFO_EHDR`). After that: `std.math` and `@denormal`.
-   `using { }` (swapping `ctx.alloc`) stays carried forward until a real Allocator abstraction exists;
-   the full ~48-class size table (today's three classes prove the mechanism, not the coverage) and a
-   formal `10^8`-allocation benchmark run are also still open.
+9. ~~M6 checkpoint 11: string literals as ordinary pointer-valued expressions (`str_addr`),
+   satisfying the "`openat` takes a literal without copying" Done-criterion.~~ Done locally (all 24
+   fixtures green, hand-verified via `objdump` for the real `openat` case), pending push/CI/merge.
+10. M6 checkpoint 12, next: `_start` reading `argc`/`argv`/`envp`/auxv (PLAN §4.6 step 1), the
+    prerequisite for vDSO `clock_gettime` (`AT_SYSINFO_EHDR`) -- the remaining ELF dynamic-symbol
+    lookup needed to actually *use* the vDSO is a large, high-risk piece of its own, carried forward
+    separately from this plumbing step. After that: scalar float arithmetic in the backend (today's
+    codegen has none at all -- no `f32`/`f64` parameter passing, return, or register allocation), the
+    real prerequisite `std.math` itself needs before any function in it can be written. `using { }`
+    (swapping `ctx.alloc`) stays carried forward until a real Allocator abstraction exists; the full
+    ~48-class size table and a formal `10^8`-allocation benchmark run are also still open.
 
 ## Environment notes
 - **Development machine:** Windows 10 IoT Enterprise LTSC 2021.
@@ -940,6 +993,8 @@ of it for small, common sizes, with no syscall on its fast path at all (the actu
 | 2026-12-18 | Checkpoint 7's raw page allocator is kept exactly as `Heap`'s own large-request fallback (memory.md §6 always said it would be one), reached via the same `__axp_heap_alloc`/`__axp_heap_free` symbols/calling-convention `alloc`/`free` already call -- no `sema.py`/`lower.py`/`ir.py`/`codegen.py`/`interp.py` change was needed anywhere for checkpoint 10 | link.py |
 | 2026-12-18 | Every heap block (small or large) carries a 16-byte header right before the pointer handed back to AXP source, so `free` can tell small from large without guessing and without ever dereferencing memory that might already be `munmap`'d (`free` checks `__heap_table` by address value *before* reading any header, exactly reusing checkpoint 7's own never-dereference-the-freed-pointer property) | link.py |
 | 2026-12-18 | Small heap blocks are never returned to the OS in this round (no `munmap`/`madvise(MADV_DONTNEED)` for an emptied 64 KiB chunk) -- an M12-era "transfer cache" concern per memory.md §6's own milestone split, not an oversight; a block's header is still overwritten with a `HEAP_FREED_MARK` sentinel on free, so double-free detection is real for small blocks too, independent of whether the memory is ever reclaimed | link.py |
+| 2026-12-18 | A string literal's `str_addr` lowering reaches only `lower_expr`'s generic dispatch (enough for `syscall6` and similar call-argument sites) -- storing one into a `let`, comparing, or concatenating strings is still not lowered; a general `string`/`zstring` type with its own operations is `std.fmt`, M6+, per `_lower_print`'s own long-standing docstring | lower.py |
+| 2026-12-18 | `openat`'s own "takes a literal without copying" check is hand-verified via `objdump`/a real run, not a `tests/run/` fixture -- the interpreter has no virtual filesystem to open a path against (M5's own `syscall6` simulation already drew this line at `write`/`close` only); `write` carries the exact same literal-address mechanism and *is* differential-tested | PLAN §7 Done-criteria, interp.py |
 
 ## Bugs found and fixed while writing M5 (kept here as a record, not in code comments, per RULE §9)
 - **`regalloc.py`'s two register pools silently shared physical registers without the allocator knowing

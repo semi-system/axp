@@ -938,6 +938,15 @@ class FnLower:
             return ir.Const(expected or "f64", expr.value)
         if isinstance(expr, ast.BoolLit):
             return ir.Const("i8", 1 if expr.value else 0)
+        if isinstance(expr, ast.StringLit):
+            # A bare string literal used as an ordinary (pointer-
+            # valued) expression -- e.g. a `syscall6` path argument --
+            # rather than `print`/`println`'s own special-cased
+            # argument handling above. `str_addr` carries the decoded
+            # bytes as an attribute, same as `call.intrinsic`'s own
+            # "bytes" attr, so codegen interns them into `.rodata` and
+            # emits a direct `lea_rip` -- no copy, ever.
+            return b.emit("str_addr", "ptr", [], {"bytes": expr.value})
         if isinstance(expr, ast.VarRef):
             return self._lower_varref(expr.name, expected)
         if isinstance(expr, ast.PathExpr) and len(expr.segments) == 1 and expr.segments[0] in self.program.consts:

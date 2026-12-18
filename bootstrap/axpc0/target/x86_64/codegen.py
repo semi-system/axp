@@ -211,6 +211,18 @@ class FuncCodegen:
             self.load_into(R.RDI, instr.operands[0])
             self.ops.append(("call", HEAP_FREE_NAME))
             return
+        if op == "str_addr":
+            # A bare string literal used as an ordinary expression
+            # (lower.py's own `str_addr`) -- the exact same
+            # intern-then-`lea_rip` mechanism `_emit_intrinsic`'s
+            # `print`/`println` already use, just producing a value
+            # instead of writing it to stdout. No copy, ever: the
+            # pointer handed back always points directly into
+            # `.rodata`.
+            label = self.rodata.intern(instr.attrs["bytes"])
+            self.ops.append(("lea_rip", R.RAX, label))
+            self.store_from(R.RAX, instr)
+            return
         if op in ("scope_enter", "scope_exit"):
             return  # pure compile-time bookkeeping for ir/verify.py's ScopeBalance check; no native effect
         if op == "load":
