@@ -1,12 +1,20 @@
 # AXP — Progress
 
-Last updated: 2026-12-19 (M6 checkpoint 16: `@denormal(fast|ieee)` and the MXCSR intrinsics)
+Last updated: 2026-12-19 (self-host pivot: struct methods, `lower.py`)
 
 ## Current status
+- **Pivot (2026-12-19):** the path to M9 self-host (`axpc2 == axpc3`) only needs a correct M5 and "M6's
+  runtime, Arena, `defer`/`using`/`temp`, basic file I/O" (PLAN §7) -- it needs none of the transcendental
+  `std.math` functions, vDSO `clock_gettime`, `@denormal`, or the formal benchmark. Those stay carried
+  forward, unstarted, in favor of the much larger gap blocking self-host: AXP-core frontend features the
+  self-hosted `compiler/` source will use heavily and `axpc0` does not lower at all yet -- struct methods,
+  enum + `match`, interfaces (dispatch), generics (codegen), closures, arrays/slices -- plus `using`/
+  `errdefer`. Decided with the project owner; see the decision log below.
 - **Active milestone:** M6 — runtime + core std (Context, `r14` cold path, VM arena, `using`/`temp`/
   `defer`, panic, `static`, constructors, debug allocator). M0 through M5 are done and merged. Sixteen
   M6 checkpoints are done -- see the checkpoint sections below for each one's own detail, hand-
-  verification (`strace`/`objdump` throughout) and carry-forwards:
+  verification (`strace`/`objdump` throughout) and carry-forwards. A 17th checkpoint, struct methods, is
+  the self-host pivot's first step (below):
   1. `static` module-level globals (a real third ELF `PT_LOAD`/`.data`/`.bss` segment)
   2. Context (`r15`)/`r14`'s lazy-commit bump allocator/VM arena (real `mmap`+`mprotect`)
   3. `temp { }` blocks
@@ -29,8 +37,11 @@ Last updated: 2026-12-19 (M6 checkpoint 16: `@denormal(fast|ieee)` and the MXCSR
       correctly-rounded x86 instruction, exposed as bare prelude-style builtins
   16. `@denormal(fast|ieee)` (a whole-function entry/exit MXCSR save-modify-restore, spliced into the
       real SSA tier's own epilogue mechanism) and the `get_mxcsr`/`set_mxcsr` intrinsics
-  See the M6 checklist below for what's next (the transcendental `std.math` functions, vDSO, `using`,
-  `@denormal`).
+  17. struct methods (static and instance, with an implicit `$self: *Struct` receiver) -- the self-host
+      pivot's first step; see the checkpoint section below
+  See the M6 checklist below for what's next (`using`/`errdefer`, then the larger self-host-blocking
+  frontend gaps -- enum+match, interfaces, generics codegen, slices). The transcendental `std.math`
+  functions, vDSO and the formal benchmark are carried forward, deprioritized by the pivot above.
 - **Target:** x86_64. The arm64 track is not started; it waits for x86_64 M9.
 - **Branch:** `main` (`m5/isel-regalloc` merged `--no-ff`, CI green); this round is on `m6/runtime`.
 - **Build order change (2026-12-17):** M9 (self-host) now runs right after M6, ahead of M7/M8 -- see
@@ -1096,6 +1107,48 @@ prologue/epilogue already does, which a bare `{ }` does not, and is carried forw
       §1.8 -- `get_mxcsr`/`set_mxcsr` themselves are the two this checkpoint actually needed)
 - [x] CI green on `main` for this checkpoint (merge commit `2b8e5bc`)
 
+### M6, checkpoint 17: struct methods (self-host pivot, step 1)
+PLAN §4.4b / AXP-core: static methods (`Struct.name(args)`, no receiver) and instance methods
+(`$recv.name(args)`, an implicit leading `$self: *Struct`) -- needed throughout the self-hosted
+`compiler/` source. `sema.py` already fully type-checked these (parsing, `_check_method_call`'s
+mutation/arg checks); the gap was entirely in `lower.py`, which had no lowering path for either call
+shape or for a method's own body at all.
+- [x] `_method_ir_name(struct, method_name)`: mangles to a bare IR name (`"Vec3__sum"`) -- collision-
+      free with user code since `__` can never appear in a user identifier (PLAN §4.4b)
+- [x] `lower_module` now also iterates `self.program.structs` -> `struct.methods` (generic structs/
+      methods skipped, monomorphization carried forward, same as the free-function loop's own generics
+      skip); `sorted()` on both loops keeps output deterministic
+- [x] `_lower_function`/`_prepare_call`/`_lower_direct_call` each split into a thin wrapper plus a
+      generalized `_with_params`/`_for` sibling, so a method and a free function share every byte of
+      parameter-expansion, call-argument-matching and call-emission logic -- a method is never a special
+      case in any of that code, only in how its receiver is supplied
+- [x] `_lower_method(bare_name, struct, method)`: prepends a synthetic `t.Field("$self", t.Pointer(
+      struct))` to `method.params` and reuses the *existing* pointer-parameter path unchanged -- the one
+      that already does `fl.ptr_pointee[p_name] = fl.field_kind(p_type.inner)` for any `*T` parameter --
+      so `$self.x` field access and `$self.method()` nested calls need no new code in the parameter or
+      field-access logic itself. (First draft used the key `"self"` instead of `"$self"`; caught before
+      any test ran, by checking `ast.Param.name`'s own convention -- it includes the leading `$`, same as
+      `ast.VarRef.name`, which is what `$self.x`'s lowering actually looks up by -- not by running
+      anything first.)
+- [x] `_lower_static_method_call`/`_lower_method_call`, wired into `_lower_call`'s dispatch (a 2-segment
+      `PathExpr` callee whose first segment names a struct; a `FieldExpr` callee resolved via the
+      existing `_resolve_base`, which already handled a local struct value, a pointer variable, and
+      nested field chains without any change). An instance call prepends the receiver's own address to
+      `_prepare_call_for`'s flattened args and emits the same `call` shape `_lower_direct_call_for` does
+- [x] `tests/run/struct_method.axp` (exit 72): a static method (`Vec3.make_sum(a,b,c): int32`) and two
+      instance methods, one mutating through `$self` (`scale`) and one reading (`sum`) -- checked via the
+      interpreter first, then `--naive-regalloc`, then the real SSA tier native build (all three agree),
+      then the full `tools/run_tests.py` suite (31/31 fixtures, all green, across all four
+      `--regalloc-limit` values)
+- [ ] **Carry-forwards:** struct-by-value *return* (`Vec3.zero(): Vec3`) is a pre-existing, unrelated gap
+      -- `_lower_function_with_params`'s `ret_ir = ir_scalar_type(method.return_type)` only ever
+      supported a scalar return for *any* function, method or free; a constructor-style factory method
+      needs the hidden-pointer-return ABI extended to returns, not just params, carried forward
+      separately. Interface-bound dispatch (`$x.method()` where `x: T` is a generic bound to an
+      interface, not a concrete struct) is explicitly rejected with a clear `LowerError`, not silently
+      miscompiled -- real interface dispatch is its own, larger self-host-blocking item (see "Next
+      steps")
+
 ## Next steps
 1. ~~Push `m5/isel-regalloc`, confirm CI is green, merge to `main`.~~ Done (merge commit `b51ee92`, CI
    green on `main`).
@@ -1127,15 +1180,18 @@ prologue/epilogue already does, which a bare `{ }` does not, and is carried forw
     Done (merge commit `895d2e4`, CI green on `main`).
 14. ~~M6 checkpoint 16: `@denormal(fast|ieee)` and the `get_mxcsr`/`set_mxcsr` intrinsics.~~ Done
     (merge commit `2b8e5bc`, CI green on `main`).
-15. M6 checkpoint 17, next: the genuinely transcendental `std.math` functions (`exp`/`log`/`sin`/`cos`/
-    `pow`/...) need real polynomial-approximation work to meet PLAN §1.6's own accuracy tiers (SLEEF-
-    style, <=1.0 ULP accurate / <=3.5 ULP fast) -- a much larger, separate undertaking than checkpoint
-    15's single-instruction functions. After that: `_start` reading `argc`/`argv`/`envp`/auxv (PLAN
-    §4.6 step 1), the prerequisite for vDSO `clock_gettime` (`AT_SYSINFO_EHDR`) -- the remaining ELF
-    dynamic-symbol lookup needed to actually *use* the vDSO is a large, high-risk piece of its own,
-    carried forward separately from this plumbing step. `using { }` (swapping `ctx.alloc`) stays
-    carried forward until a real Allocator abstraction exists; a formal `10^8`-allocation benchmark run
-    is also still open.
+15. **Self-host pivot (2026-12-19):** reprioritized away from the remaining letter of the M6 checklist
+    (transcendental `std.math`, vDSO, the formal benchmark -- all carried forward, unstarted, not
+    needed for M9 per PLAN §7) and toward the frontend gaps that actually block `axpc2 == axpc3`.
+16. ~~M6 checkpoint 17: struct methods (static + instance, implicit `$self`).~~ Lowering done, fixture
+    green locally (interpreter, `--naive-regalloc`, real SSA tier, full suite); not yet pushed/merged.
+17. Next, in the order decided with the project owner: `using`/`errdefer` (the rest of M6's own
+    self-host-relevant gaps -- `using` needs a real `Allocator` abstraction first, carried forward since
+    checkpoint 10), then enum + `match`/`is`, then interfaces (real dispatch, not just the clear-error
+    rejection checkpoint 17 added), then generics in codegen (monomorphization currently only bound-
+    checks, per the M2 note), then arrays/slices. Closures after that. `using { }`'s own Allocator-swap
+    semantics, the transcendental `std.math` functions, vDSO `clock_gettime`, and the formal
+    `10^8`-allocation benchmark all stay carried forward until self-host lands.
 
 ## Environment notes
 - **Development machine:** Windows 10 IoT Enterprise LTSC 2021.
@@ -1247,6 +1303,8 @@ prologue/epilogue already does, which a bare `{ }` does not, and is carried forw
 | 2026-12-19 | `@denormal(fast\|ieee)` (checkpoint 16) is scoped to a whole function, never a `{ }` block -- semantics.md §4's "or block" form needs a block to have a single well-defined entry/exit pair the way a function's own prologue/epilogue already does, which a bare block does not | semantics.md §4, lower.py |
 | 2026-12-19 | `@denormal` is real on the SSA/RegAlloc tier only; the naive tier raises a clear `CodegenError` instead of silently miscompiling it -- confirmed, by reading `tools/run_tests.py`'s own stage implementations rather than assuming, that no automated stage ever builds with `--naive-regalloc` | codegen.py, tools/run_tests.py |
 | 2026-12-19 | `get_mxcsr`/`set_mxcsr` always round-trip through a throwaway stack scratch slot rather than a value's own destination directly -- unlike a float value (always stack-resident by design, checkpoint 14), an ordinary `i32` GP value may be register-allocated with no stack slot at all for `stmxcsr` to target | codegen.py |
+| 2026-12-19 | **Self-host pivot.** Decided with the project owner to stop pursuing the remaining letter of the M6 checklist (transcendental `std.math`, vDSO `clock_gettime`, `@denormal` block form, the formal benchmark) and instead prioritize what PLAN §7 actually requires for M9 (`axpc2 == axpc3`): a correct M5/M6 core plus the AXP-core frontend features `bootstrap/axpc0` does not lower yet -- struct methods, enum+`match`, interfaces, generics codegen, closures, slices -- and `using`/`errdefer`. vDSO's ELF/auxv symbol-resolution research (checkpoint-adjacent, done in `vdso_explore.py`/`vdso_explore2.py`/`vdso_resolve_ref.py`, scratchpad-only) is fully validated against a real kernel but the assembly was never started, and stays that way until self-host lands | PLAN §7, PROGRESS.md |
+| 2026-12-19 | Struct methods (checkpoint 17) always pass `$self` by pointer (`*Struct`), never by value, regardless of `method.mutates_self` -- uniform with how an ordinary `*T` parameter already works for both reading and writing fields (`struct_ptr.axp`'s own pre-existing pattern), so no special-casing is needed for a mutating vs. a non-mutating method at the lowering stage | lower.py |
 
 ## Bugs found and fixed while writing M5 (kept here as a record, not in code comments, per RULE §9)
 - **`regalloc.py`'s two register pools silently shared physical registers without the allocator knowing

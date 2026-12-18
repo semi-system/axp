@@ -69,6 +69,17 @@ _MATH_UNARY_OP = {"sqrt": "sqrt", "floor": "ffloor", "ceil": "fceil", "abs": "fa
 _MATH_BINARY_OP = {"min": "fmin", "max": "fmax"}
 
 
+def _method_ir_name(struct, method_name):
+    """The bare IR-level name a struct method lowers under --
+    `elf/mangle.py`'s own "joined with `__`" convention (elf.md §6,
+    e.g. "std__mem__Arena__reserve") applied one level early, so the
+    rest of this file can treat a method exactly like a free function
+    with an unusual name. Collision-free with any real user function:
+    `__` can never appear in a user identifier (PLAN §4.4b), so this
+    exact string can only ever come from this one naming scheme."""
+    return "{}__{}".format(struct.qualified_name, method_name)
+
+
 def ir_scalar_type(axp_type):
     """None for a type this file does not give register representation
     to (struct/array/enum/optional/error-union/...) -- the caller then
@@ -156,6 +167,25 @@ class Lower:
             if method.generics or method.ast_node is None or method.ast_node.body is None:
                 continue
             mod.functions.append(self._lower_function(name, method))
+        # Struct methods (M9 self-host checkpoint: the self-hosted
+        # compiler's own source will use these extensively). Generic
+        # structs/methods are carried forward (monomorphization still
+        # does bound-checking only, PROGRESS.md's own M2 note) --
+        # `sorted()` on both loops keeps this deterministic the same
+        # way the free-function loop above already is.
+        for struct_name in sorted(self.program.structs):
+            struct = self.program.structs[struct_name]
+            if struct.generics:
+                continue
+            for method_name in sorted(struct.methods):
+                method = struct.methods[method_name]
+                if method.generics or method.ast_node is None or method.ast_node.body is None:
+                    continue
+                bare_name = _method_ir_name(struct, method_name)
+                if method.is_static:
+                    mod.functions.append(self._lower_function_with_params(bare_name, method, method.params))
+                else:
+                    mod.functions.append(self._lower_method(bare_name, struct, method))
         for name in sorted(self.program.statics):
             mod.globals.append(self._lower_static(name, self.program.statics[name]))
         return mod
@@ -229,10 +259,28 @@ class Lower:
         return ir.Global_Decl(name, ir_ty, size, align, init)
 
     def _lower_function(self, name, method):
+        return self._lower_function_with_params(name, method, method.params)
+
+    def _lower_method(self, bare_name, struct, method):
+        """A struct *instance* method: identical to `_lower_function`
+        except for one synthetic leading parameter, `$self: *Struct`
+        -- never part of `method.params` itself (`sema.py`'s own
+        arg-count checks, shared with everything else in this file,
+        assume `params` excludes it) -- built through the exact same
+        pointer-parameter path `_lower_function_with_params` already
+        has for any other `*T` parameter (`fl.ptr_pointee["$self"] =
+        struct`), so field access through `$self` (`$self.x`) needs
+        no new code at all. Static methods need no such parameter and
+        just reuse `_lower_function_with_params` directly (see
+        `_lower_call`'s own dispatch)."""
+        effective_params = [t.Field("$self", t.Pointer(struct))] + list(method.params)
+        return self._lower_function_with_params(bare_name, method, effective_params)
+
+    def _lower_function_with_params(self, name, method, params):
         param_irtypes = []
         param_names = []
         expansions = []  # ("scalar", name, ir_ty, axp_type) | ("struct", name, (struct, n))
-        for p in method.params:
+        for p in params:
             if isinstance(p.type, t.Struct):
                 slayout = layout.ensure_struct_layout(p.type, None, None)
                 if slayout.size == 0 or slayout.size > 32 or slayout.size % 8 != 0:
@@ -561,17 +609,24 @@ class FnLower:
         self.b.musttail(ir.Global("fn", name), args)
 
     def _prepare_call(self, name, call_expr):
+        return self._prepare_call_for(self.program.functions[name], name, call_expr)
+
+    def _prepare_call_for(self, method, label, call_expr):
         """Returns `(method, flat_args)`, `flat_args` already expanded
         to one entry per eightbyte for any struct-by-value argument
         (abi.md §2) -- matching exactly how `_lower_function` expands
         a struct *parameter* on the callee side, so every caller of
-        this helper (`_lower_direct_call`, `_lower_try`/`_lower_catch`,
-        `_lower_become`) can treat `flat_args` as plain scalars without
-        knowing or caring that some of them came from a struct."""
-        method = self.program.functions[name]
+        this helper (`_lower_direct_call_for`, `_lower_try`/
+        `_lower_catch`, `_lower_become`, `_lower_method_call`) can
+        treat `flat_args` as plain scalars without knowing or caring
+        that some of them came from a struct. `label` is only for
+        error messages -- `method.params` itself never includes a
+        receiver (M9 self-host checkpoint's own methods), so this
+        already matches `call_expr.args` against exactly the right
+        parameters whether `method` is a free function or a method."""
         if len(call_expr.args) != len(method.params):
             raise LowerError("'{}' expects {} argument(s), found {}".format(
-                name, len(method.params), len(call_expr.args)))
+                label, len(method.params), len(call_expr.args)))
         args = []
         for arg, param in zip(call_expr.args, method.params):
             if arg.name is not None:
@@ -581,7 +636,7 @@ class FnLower:
                 if not isinstance(kind, t.Struct) or kind.qualified_name != param.type.qualified_name:
                     raise LowerError(
                         "'{}': the argument for struct parameter '{}' must be a struct lvalue of "
-                        "exactly that type in M5".format(name, param.name))
+                        "exactly that type in M5".format(label, param.name))
                 slayout = layout.ensure_struct_layout(kind, None, None)
                 for i in range(slayout.size // 8):
                     eightbyte_addr = self.b.emit("gep", "ptr", [struct_addr], {"offset": i * 8})
@@ -590,7 +645,7 @@ class FnLower:
                 ir_ty = ir_scalar_type(param.type)
                 if ir_ty is None:
                     raise LowerError(
-                        "'{}': parameter '{}' type is not lowered in M5".format(name, param.name))
+                        "'{}': parameter '{}' type is not lowered in M5".format(label, param.name))
                 args.append(self.lower_expr(arg.value, ir_ty))
         return method, args
 
@@ -1174,10 +1229,67 @@ class FnLower:
                 return None
             if name in self.program.functions:
                 return self._lower_direct_call(name, expr, expected)
+        if (isinstance(expr.callee, ast.PathExpr) and len(expr.callee.segments) == 2
+                and expr.callee.segments[0] in self.program.structs):
+            return self._lower_static_method_call(expr, expected)
+        if isinstance(expr.callee, ast.FieldExpr):
+            return self._lower_method_call(expr, expected)
         raise LowerError("call to an unsupported callee ({}) is not lowered in M5; only direct calls "
                           "to known free functions, print/println, select, syscall6, temp_alloc, alloc, "
-                          "free, panic, sqrt/floor/ceil/abs/min/max, get_mxcsr/set_mxcsr and the "
-                          "atomic_* builtins are".format(type(expr.callee).__name__))
+                          "free, panic, sqrt/floor/ceil/abs/min/max, get_mxcsr/set_mxcsr, struct "
+                          "methods and the atomic_* builtins are".format(type(expr.callee).__name__))
+
+    def _lower_static_method_call(self, expr, expected):
+        """`Struct.static_method(args)` (M9 self-host checkpoint),
+        e.g. `Vec3.zero()`: no receiver, so this is `_lower_direct_call`
+        over a method instead of a free function -- `_prepare_call_for`/
+        `_lower_direct_call_for` already take either generically."""
+        struct_name, method_name = expr.callee.segments
+        struct = self.program.structs[struct_name]
+        method = struct.methods.get(method_name)
+        if method is None or not method.is_static:
+            raise LowerError("'{}.{}' is not a lowered static method".format(struct.qualified_name, method_name))
+        bare_name = _method_ir_name(struct, method_name)
+        return self._lower_direct_call_for(method, bare_name, expr, expected)
+
+    def _lower_method_call(self, expr, expected):
+        """`$x.method(args)` (M9 self-host checkpoint): the receiver's
+        own address becomes the method's synthetic leading `$self`
+        argument -- `method.params` itself never includes it (see
+        `_lower_method`), so `_prepare_call_for` already matches
+        `expr.args` against exactly the *other* parameters correctly
+        on its own; this just prepends the receiver afterward."""
+        field = expr.callee
+        recv_addr, kind = self._resolve_base(field.receiver)
+        if not isinstance(kind, t.Struct):
+            raise LowerError("'.{}' method calls are scoped to a concrete struct receiver in M9 "
+                              "(no interface-bound dispatch yet)".format(field.name))
+        struct = kind
+        method = struct.methods.get(field.name)
+        if method is None:
+            for bound in struct.bounds:
+                method = bound.methods.get(field.name)
+                if method is not None:
+                    break
+            if method is not None:
+                raise LowerError("'{}' is only declared on a bound interface of '{}', not lowered "
+                                  "yet (no interface-bound dispatch in M9)".format(
+                                      field.name, struct.qualified_name))
+        if method is None or method.is_static:
+            raise LowerError("'{}' has no lowered instance method '{}'".format(
+                struct.qualified_name, field.name))
+        bare_name = _method_ir_name(struct, field.name)
+        if isinstance(method.return_type, t.ErrorUnion):
+            raise LowerError(
+                "'{}' returns 'T|E' and must be called through 'try'/'catch', not directly".format(bare_name))
+        m, args = self._prepare_call_for(method, bare_name, expr)
+        ret_ir = ir_scalar_type(m.return_type)
+        if ret_ir is None:
+            raise LowerError("'{}': return type is not lowered yet".format(bare_name))
+        callee = ir.Global("fn", bare_name)
+        full_args = [recv_addr] + args
+        return self.b.emit("call", None if ret_ir == "void" else ret_ir, [callee] + full_args,
+                            {"callee": bare_name})
 
     def _lower_float_unary(self, op, surface_name, expr):
         """`sqrt`/`floor`/`ceil`/`abs` (checkpoint 15's first `std.math`
@@ -1334,13 +1446,15 @@ class FnLower:
         return ir.Const("void", 0)
 
     def _lower_direct_call(self, name, expr, expected):
-        b = self.b
-        if isinstance(self.program.functions[name].return_type, t.ErrorUnion):
+        return self._lower_direct_call_for(self.program.functions[name], name, expr, expected)
+
+    def _lower_direct_call_for(self, method, bare_name, expr, expected):
+        if isinstance(method.return_type, t.ErrorUnion):
             raise LowerError(
-                "'{}' returns 'T|E' and must be called through 'try'/'catch' in M5, not directly".format(name))
-        method, args = self._prepare_call(name, expr)
-        ret_ir = ir_scalar_type(method.return_type)
+                "'{}' returns 'T|E' and must be called through 'try'/'catch' in M5, not directly".format(bare_name))
+        m, args = self._prepare_call_for(method, bare_name, expr)
+        ret_ir = ir_scalar_type(m.return_type)
         if ret_ir is None:
-            raise LowerError("'{}': return type is not lowered in M5".format(name))
-        callee = ir.Global("fn", name)
-        return b.emit("call", None if ret_ir == "void" else ret_ir, [callee] + args, {"callee": name})
+            raise LowerError("'{}': return type is not lowered in M5".format(bare_name))
+        callee = ir.Global("fn", bare_name)
+        return self.b.emit("call", None if ret_ir == "void" else ret_ir, [callee] + args, {"callee": bare_name})
