@@ -327,6 +327,22 @@ def ldmxcsr(rm):
     return out, None
 
 
+def stmxcsr(rm):
+    """`stmxcsr m32` (0F AE /3) -- the store form of `ldmxcsr`, same
+    shape, `/3` instead of `/2`. `@denormal(fast|ieee)`'s own entry
+    sequence (M6 checkpoint 16) uses this to save the caller's MXCSR
+    before changing it, so it can restore exactly that value on
+    every exit (abi.md §1: MXCSR control bits are preserved across
+    calls)."""
+    rm_ext, idx_ext = _rm_ext_bits(rm)
+    rex_byte = rex(x=idx_ext, b=rm_ext)
+    body, patch = _encode_modrm_sib(3, rm)
+    out = rex_byte + b"\x0F\xAE" + body
+    if patch is not None:
+        return out, len(rex_byte) + 2 + patch
+    return out, None
+
+
 def cqo_cdq(width):
     if width == 8:
         return rex(w=1, force=True) + b"\x99"

@@ -173,7 +173,17 @@ class Lower:
         and a `function()` signature (no parameters, no return value),
         checked here rather than in `sema.py` since both are lowering-
         stage restrictions on an otherwise ordinary function, the same
-        scoping style this file uses everywhere else."""
+        scoping style this file uses everywhere else.
+
+        `@denormal(fast|ieee)` (attributes.md §4, M6 checkpoint 16) is
+        checked the same way, recording `attrs["denormal_mode"]` --
+        scoped to a whole *function* here (semantics.md §4's own
+        "or block" form is carried forward, since a block doesn't
+        have a single well-defined entry/exit pair the way a function
+        prologue/epilogue already does). The argument is a bare
+        `fast`/`ieee` identifier, which parses as a one-segment
+        `PathExpr` (the same shape `@cpu_dispatch(avx512, ...)`'s own
+        feature names use), not a string or a `$`-prefixed variable."""
         for kind in ("constructor", "destructor"):
             attr = next((a for a in method.attributes if a.name == kind), None)
             if attr is None:
@@ -185,6 +195,14 @@ class Lower:
                 raise LowerError("'@{}' on '{}' needs a single integer priority argument, "
                                   "e.g. '@{}(0)'".format(kind, name, kind))
             attrs["{}_prio".format(kind)] = attr.args[0].value.value
+        denormal = next((a for a in method.attributes if a.name == "denormal"), None)
+        if denormal is not None:
+            if (len(denormal.args) != 1 or not isinstance(denormal.args[0].value, ast.PathExpr)
+                    or len(denormal.args[0].value.segments) != 1
+                    or denormal.args[0].value.segments[0] not in ("fast", "ieee")):
+                raise LowerError("'@denormal' on '{}' needs exactly one argument, 'fast' or "
+                                  "'ieee' (attributes.md §4)".format(name))
+            attrs["denormal_mode"] = denormal.args[0].value.segments[0]
 
     def _lower_static(self, name, static):
         """`static $name: T = <const-expr>;` -> `ir.Global_Decl` (ir.md
@@ -1148,12 +1166,18 @@ class FnLower:
                 return self._lower_float_unary(_MATH_UNARY_OP[name], name, expr)
             if name in ("min", "max") and len(expr.args) == 2:
                 return self._lower_float_binary(_MATH_BINARY_OP[name], name, expr)
+            if name == "get_mxcsr" and len(expr.args) == 0:
+                return self.b.emit("get_mxcsr", "i32", [])
+            if name == "set_mxcsr" and len(expr.args) == 1:
+                v = self.lower_expr(expr.args[0].value, "i32")
+                self.b.emit("set_mxcsr", None, [v])
+                return None
             if name in self.program.functions:
                 return self._lower_direct_call(name, expr, expected)
         raise LowerError("call to an unsupported callee ({}) is not lowered in M5; only direct calls "
                           "to known free functions, print/println, select, syscall6, temp_alloc, alloc, "
-                          "free, panic, sqrt/floor/ceil/abs/min/max and the atomic_* builtins are".format(
-                              type(expr.callee).__name__))
+                          "free, panic, sqrt/floor/ceil/abs/min/max, get_mxcsr/set_mxcsr and the "
+                          "atomic_* builtins are".format(type(expr.callee).__name__))
 
     def _lower_float_unary(self, op, surface_name, expr):
         """`sqrt`/`floor`/`ceil`/`abs` (checkpoint 15's first `std.math`

@@ -24,6 +24,7 @@ _SIDE_EFFECTS = {"store", "call", "call.intrinsic", "call.err",
                   "temp_poison",  # fills reset temp memory with 0xDD; has no result to keep it live either
                   "heap_alloc",  # must still run even if its own pointer result goes unused (a leak, not DCE's job to flag)
                   "heap_free",  # mutates the heap side table; has no result to keep it live either
+                  "set_mxcsr",  # mutates real CPU state; has no result to keep it live either
                   "scope_enter", "scope_exit"}  # structural markers verify.py's ScopeBalance needs intact
 
 

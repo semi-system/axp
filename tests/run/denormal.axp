@@ -1,0 +1,35 @@
+module run.denormal;
+
+// M6 checkpoint 16: `@denormal(fast|ieee)` (attributes.md §4) and the
+// `get_mxcsr`/`set_mxcsr` intrinsics, exposed for now as bare
+// prelude-style builtins (the same scoping choice M5's atomics and
+// checkpoint 15's `std.math` functions already made). Scoped to a
+// whole *function* here -- semantics.md §4's own "or block" form is
+// carried forward, since a block has no single well-defined
+// entry/exit pair the way a function prologue/epilogue already does.
+@denormal(fast)
+function with_fast(): uint32 {
+    return get_mxcsr();
+}
+
+function main(): int32 {
+    let $before = get_mxcsr();          // 0x1F80, _start's own default (checkpoint 9)
+    let $inside = with_fast();            // 0x1F80 | 0x8040 (FTZ|DAZ) = 0x9FC0, while entered
+    let $after = get_mxcsr();               // back to 0x1F80 -- the caller's own value, restored
+    set_mxcsr(0x1F80);                        // a no-op here, but exercises the intrinsic itself
+    let $restored = get_mxcsr();
+    var $ok: int32 = 0;
+    if $before == 0x1F80 {
+        $ok = $ok + 1;
+    }
+    if $inside == 0x9FC0 {
+        $ok = $ok + 2;
+    }
+    if $after == 0x1F80 {
+        $ok = $ok + 4;
+    }
+    if $restored == 0x1F80 {
+        $ok = $ok + 8;
+    }
+    return $ok;  // every check passes -> 15
+}

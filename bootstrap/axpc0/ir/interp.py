@@ -116,6 +116,10 @@ class Machine:
         # table's generation counters -- enough to catch a double/
         # invalid free (memory.md §8) without simulating real `mmap`.
         self._heap_live = set()
+        # `_start`'s own step 3 (checkpoint 9, abi.md §1.8): MXCSR
+        # defaults to 0x1F80, mutable from here on by `set_mxcsr`/
+        # `@denormal` (checkpoint 16).
+        self.mxcsr = 0x1F80
 
     def new_segment(self, size):
         sid = self._next_segment
@@ -248,29 +252,48 @@ class _BranchWithResult:
         self.args = args
 
 
+_DENORMAL_MASK = 0x8040  # FTZ (bit 15) | DAZ (bit 6), abi.md §1.8 / semantics.md §4
+
+
 def run_function(machine, func, arg_values):
-    env = {}
-    for p, v in zip(func.entry.params, arg_values):
-        env[id(p)] = v
-    block = func.entry
-    while True:
-        for instr in block.instrs[:-1]:
-            env[id(instr)] = _execute(machine, instr, env)
-        term = block.instrs[-1]
-        outcome = _execute_terminator(machine, term, env)
-        if isinstance(outcome, _Return):
-            return outcome.value
-        if isinstance(outcome, _BranchWithResult):
-            env[id(outcome.target.params[0])] = outcome.result
-            for p, v in zip(outcome.target.params[1:], (_eval(a, env) for a in outcome.args)):
-                env[id(p)] = v
-            block = outcome.target
-            continue
-        target, arg_exprs = outcome.target, outcome.args
-        arg_values2 = [_eval(a, env) for a in arg_exprs]
-        for p, v in zip(target.params, arg_values2):
+    # `@denormal(fast|ieee)` (M6 checkpoint 16): simulated the same
+    # way the real native entry/exit sequence works -- save
+    # `machine.mxcsr`, set (`fast`) or clear (`ieee`) FTZ/DAZ, restore
+    # on every exit (a `try`/`finally`, so it still runs if `Panicked`
+    # propagates out, matching "every exit" even though nothing
+    # downstream actually reads `machine.mxcsr` again in that case).
+    denormal_mode = func.attrs.get("denormal_mode")
+    saved_mxcsr = None
+    if denormal_mode is not None:
+        saved_mxcsr = machine.mxcsr
+        machine.mxcsr = (machine.mxcsr | _DENORMAL_MASK if denormal_mode == "fast"
+                          else machine.mxcsr & ~_DENORMAL_MASK)
+    try:
+        env = {}
+        for p, v in zip(func.entry.params, arg_values):
             env[id(p)] = v
-        block = target
+        block = func.entry
+        while True:
+            for instr in block.instrs[:-1]:
+                env[id(instr)] = _execute(machine, instr, env)
+            term = block.instrs[-1]
+            outcome = _execute_terminator(machine, term, env)
+            if isinstance(outcome, _Return):
+                return outcome.value
+            if isinstance(outcome, _BranchWithResult):
+                env[id(outcome.target.params[0])] = outcome.result
+                for p, v in zip(outcome.target.params[1:], (_eval(a, env) for a in outcome.args)):
+                    env[id(p)] = v
+                block = outcome.target
+                continue
+            target, arg_exprs = outcome.target, outcome.args
+            arg_values2 = [_eval(a, env) for a in arg_exprs]
+            for p, v in zip(target.params, arg_values2):
+                env[id(p)] = v
+            block = target
+    finally:
+        if saved_mxcsr is not None:
+            machine.mxcsr = saved_mxcsr
 
 
 _INT_BINOP = {
@@ -331,6 +354,11 @@ def _execute(machine, instr, env):
         return min(ops[0], ops[1])
     if op == "fmax":
         return max(ops[0], ops[1])
+    if op == "get_mxcsr":
+        return machine.mxcsr
+    if op == "set_mxcsr":
+        machine.mxcsr = _wrap_unsigned(ops[0], "i32")
+        return None
 
     if op.startswith("icmp."):
         suffix = op[5:]

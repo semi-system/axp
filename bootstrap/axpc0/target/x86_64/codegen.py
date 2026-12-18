@@ -352,6 +352,29 @@ class FuncCodegen:
             self.ops.append(("rounds", mode, w, R.XMM_SCRATCH_A, R.XMM_SCRATCH_A))
             self.store_float_from(R.XMM_SCRATCH_A, instr)
             return
+        if op == "get_mxcsr":
+            # `stmxcsr` needs a memory operand; a value's own home may
+            # be a register on the real SSA tier (unlike floats,
+            # `get_mxcsr`'s `i32` result is an ordinary GP value, free
+            # to be register-allocated), so this always uses a
+            # throwaway `rsp`-relative scratch slot rather than
+            # `instr`'s own destination directly, then lets the usual
+            # `store_from` resolve wherever that destination actually
+            # is -- the same reasoning checkpoint 7's `heap_alloc`
+            # cold path already used for a syscall's own stack scratch.
+            self.ops.append(("alu_imm", "sub", 8, R.RSP, 16))
+            self.ops.append(("stmxcsr_mem", R.RSP, 0))
+            self.ops.append(("load", 4, R.RAX, R.RSP, 0, False))
+            self.ops.append(("alu_imm", "add", 8, R.RSP, 16))
+            self.store_from(R.RAX, instr)
+            return
+        if op == "set_mxcsr":
+            self.load_into(R.RAX, instr.operands[0])
+            self.ops.append(("alu_imm", "sub", 8, R.RSP, 16))
+            self.ops.append(("store", 4, R.RSP, 0, R.RAX))
+            self.ops.append(("ldmxcsr_mem", R.RSP, 0))
+            self.ops.append(("alu_imm", "add", 8, R.RSP, 16))
+            return
         if op in ("fmin", "fmax"):
             w = _width(instr.ty)
             sop = "min" if op == "fmin" else "max"
@@ -820,6 +843,14 @@ def _encode_one(op, local_offset, label_offsets, fixups_out):
         data, patch = E.ldmxcsr(E.RipMem(0))
         fixups_out.append((local_offset + patch, "rip", label))
         return data
+    if kind == "ldmxcsr_mem":
+        _, base, disp = op
+        data, _patch = E.ldmxcsr(E.Mem(base, disp))
+        return data
+    if kind == "stmxcsr_mem":
+        _, base, disp = op
+        data, _patch = E.stmxcsr(E.Mem(base, disp))
+        return data
     if kind == "movs_load_rbp":
         _, w, xmm_dst, base, disp = op
         data, _patch = E.movs_load(w, xmm_dst, E.Mem(base, disp))
@@ -962,6 +993,9 @@ def compile_function(func, mangled_name, rodata, name_map):
     """IR `Function` -> `(bytes, fixups)`, fixups relative to the
     start of this function's own bytes. `name_map` resolves a `call`
     instruction's bare IR callee name to its mangled symbol."""
+    if func.attrs.get("denormal_mode") is not None:
+        raise CodegenError("'@denormal' is not lowered by the naive tier in M6 yet "
+                            "(--naive-regalloc; the real SSA tier supports it)")
     frame = _build_frame(func)
     cg = FuncCodegen(func, mangled_name, frame, rodata, name_map)
     prologue = [

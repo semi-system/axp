@@ -948,6 +948,18 @@ class Sema:
                 # same either way (prelude.md §3).
                 value = self._const_eval(expr, ctx.generic_scope, {})
                 return t.UINT if value is not None else t.ErrorType("bad " + name)
+            if name == "get_mxcsr" and len(expr.args) == 0:
+                # abi.md §1.8 / semantics.md §4: a plain 32-bit register,
+                # exposed here as a bare prelude-style builtin (M6
+                # checkpoint 16) -- the same scoping choice `std.math`'s
+                # own `sqrt`/`abs`/... already made, since a real
+                # `cpu.get_mxcsr()` module namespace does not exist yet.
+                return t.primitive("uint32")
+            if name == "set_mxcsr" and len(expr.args) == 1:
+                arg_ty = self._check_expr(expr.args[0].value, scope, ctx, t.primitive("uint32"))
+                if not self._assignable(arg_ty, t.primitive("uint32")):
+                    self._type_error(expr.args[0].value, t.primitive("uint32"), arg_ty)
+                return t.VOID
             if name in ("free", "assert", "assume"):
                 for arg in expr.args:
                     self._check_expr(arg.value, scope, ctx)

@@ -103,4 +103,6 @@ def cases():
         ("lock xadd [rax],ecx", _b(E.lock_xadd(4, E.Mem(R.RAX, 0), R.RCX))),
         ("ldmxcsr [rip+0]", _b(E.ldmxcsr(E.RipMem(0)))),
         ("ldmxcsr [rbp-4]", _b(E.ldmxcsr(E.Mem(R.RBP, -4)))),
+        ("stmxcsr [rbp-8]", _b(E.stmxcsr(E.Mem(R.RBP, -8)))),
+        ("stmxcsr [rip+0]", _b(E.stmxcsr(E.RipMem(0)))),
     ]
