@@ -693,7 +693,7 @@ checkpoint, now that this one gives it a real backing allocator to sit on.
       scalar argument (not a struct constructor) is not lowered; the real ~48-size-class mimalloc-style
       `Heap` (PLAN §2) -- today's `PageAllocator` is its own documented large-request fallback, not a
       replacement for it; `ctx.alloc` is not a real, swappable value yet (`using { }` still needs it)
-- [ ] CI green on `main` for this checkpoint
+- [x] CI green on `main` for this checkpoint (merge commit `e8dfdf3`)
 
 ## Next steps
 1. ~~Push `m5/isel-regalloc`, confirm CI is green, merge to `main`.~~ Done (merge commit `b51ee92`, CI
@@ -706,8 +706,7 @@ checkpoint, now that this one gives it a real backing allocator to sit on.
 4. ~~M6 checkpoint 6: debug-mode `0xDD` poisoning on `temp { }` exit.~~ Done (merge commit `27d5dc4`,
    CI green on `main`).
 5. ~~M6 checkpoint 7: `alloc`/`free` over a real `PageAllocator`, with double-free/invalid-free
-   trapping.~~ Done locally (all 21 fixtures green under every stage, hand-verified via `strace`/
-   `objdump`), pending push/CI/merge.
+   trapping.~~ Done (merge commit `e8dfdf3`, CI green on `main`).
 6. M6 checkpoint 8, next: the mimalloc-style size-classed `Heap` itself (PLAN §2's ~48 classes, 64 KiB
    pages from 4 MiB segments) over checkpoint 7's `PageAllocator` as its large-request fallback -- the
    `10^8 allocations` Done-criterion is a benchmark against this, not against the raw page allocator
