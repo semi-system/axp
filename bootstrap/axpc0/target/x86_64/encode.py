@@ -350,7 +350,7 @@ def shift(op, width, dst):
 
 
 _SETCC = {"e": 0x94, "ne": 0x95, "l": 0x9C, "le": 0x9E, "g": 0x9F, "ge": 0x9D,
-          "b": 0x92, "be": 0x96, "a": 0x97, "ae": 0x93}
+          "b": 0x92, "be": 0x96, "a": 0x97, "ae": 0x93, "p": 0x9A, "np": 0x9B}
 
 
 def setcc(cc, dst8):
@@ -401,22 +401,125 @@ def nop():
 
 # ------------------------------------------------------- SSE2 / VEX --
 # M4's gate (PLAN §7) is "byte encode matches objdump", checked by
-# tests/encode/; real float/vector codegen is M5/M8 (see module
-# docstring), so only a representative instruction from each family
-# is wired up here.
-def movsd_load(xmm_dst, rm):
-    """`movsd xmm, m64` (F2 0F 10 /r)."""
+# tests/encode/; real float/vector codegen was M5/M8 at the time that
+# comment was written -- M6 checkpoint 14 is scalar `f32`/`f64`
+# arithmetic's own real codegen, so this family grows for real here.
+# Every function below is generic over `width` (4 = scalar single/
+# `ss`/`f32`, 8 = scalar double/`sd`/`f64`): the *only* encoding
+# difference between the two scalar forms is the mandatory prefix
+# byte (`F3` vs `F2`), everything else -- REX, opcode, ModRM/SIB,
+# displacement -- is identical.
+_SCALAR_PREFIX = {4: b"\xF3", 8: b"\xF2"}
+
+
+def movs_load(width, xmm_dst, rm):
+    """`movss`/`movsd xmm, m32/m64` (F3/F2 0F 10 /r). Returns `(bytes,
+    patch_offset)` like `lea` -- M4's own version of this function
+    (then `movsd`-only) discarded `_encode_modrm_sib`'s patch offset,
+    which was never a problem until a `RipMem` operand (a float
+    constant in `.rodata`) needed one."""
     rm_ext, idx_ext = _rm_ext_bits(rm)
     rex_byte = rex(r=_reg_ext(xmm_dst), x=idx_ext, b=rm_ext)
-    body, _ = _encode_modrm_sib(xmm_dst & 7, rm)
-    return b"\xF2" + rex_byte + b"\x0F\x10" + body
+    body, patch = _encode_modrm_sib(xmm_dst & 7, rm)
+    out = _SCALAR_PREFIX[width] + rex_byte + b"\x0F\x10" + body
+    if patch is not None:
+        return out, len(rex_byte) + 1 + 2 + patch  # prefix(1) + rex + opcode(2) precede `body`
+    return out, None
+
+
+def movs_store(width, rm, xmm_src):
+    """`movss`/`movsd m32/m64, xmm` (F3/F2 0F 11 /r) -- the store form
+    of `movs_load`, same operand encoding (the ModRM `reg` field is
+    still the XMM register either way), opcode `0x11` instead of
+    `0x10`."""
+    rm_ext, idx_ext = _rm_ext_bits(rm)
+    rex_byte = rex(r=_reg_ext(xmm_src), x=idx_ext, b=rm_ext)
+    body, patch = _encode_modrm_sib(xmm_src & 7, rm)
+    out = _SCALAR_PREFIX[width] + rex_byte + b"\x0F\x11" + body
+    if patch is not None:
+        return out, len(rex_byte) + 1 + 2 + patch
+    return out, None
+
+
+def movsd_load(xmm_dst, rm):
+    """`movsd xmm, m64` (F2 0F 10 /r) -- kept as the `width=8` case of
+    `movs_load`, named for the existing golden test that already
+    calls it."""
+    return movs_load(8, xmm_dst, rm)
 
 
 def addsd_rr(xmm_dst, xmm_src):
-    """`addsd xmm_dst, xmm_src` (F2 0F 58 /r)."""
+    """`addsd xmm_dst, xmm_src` (F2 0F 58 /r) -- kept as the `width=8`
+    case of `s_binop_rr`, named for the existing golden test."""
+    return s_binop_rr("add", 8, xmm_dst, xmm_src)
+
+
+_S_BINOP = {"add": 0x58, "mul": 0x59, "sub": 0x5C, "div": 0x5E}
+
+
+def s_binop_rr(op, width, xmm_dst, xmm_src):
+    """`{add,sub,mul,div}s{s,d} xmm_dst, xmm_src` (F3/F2 0F {58,5C,59,
+    5E} /r) -- the four scalar arithmetic ops `f32`/`f64` both need."""
     rex_byte = rex(r=_reg_ext(xmm_dst), b=_reg_ext(xmm_src))
     body, _ = _encode_modrm_sib(xmm_dst & 7, Reg(xmm_src))
-    return b"\xF2" + rex_byte + b"\x0F\x58" + body
+    return _SCALAR_PREFIX[width] + rex_byte + bytes([0x0F, _S_BINOP[op]]) + body
+
+
+def ucomis_rr(width, xmm_a, xmm_b):
+    """`ucomiss`/`ucomisd xmm_a, xmm_b` (0F 2E / 66 0F 2E /r) --
+    ordered-comparison flags (ZF/PF/CF; unordered sets all three).
+    Unlike the scalar-arithmetic forms, the `width=8` (`sd`) variant's
+    prefix is the legacy mandatory `66`, not `F2`."""
+    prefix = b"\x66" if width == 8 else b""
+    rex_byte = rex(r=_reg_ext(xmm_a), b=_reg_ext(xmm_b))
+    body, _ = _encode_modrm_sib(xmm_a & 7, Reg(xmm_b))
+    return prefix + rex_byte + b"\x0F\x2E" + body
+
+
+def xorp_rr(width, xmm_dst, xmm_src):
+    """`xorps`/`xorpd xmm_dst, xmm_src` (0F 57 / 66 0F 57 /r),
+    register-to-register -- negation flips just the sign bit via a
+    mask loaded into a scratch XMM register first (`movs_load`, which
+    has no alignment requirement), rather than `xorp*`'s own memory
+    form directly against `.rodata`: that form requires its memory
+    operand 16-byte *aligned*, which an arbitrary `.rodata` offset is
+    not guaranteed to be, and violating it raises `#GP` (a real
+    `SIGSEGV` with a nonsensical faulting address, not a clean
+    "unmapped page" one) -- found by actually running the negation
+    path, not by reasoning about the encoding alone."""
+    prefix = b"\x66" if width == 8 else b""
+    rex_byte = rex(r=_reg_ext(xmm_dst), b=_reg_ext(xmm_src))
+    body, _ = _encode_modrm_sib(xmm_dst & 7, Reg(xmm_src))
+    return prefix + rex_byte + b"\x0F\x57" + body
+
+
+def cvtsi2s_rr(width, xmm_dst, gpr_src):
+    """`cvtsi2ss`/`cvtsi2sd xmm_dst, gpr_src` (F3/F2 REX.W 0F 2A /r)
+    -- `int64 -> f32`/`f64`, always the 64-bit GPR form (`sitofp`'s
+    own scope here: AXP's `int`/`int64` source operand)."""
+    rex_byte = rex(w=1, r=_reg_ext(xmm_dst), b=_reg_ext(gpr_src), force=True)
+    body, _ = _encode_modrm_sib(xmm_dst & 7, Reg(gpr_src))
+    return _SCALAR_PREFIX[width] + rex_byte + b"\x0F\x2A" + body
+
+
+def cvttsi2s_rr(width, gpr_dst, xmm_src):
+    """`cvttss2si`/`cvttsd2si gpr_dst, xmm_src` (F3/F2 REX.W 0F 2C /r)
+    -- `f32`/`f64 -> int64`, truncating toward zero (`fptosi`'s own
+    scope here)."""
+    rex_byte = rex(w=1, r=_reg_ext(gpr_dst), b=_reg_ext(xmm_src), force=True)
+    body, _ = _encode_modrm_sib(gpr_dst & 7, Reg(xmm_src))
+    return _SCALAR_PREFIX[width] + rex_byte + b"\x0F\x2C" + body
+
+
+def cvts2s_rr(src_width, xmm_dst, xmm_src):
+    """`cvtss2sd`/`cvtsd2ss xmm_dst, xmm_src` (F3/F2 0F 5A /r) --
+    `f32 -> f64` (`fpext`, `src_width=4`) or `f64 -> f32` (`fptrunc`,
+    `src_width=8`); the prefix names the *source* width, the opposite
+    convention from every other function here, because that is what
+    the opcode itself keys on."""
+    rex_byte = rex(r=_reg_ext(xmm_dst), b=_reg_ext(xmm_src))
+    body, _ = _encode_modrm_sib(xmm_dst & 7, Reg(xmm_src))
+    return _SCALAR_PREFIX[src_width] + rex_byte + b"\x0F\x5A" + body
 
 
 def _vex3(rxb, map_select, w, vvvv_reg, l, pp):

@@ -27,6 +27,17 @@ NAMES_8 = ["al", "cl", "dl", "bl", "spl", "bpl", "sil", "dil",
 ARG_REGS = [RDI, RSI, RDX, RCX, R8, R9, R10, R11]
 RETURN_REG = RAX
 
+# AXP-ABI v1 float/vector argument registers (abi.md §1: "xmm0-xmm15"),
+# and the one xmm register floats return in. M6 checkpoint 14 scopes
+# scalar `f64` to its own always-on-the-stack convention (no float
+# register allocation yet, the same simplification M4's naive integer
+# tier used before M5's real RegAlloc) -- XMM0/XMM1 are its scratch
+# registers, never persistently "allocated" to any value.
+XMM_ARG_REGS = [0, 1, 2, 3, 4, 5, 6, 7]
+XMM_RETURN_REG = 0
+XMM_SCRATCH_A = 0
+XMM_SCRATCH_B = 1
+
 RESERVED = {R14, R15}  # Context pointer / temp cursor -- never allocated
 CALLER_SAVED = {RAX, RCX, RDX, RSI, RDI, R8, R9, R10, R11}
 CALLEE_SAVED = {RBX, RBP, R12, R13}

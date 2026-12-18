@@ -1,0 +1,37 @@
+module run.float_cmp;
+
+// M6 checkpoint 14: the six ordered float comparisons (`fcmp.{oeq,
+// one,olt,ole,ogt,oge}`). `oeq`/`one` each need a compound
+// `ucomisd`+two `setcc`s (no single x86 condition code alone means
+// "equal and ordered" or "not-equal or unordered"); the other four
+// map onto `seta`/`setae`, reversing operand order for `olt`/`ole` so
+// a `NaN` operand still correctly reports `false` either way (not
+// exercised here -- AXP has no `NaN` literal yet -- but the mapping
+// is what makes that safe once it does).
+function classify($a: float64, $b: float64): int32 {
+    if $a == $b {
+        return 1;
+    }
+    if $a < $b {
+        return 2;
+    }
+    if $a > $b {
+        return 3;
+    }
+    return 9;
+}
+
+function main(): int32 {
+    let $eq = classify(3.0, 3.0);   // 1
+    let $lt = classify(1.0, 3.0);    // 2
+    let $gt = classify(5.0, 3.0);     // 3
+    var $le: int32 = 1;
+    if 2.0 <= 2.0 {
+        $le = 7;
+    }
+    var $ge: int32 = 1;
+    if 4.0 >= 4.0 {
+        $ge = 11;
+    }
+    return $eq * 1000 + $lt * 100 + $gt * 10 + $le + $ge;  // 1000+200+30+7+11 = 1248
+}

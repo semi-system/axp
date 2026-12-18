@@ -1,0 +1,34 @@
+module run.float_convert;
+
+// M6 checkpoint 14: `sitofp`/`fptosi` (`int64 <-> f64`, via
+// `cvtsi2sd`/`cvttsd2si`) and `fpext`/`fptrunc` (`f32 <-> f64`, via
+// `cvtss2sd`/`cvtsd2ss`).
+function to_float($n: int64): float64 {
+    return $n as float64;
+}
+
+function to_int($f: float64): int32 {
+    return $f as int32;
+}
+
+function widen($x: float32): float64 {
+    return $x as float64;
+}
+
+function narrow($x: float64): float32 {
+    return $x as float32;
+}
+
+function main(): int32 {
+    let $f = to_float(-9);                     // -9.0
+    let $i: int32 = to_int($f * 2.0);            // -18
+    let $w = widen(1.25);                          // 1.25 as f64
+    let $wi: int32 = $w as int32;                    // 1
+    let $n = narrow(3.75);                              // 3.75 as f32
+    let $ni: int32 = $n as int32;                          // 3
+    var $result: int32 = 0;
+    $result = $result - $i;     // 18
+    $result = $result + $wi * 10; // 28
+    $result = $result + $ni;      // 31
+    return $result;
+}

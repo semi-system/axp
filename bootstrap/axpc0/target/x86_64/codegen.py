@@ -43,7 +43,7 @@ from bootstrap.axpc0.ir import ir
 from bootstrap.axpc0.target.x86_64 import encode as E
 from bootstrap.axpc0.target.x86_64 import regs as R
 
-_WIDTH = {"i8": 1, "i16": 2, "i32": 4, "i64": 8, "ptr": 8}
+_WIDTH = {"i8": 1, "i16": 2, "i32": 4, "i64": 8, "ptr": 8, "f32": 4, "f64": 8}
 
 
 class CodegenError(Exception):
@@ -90,6 +90,7 @@ class Frame:
         self.cursor = 0
         self.alloca_offset = {}  # id(alloca instr) -> rbp-relative offset
         self.slot_offset = {}    # id(value) -> rbp-relative offset
+        self.float_slot_offset = {}  # id(value) -> rbp-relative offset, f32/f64 values only (M6 checkpoint 14)
 
     def _bump(self, size, align):
         self.cursor += size
@@ -99,6 +100,9 @@ class Frame:
     def alloc_value_slot(self, value):
         self.slot_offset[id(value)] = self._bump(8, 8)
 
+    def alloc_float_slot(self, value):
+        self.float_slot_offset[id(value)] = self._bump(8, 8)
+
     def alloc_alloca(self, instr):
         self.alloca_offset[id(instr)] = self._bump(max(1, instr.attrs["size"]), max(1, instr.attrs["align"]))
 
@@ -106,19 +110,23 @@ class Frame:
         return (self.cursor + 15) // 16 * 16
 
 
+def _is_float_scalar(value):
+    return value.ty in ir.FLOAT_TYPES
+
+
 def _build_frame(func):
     frame = Frame()
     for p in func.entry.params:
-        frame.alloc_value_slot(p)
+        frame.alloc_float_slot(p) if _is_float_scalar(p) else frame.alloc_value_slot(p)
     for b in func.blocks:
         if b is not func.entry:
             for p in b.params:
-                frame.alloc_value_slot(p)
+                frame.alloc_float_slot(p) if _is_float_scalar(p) else frame.alloc_value_slot(p)
         for instr in b.instrs:
             if instr.op == "alloca":
                 frame.alloc_alloca(instr)
             if instr.ty is not None and instr.ty != "void":
-                frame.alloc_value_slot(instr)
+                frame.alloc_float_slot(instr) if _is_float_scalar(instr) else frame.alloc_value_slot(instr)
     return frame
 
 
@@ -159,6 +167,33 @@ class FuncCodegen:
     def store_from(self, reg, dest_value):
         off = self.frame.slot_offset[id(dest_value)]
         self.ops.append(("store", _width(dest_value.ty), R.RBP, off, reg))
+
+    # -- loading/storing float (f32/f64) values -----------------------
+    def load_float_into(self, xmm_reg, value):
+        """`load_into`'s float counterpart (M6 checkpoint 14): every
+        `f32`/`f64` value always lives in its own dedicated stack slot
+        (`self.frame.float_slot_offset`), never in a persistently-
+        allocated register -- the same deliberate simplification M4's
+        naive integer tier used before M5's real RegAlloc, just never
+        upgraded for floats, since nothing needs it to be yet. This
+        single method covers *both* codegen tiers unchanged (neither
+        overrides it the way `load_into` is overridden), because a
+        float value is never a candidate for `regalloc.py`'s GP pools
+        in the first place -- there is no "consult the allocator
+        instead" to delegate to."""
+        w = _width(value.ty)
+        if isinstance(value, ir.Const):
+            data = struct.pack("<f" if w == 4 else "<d", value.value)
+            label = self.rodata.intern(data)
+            self.ops.append(("movs_load_rip", w, xmm_reg, label))
+            return
+        off = self.frame.float_slot_offset[id(value)]
+        self.ops.append(("movs_load_rbp", w, xmm_reg, R.RBP, off))
+
+    def store_float_from(self, xmm_reg, dest_value):
+        w = _width(dest_value.ty)
+        off = self.frame.float_slot_offset[id(dest_value)]
+        self.ops.append(("movs_store_rbp", w, R.RBP, off, xmm_reg))
 
     # -- per-instruction translation -----------------------------------
     def emit_function_body(self):
@@ -270,8 +305,39 @@ class FuncCodegen:
             self.ops.append(("neg_not", op, w, R.RAX))
             self.store_from(R.RAX, instr)
             return
+        if op in ("fadd", "fsub", "fmul", "fdiv"):
+            w = _width(instr.ty)
+            sop = op[1:]  # "add"/"sub"/"mul"/"div"
+            self.load_float_into(R.XMM_SCRATCH_A, instr.operands[0])
+            self.load_float_into(R.XMM_SCRATCH_B, instr.operands[1])
+            self.ops.append(("s_binop", sop, w, R.XMM_SCRATCH_A, R.XMM_SCRATCH_B))
+            self.store_float_from(R.XMM_SCRATCH_A, instr)
+            return
+        if op == "fneg":
+            w = _width(instr.ty)
+            self.load_float_into(R.XMM_SCRATCH_A, instr.operands[0])
+            # The sign-bit mask is loaded into a scratch XMM register
+            # via `movs_load` (no alignment requirement) rather than
+            # used directly as `xorp*`'s own memory operand: that form
+            # needs a 16-byte-*aligned* address, which an arbitrary
+            # `.rodata` offset is not guaranteed to be, and violating
+            # it raises `#GP` -- a real `SIGSEGV`, found by actually
+            # running this path, not by reasoning about the encoding
+            # alone (see `encode.py`'s `xorp_rr` for the full story).
+            mask = struct.pack("<I", 0x80000000) if w == 4 else struct.pack("<Q", 0x8000000000000000)
+            label = self.rodata.intern(mask)
+            self.ops.append(("movs_load_rip", w, R.XMM_SCRATCH_B, label))
+            self.ops.append(("xorp_rr", w, R.XMM_SCRATCH_A, R.XMM_SCRATCH_B))
+            self.store_float_from(R.XMM_SCRATCH_A, instr)
+            return
         if op.startswith("icmp."):
             self._emit_icmp(instr, op[5:])
+            return
+        if op.startswith("fcmp."):
+            self._emit_fcmp(instr, op[5:])
+            return
+        if op in ("sitofp", "fptosi", "fpext", "fptrunc"):
+            self._emit_float_convert(instr, op)
             return
         if op in ("trunc", "zext", "sext", "bitcast", "ptrtoint", "inttoptr"):
             self._emit_convert(instr, op)
@@ -447,6 +513,65 @@ class FuncCodegen:
             self.load_into(R.RAX, src, signed=(op == "sext"))
         self.store_from(R.RAX, instr)
 
+    def _emit_fcmp(self, instr, cc):
+        """`fcmp.{oeq,one,olt,ole,ogt,oge}` (ir.md's ordered float
+        compares, M6 checkpoint 14): `ucomisd`/`ucomiss` sets ZF/PF/CF
+        as if computing `a - b`, with *unordered* (either operand NaN)
+        setting all three -- so `ogt`/`oge` map directly onto `seta`/
+        `setae` (CF=0 is exactly "ordered and >="), and `olt`/`ole`
+        get the same mapping by reversing the operand order (standard
+        practice: `olt(a,b) == ogt(b,a)`, and reversing still reports
+        `false` on NaN as it must). `oeq`/`one` need a *second* flag
+        (PF) ANDed/ORed in -- `sete`+`setnp` / `setne`+`setp` -- since
+        no single x86 condition code alone expresses "equal AND
+        ordered" or "not-equal OR unordered"."""
+        left, right = instr.operands
+        w = _width(left.ty)
+        self.load_float_into(R.XMM_SCRATCH_A, left)
+        self.load_float_into(R.XMM_SCRATCH_B, right)
+        if cc in ("ogt", "oge"):
+            self.ops.append(("ucomis", w, R.XMM_SCRATCH_A, R.XMM_SCRATCH_B))
+            self.ops.append(("setcc", "a" if cc == "ogt" else "ae", R.RAX))
+        elif cc in ("olt", "ole"):
+            self.ops.append(("ucomis", w, R.XMM_SCRATCH_B, R.XMM_SCRATCH_A))  # reversed -- see docstring
+            self.ops.append(("setcc", "a" if cc == "olt" else "ae", R.RAX))
+        elif cc in ("oeq", "one"):
+            self.ops.append(("ucomis", w, R.XMM_SCRATCH_A, R.XMM_SCRATCH_B))
+            if cc == "oeq":
+                self.ops.append(("setcc", "e", R.RAX))
+                self.ops.append(("setcc", "np", R.RCX))
+                self.ops.append(("alu", "and", 1, R.RAX, R.RCX))
+            else:
+                self.ops.append(("setcc", "ne", R.RAX))
+                self.ops.append(("setcc", "p", R.RCX))
+                self.ops.append(("alu", "or", 1, R.RAX, R.RCX))
+        else:
+            raise CodegenError("float comparison 'fcmp.{}' is not lowered in M6".format(cc))
+        self.store_from(R.RAX, instr)
+
+    def _emit_float_convert(self, instr, op):
+        """`sitofp`/`fptosi`/`fpext`/`fptrunc` (M6 checkpoint 14).
+        `uitofp`/`fptoui` (unsigned int <-> float) are carried
+        forward: x86-64 has no single-instruction unsigned form before
+        AVX-512's `cvtusi2sd`, and the signed-comparison-and-branch
+        workaround is not worth building before anything needs it."""
+        src = instr.operands[0]
+        if op == "sitofp":
+            w = _width(instr.ty)
+            self.load_into(R.RAX, src)
+            self.ops.append(("cvtsi2s", w, R.XMM_SCRATCH_A, R.RAX))
+            self.store_float_from(R.XMM_SCRATCH_A, instr)
+        elif op == "fptosi":
+            w = _width(src.ty)
+            self.load_float_into(R.XMM_SCRATCH_A, src)
+            self.ops.append(("cvttsi2s", w, R.RAX, R.XMM_SCRATCH_A))
+            self.store_from(R.RAX, instr)
+        else:  # fpext (f32 -> f64) / fptrunc (f64 -> f32)
+            src_w = _width(src.ty)
+            self.load_float_into(R.XMM_SCRATCH_A, src)
+            self.ops.append(("cvts2s", src_w, R.XMM_SCRATCH_A, R.XMM_SCRATCH_A))
+            self.store_float_from(R.XMM_SCRATCH_A, instr)
+
     def _load_args_into_regs(self, args):
         """Move every call argument into its ABI register. On this
         (naive) tier a plain sequential loop is always safe: every
@@ -457,19 +582,34 @@ class FuncCodegen:
         uses), the same sequential loop becomes a parallel-copy
         hazard (argument i's source can itself be the very register
         argument j < i just got overwritten with) and needs real
-        `parallel_copy.sequentialize` resolution instead."""
-        for reg, arg in zip(R.ARG_REGS, args):
+        `parallel_copy.sequentialize` resolution instead. Float
+        arguments (M6 checkpoint 14) go in their own, separate
+        `XMM_ARG_REGS` sequence -- an int and a float argument never
+        compete for the same physical register, so they need no
+        parallel-copy treatment even on the real SSA tier (see
+        `SSAFuncCodegen`'s own override)."""
+        int_args = [a for a in args if a.ty not in ir.FLOAT_TYPES]
+        float_args = [a for a in args if a.ty in ir.FLOAT_TYPES]
+        for reg, arg in zip(R.ARG_REGS, int_args):
             self.load_into(reg, arg)
+        for reg, arg in zip(R.XMM_ARG_REGS, float_args):
+            self.load_float_into(reg, arg)
 
     def _emit_call(self, instr):
         callee = self.name_map[instr.attrs["callee"]]
         args = instr.operands[1:]
-        if len(args) > len(R.ARG_REGS):
-            raise CodegenError("more than {} call arguments are not lowered in M4".format(len(R.ARG_REGS)))
+        int_n = sum(1 for a in args if a.ty not in ir.FLOAT_TYPES)
+        float_n = len(args) - int_n
+        if int_n > len(R.ARG_REGS) or float_n > len(R.XMM_ARG_REGS):
+            raise CodegenError("more than {} integer or {} float call arguments are not lowered in M6".format(
+                len(R.ARG_REGS), len(R.XMM_ARG_REGS)))
         self._load_args_into_regs(args)
         self.ops.append(("call", callee))
         if instr.ty is not None and instr.ty != "void":
-            self.store_from(R.RETURN_REG, instr)
+            if instr.ty in ir.FLOAT_TYPES:
+                self.store_float_from(R.XMM_RETURN_REG, instr)
+            else:
+                self.store_from(R.RETURN_REG, instr)
 
     def _emit_intrinsic(self, instr):
         if instr.attrs["name"] != "print":
@@ -501,7 +641,11 @@ class FuncCodegen:
             return
         if op == "ret":
             if term.operands:
-                self.load_into(R.RETURN_REG, term.operands[0])
+                v = term.operands[0]
+                if v.ty in ir.FLOAT_TYPES:
+                    self.load_float_into(R.XMM_RETURN_REG, v)
+                else:
+                    self.load_into(R.RETURN_REG, v)
             if self.func.attrs.get("err_type") is not None:
                 self.ops.append(("clc",))  # abi.md §3: CF=0 signals success
             self.ops.append(("leave",))
@@ -578,13 +722,21 @@ class FuncCodegen:
     def _emit_edge_copy_with_result(self, target, extra_args):
         self.store_from(R.RETURN_REG, target.params[0])
         for value, param in zip(extra_args, target.params[1:]):
-            self.load_into(R.RAX, value)
-            self.store_from(R.RAX, param)
+            if param.ty in ir.FLOAT_TYPES:
+                self.load_float_into(R.XMM_SCRATCH_A, value)
+                self.store_float_from(R.XMM_SCRATCH_A, param)
+            else:
+                self.load_into(R.RAX, value)
+                self.store_from(R.RAX, param)
 
     def _emit_edge_copy(self, target, args):
         for value, param in zip(args, target.params):
-            self.load_into(R.RAX, value)
-            self.store_from(R.RAX, param)
+            if param.ty in ir.FLOAT_TYPES:
+                self.load_float_into(R.XMM_SCRATCH_A, value)
+                self.store_float_from(R.XMM_SCRATCH_A, param)
+            else:
+                self.load_into(R.RAX, value)
+                self.store_from(R.RAX, param)
 
 
 # --------------------------------------------------------------- rodata --
@@ -638,6 +790,37 @@ def _encode_one(op, local_offset, label_offsets, fixups_out):
         data, patch = E.ldmxcsr(E.RipMem(0))
         fixups_out.append((local_offset + patch, "rip", label))
         return data
+    if kind == "movs_load_rbp":
+        _, w, xmm_dst, base, disp = op
+        data, _patch = E.movs_load(w, xmm_dst, E.Mem(base, disp))
+        return data
+    if kind == "movs_load_rip":
+        _, w, xmm_dst, label = op
+        data, patch = E.movs_load(w, xmm_dst, E.RipMem(0))
+        fixups_out.append((local_offset + patch, "rip", label))
+        return data
+    if kind == "movs_store_rbp":
+        _, w, base, disp, xmm_src = op
+        data, _patch = E.movs_store(w, E.Mem(base, disp), xmm_src)
+        return data
+    if kind == "s_binop":
+        _, sop, w, xmm_dst, xmm_src = op
+        return E.s_binop_rr(sop, w, xmm_dst, xmm_src)
+    if kind == "ucomis":
+        _, w, xmm_a, xmm_b = op
+        return E.ucomis_rr(w, xmm_a, xmm_b)
+    if kind == "xorp_rr":
+        _, w, xmm_dst, xmm_src = op
+        return E.xorp_rr(w, xmm_dst, xmm_src)
+    if kind == "cvtsi2s":
+        _, w, xmm_dst, gpr_src = op
+        return E.cvtsi2s_rr(w, xmm_dst, gpr_src)
+    if kind == "cvttsi2s":
+        _, w, gpr_dst, xmm_src = op
+        return E.cvttsi2s_rr(w, gpr_dst, xmm_src)
+    if kind == "cvts2s":
+        _, src_w, xmm_dst, xmm_src = op
+        return E.cvts2s_rr(src_w, xmm_dst, xmm_src)
     if kind == "alu":
         _, aop, w, dst, src = op
         return E.alu_rr(aop, w, dst, src)
@@ -749,8 +932,12 @@ def compile_function(func, mangled_name, rodata, name_map):
     frame_size = frame.frame_size()
     if frame_size:
         prologue.append(("alu_imm", "sub", 8, R.RSP, frame_size))
-    for reg, param in zip(R.ARG_REGS, func.entry.params):
+    int_params = [p for p in func.entry.params if p.ty not in ir.FLOAT_TYPES]
+    float_params = [p for p in func.entry.params if p.ty in ir.FLOAT_TYPES]
+    for reg, param in zip(R.ARG_REGS, int_params):
         prologue.append(("store", _width(param.ty), R.RBP, frame.slot_offset[id(param)], reg))
+    for reg, param in zip(R.XMM_ARG_REGS, float_params):
+        prologue.append(("movs_store_rbp", _width(param.ty), R.RBP, frame.float_slot_offset[id(param)], reg))
     cg.ops = prologue
     cg.emit_function_body()
     return assemble_function(cg.ops)
