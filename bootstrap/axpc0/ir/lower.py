@@ -152,6 +152,32 @@ class Lower:
             mod.globals.append(self._lower_static(name, self.program.statics[name]))
         return mod
 
+    def _check_lifecycle_attrs(self, name, method, param_irtypes, ret_ir, attrs):
+        """`@constructor(prio)`/`@destructor(prio)` (attributes.md §6,
+        PLAN §4.6's `_start` step 5/7): records the priority directly
+        on `ir.Function.attrs` (the same place `err_type` already
+        lives) as `"constructor_prio"`/`"destructor_prio"` -- `link.py`
+        collects every function carrying either and calls them, sorted
+        ascending `(prio, mangled name)` for constructors and reverse
+        for destructors (attributes.md's own ordering rule), before
+        and after `main` respectively. Scoped to a single integer-
+        literal priority argument (not a general constant expression)
+        and a `function()` signature (no parameters, no return value),
+        checked here rather than in `sema.py` since both are lowering-
+        stage restrictions on an otherwise ordinary function, the same
+        scoping style this file uses everywhere else."""
+        for kind in ("constructor", "destructor"):
+            attr = next((a for a in method.attributes if a.name == kind), None)
+            if attr is None:
+                continue
+            if param_irtypes or ret_ir != "void":
+                raise LowerError("'@{}' on '{}': signature must be 'function()' (attributes.md §6)".format(
+                    kind, name))
+            if len(attr.args) != 1 or not isinstance(attr.args[0].value, ast.IntLit):
+                raise LowerError("'@{}' on '{}' needs a single integer priority argument, "
+                                  "e.g. '@{}(0)'".format(kind, name, kind))
+            attrs["{}_prio".format(kind)] = attr.args[0].value.value
+
     def _lower_static(self, name, static):
         """`static $name: T = <const-expr>;` -> `ir.Global_Decl` (ir.md
         §1, M6). Scoped to scalar types only, same as everywhere else
@@ -219,7 +245,8 @@ class Lower:
                 raise LowerError("function '{}': return type '{}' is not lowered in M5".format(
                     name, t.display(method.return_type)))
 
-        attrs = {"err_type": err_ir} if err_ir is not None else None
+        attrs = {"err_type": err_ir} if err_ir is not None else {}
+        self._check_lifecycle_attrs(name, method, param_irtypes, ret_ir, attrs)
         func = ir.Function(name, param_irtypes, param_names, ret_ir, attrs)
         b = Builder(func)
         entry = b.new_block("entry")

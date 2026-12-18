@@ -505,8 +505,22 @@ def run_program(module, entry="main"):
     fn = module.function(entry)
     if fn is None:
         raise InterpError("no @{} function in this module".format(entry))
+    # `@constructor(prio)`/`@destructor(prio)` (attributes.md §6,
+    # PLAN §4.6): the same ordering `link.py`'s `_start` uses --
+    # ascending `(prio, name)` before `entry`, reversed after it.
+    # Mangled-name tie-breaking and bare-name tie-breaking agree for
+    # every program this bootstrap compiler builds (one module, so
+    # every mangled name shares the same prefix).
+    ctor_fns = sorted((f for f in module.functions if "constructor_prio" in f.attrs),
+                       key=lambda f: (f.attrs["constructor_prio"], f.name))
+    dtor_fns = sorted((f for f in module.functions if "destructor_prio" in f.attrs),
+                       key=lambda f: (f.attrs["destructor_prio"], f.name), reverse=True)
     try:
+        for c in ctor_fns:
+            run_function(machine, c, [])
         result = run_function(machine, fn, [])
+        for d in dtor_fns:
+            run_function(machine, d, [])
     except Panicked:
         return bytes(machine.stdout), 134  # semantics.md §9: exit_group(134), no unwinding
     code = (result or 0) & 0xFF

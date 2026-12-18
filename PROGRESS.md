@@ -1,21 +1,23 @@
 # AXP — Progress
 
-Last updated: 2026-12-18 (M6 checkpoint 7: `alloc`/`free` over a real `Heap`-backing `PageAllocator`, with double-free/invalid-free trapping)
+Last updated: 2026-12-18 (M6 checkpoint 8: `@constructor`/`@destructor`)
 
 ## Current status
 - **Active milestone:** M6 — runtime + core std (Context, `r14` cold path, VM arena, `using`/`temp`/
-  `defer`, panic, `static`, constructors, debug allocator). M0 through M5 are done and merged. Seven M6
+  `defer`, panic, `static`, constructors, debug allocator). M0 through M5 are done and merged. Eight M6
   checkpoints are done: `static` module-level globals (a real third `PT_LOAD`/`.data`/`.bss` ELF
   segment); Context (`r15`)/`r14`'s lazy-commit bump allocator/VM arena -- a real `mmap`+`mprotect`
   mechanism, hand-verified against `strace`; `temp { }` blocks; the scope-stack cleanup machinery
   (`defer`, plus `temp { }` with an early `return`/`break`/`continue` inside it); `panic` (a real
   native function reached via an ordinary `call`, so its own `[rsp]` return address is genuine --
   hand-verified against both `strace` and `objdump`); debug-mode `0xDD` poisoning of a `temp { }`
-  block's own range on exit (memory.md §8's "reset temp memory is filled with 0xDD"); and `alloc`/
+  block's own range on exit (memory.md §8's "reset temp memory is filled with 0xDD"); `alloc`/
   `free` over a real per-request `mmap`/`munmap` page allocator with a generation-style side table that
   traps a double or invalid `free` (PLAN's own M6 "Done when": "debug catches double-free"), hand-
-  verified against `strace` and `objdump`. See the M6 checklist below for what's next (`using`, the
-  mimalloc-style size-classed `Heap` itself, `std.math`, vDSO, constructors/destructors, MXCSR).
+  verified against `strace` and `objdump`; and `@constructor(prio)`/`@destructor(prio)` -- `_start`'s
+  own steps 5 and 7 (PLAN §4.6), hand-verified via `objdump` to call in the right order around `main`
+  with its return value kept intact across the destructor calls. See the M6 checklist below for what's
+  next (`using`, the mimalloc-style size-classed `Heap` itself, `std.math`, vDSO, MXCSR).
 - **Target:** x86_64. The arm64 track is not started; it waits for x86_64 M9.
 - **Branch:** `main` (`m5/isel-regalloc` merged `--no-ff`, CI green); this round is on `m6/runtime`.
 - **Build order change (2026-12-17):** M9 (self-host) now runs right after M6, ahead of M7/M8 -- see
@@ -36,7 +38,7 @@ directly in AXP inside `compiler/`, never implemented in Python first.
 | M3 | AXP-IR, Braun SSA, verifier, interpreter | Done |
 | M4 | x86_64 encoder (base + SSE2 + VEX), relocation, ELF writer | Done |
 | M5 | ISel, two-address, linear scan, frame, AXP-ABI, atomics | Done (error unions, `select`, atomics, `become`, `syscall6`, struct-by-value params, and a real SSA linear-scan register allocator; merged, CI green on `main`) |
-| M6 | Runtime + core std, vDSO, debug allocator | In progress -- checkpoints 1 (`static` globals), 2 (Context/`r14`/VM arena), 3 (`temp { }`), 4 (`defer`, scope-stack cleanup), 5 (`panic`), 6 (debug-mode `temp { }` poisoning) and 7 (`alloc`/`free`, double-free trap) done; `using`/the size-classed `Heap`/`std.math`/vDSO/constructors/MXCSR not started |
+| M6 | Runtime + core std, vDSO, debug allocator | In progress -- checkpoints 1 (`static` globals), 2 (Context/`r14`/VM arena), 3 (`temp { }`), 4 (`defer`, scope-stack cleanup), 5 (`panic`), 6 (debug-mode `temp { }` poisoning), 7 (`alloc`/`free`, double-free trap) and 8 (`@constructor`/`@destructor`) done; `using`/the size-classed `Heap`/`std.math`/vDSO/MXCSR not started |
 | M9 | Self-host (`axpc2 == axpc3`); `bootstrap/axpc0` frozen afterward | Not started -- moved up, right after M6 |
 | M7 | Core optimizer | Not started -- written in AXP inside `compiler/`, after M9 |
 | M8 | SIMD, EVEX, `.altinstructions`, `@cpu_dispatch` | Not started -- written in AXP inside `compiler/`, after M9 |
@@ -695,6 +697,43 @@ checkpoint, now that this one gives it a real backing allocator to sit on.
       replacement for it; `ctx.alloc` is not a real, swappable value yet (`using { }` still needs it)
 - [x] CI green on `main` for this checkpoint (merge commit `e8dfdf3`)
 
+### M6, checkpoint 8: `@constructor(prio)`/`@destructor(prio)`
+`_start`'s own steps 5 and 7 (PLAN §4.6): run every `@constructor` function before `main`, every
+`@destructor` function after it, both in the priority order attributes.md §6 specifies.
+- [x] `lower.py`'s new `_check_lifecycle_attrs` (called from `_lower_function`, right where `err_type`
+      is already recorded) reads `@constructor`/`@destructor` straight off `method.attributes` --
+      already populated since M2's Collect pass, needing no `sema.py` change at all -- and records the
+      priority as `attrs["constructor_prio"]`/`attrs["destructor_prio"]` directly on the `ir.Function`,
+      the same place `err_type` already lives. Scoped to a `function()` signature (no parameters, no
+      return value) and a single integer-literal priority argument, both checked here rather than in
+      `sema.py` (a lowering-stage restriction on an otherwise ordinary function, this file's usual style)
+- [x] `link.py`'s `link_module` collects every function carrying either attribute, sorted ascending
+      `(prio, mangled name)` for constructors and the exact reverse for destructors (attributes.md §6);
+      `_start_suffix_ops` calls each constructor, then `main`, then -- only when there is at least one
+      destructor, so the byte-for-byte original sequence survives unchanged for every program that has
+      none, which is every one of M6's own fixtures before this one -- stashes `main`'s own return value
+      on the stack (`sub rsp,16` keeps 16-byte alignment at each destructor's own nested `call`, the same
+      concern checkpoint 7's panic calls first ran into) across the destructor calls before reloading it
+      into `rdi` for `exit_group`
+- [x] `ir/interp.py`'s `run_program` runs the same two sorted lists (by bare IR name instead of mangled
+      name as the tie-break -- provably identical ordering for any single-module program, since every
+      mangled name in one module shares the same prefix) around `entry`, so a fixture exercising this
+      gets the same stdout/exit parity between the interpreter and native every other fixture already has
+- [x] Hand-verified via `objdump`, not just by matching the fixture's expected output: `_start`
+      disassembles to exactly `call ctor_a; call ctor_b; call main; sub rsp,0x10; mov [rsp],rax;
+      call dtor_b; call dtor_a; mov rdi,[rsp]; add rsp,0x10; mov rax,0xe7; syscall`
+- [x] `tests/run/lifecycle.axp`: two constructors (priority 0 and 1) and two destructors (priority 0 and
+      1) each `println` their own name; `main` also prints and returns 7. Expected stdout proves both
+      the constructor and the reversed destructor ordering in one fixture (`ctor_a`, `ctor_b`, `main`,
+      `dtor_b`, `dtor_a`), and the expected exit code (7) proves a destructor running afterward cannot
+      have altered the exit status already captured from `main`
+- [x] Full regression: all 22 `tests/run/*.axp` fixtures pass under `ir-interp`/`native`/`repro`/
+      `regalloc-stress` (all four limits)
+- [ ] **Carry-forwards:** `@constructor`/`@destructor` on a struct *method* (only free functions are
+      checked here, matching `lower_module`'s own free-functions-only scope); a priority argument that
+      is a named constant or other compile-time expression, not a bare integer literal
+- [ ] CI green on `main` for this checkpoint
+
 ## Next steps
 1. ~~Push `m5/isel-regalloc`, confirm CI is green, merge to `main`.~~ Done (merge commit `b51ee92`, CI
    green on `main`).
@@ -707,12 +746,15 @@ checkpoint, now that this one gives it a real backing allocator to sit on.
    CI green on `main`).
 5. ~~M6 checkpoint 7: `alloc`/`free` over a real `PageAllocator`, with double-free/invalid-free
    trapping.~~ Done (merge commit `e8dfdf3`, CI green on `main`).
-6. M6 checkpoint 8, next: the mimalloc-style size-classed `Heap` itself (PLAN §2's ~48 classes, 64 KiB
-   pages from 4 MiB segments) over checkpoint 7's `PageAllocator` as its large-request fallback -- the
-   `10^8 allocations` Done-criterion is a benchmark against this, not against the raw page allocator
-   alone. `using { }` (swapping `ctx.alloc`) stays carried forward until a real Allocator abstraction
-   exists; constructors/destructors, MXCSR default + `@denormal`, and vDSO `clock_gettime` are the rest
-   of M6's own checklist, still untouched.
+6. ~~M6 checkpoint 8: `@constructor(prio)`/`@destructor(prio)`.~~ Done locally (all 22 fixtures green
+   under every stage, hand-verified via `objdump`), pending push/CI/merge.
+7. M6 checkpoint 9, next: MXCSR default (`0x1F80`) set in `_start` (abi.md §1.8) -- small and
+   self-contained, needs a new `ldmxcsr` encoding. After that: the mimalloc-style size-classed `Heap`
+   itself (PLAN §2's ~48 classes, 64 KiB pages from 4 MiB segments) over checkpoint 7's `PageAllocator`
+   as its large-request fallback -- the `10^8 allocations` Done-criterion is a benchmark against this,
+   not against the raw page allocator alone -- then vDSO `clock_gettime` (needs `_start` to read
+   `argc`/`argv`/`envp`/auxv first, for `AT_SYSINFO_EHDR`) and `std.math`. `using { }` (swapping
+   `ctx.alloc`) stays carried forward until a real Allocator abstraction exists.
 
 ## Environment notes
 - **Development machine:** Windows 10 IoT Enterprise LTSC 2021.
@@ -802,6 +844,8 @@ checkpoint, now that this one gives it a real backing allocator to sit on.
 | 2026-12-18 | `alloc($expr)` is scoped to a struct-constructor argument only (matching the parser's own existing fix-it hint); a bare scalar argument is not lowered yet -- `sema.py`'s own type rule already supports either, so this is purely a `lower.py`-stage restriction, not a type-checking gap | lower.py |
 | 2026-12-18 | The heap side table (`__heap_table`, double-free/invalid-free detection) is a small, fixed 64-slot array scanned linearly, not a growable or hashed table -- a table-exhaustion panic catches the overflow cleanly, consistent with the project's established "scope now, generalize when something actually needs it" style (regalloc's own two pools, the temp arena's fixed 1 GiB reservation) | link.py |
 | 2026-12-18 | A hand-written native helper that itself issues a nested `call` (checkpoint 7's `__axp_heap_alloc`/`__axp_heap_free`, calling `__axp_panic`) must restore 16-byte stack alignment itself with its own one-off `sub rsp, 8` -- none of M6's earlier hand-written helpers (`__axp_arena_grow`, `__axp_panic`, `__axp_temp_poison`) needed this, since none of them made a nested `call` of their own | link.py, abi.md §3 |
+| 2026-12-18 | `@constructor`/`@destructor`'s priority argument is scoped to a bare integer literal, checked in `lower.py` rather than `sema.py` (a lowering-stage restriction on an otherwise ordinary function, matching `temp_alloc`'s own compile-time-constant restriction) -- a named constant or other compile-time expression is carried forward | lower.py |
+| 2026-12-18 | `_start_suffix_ops` only emits the extra stash-main's-return-value-across-destructors stack traffic when `dtor_mangled` is non-empty -- every program with no `@destructor` (every M6 fixture before checkpoint 8) gets the byte-for-byte original sequence, not a new one that merely happens to behave the same | link.py |
 
 ## Bugs found and fixed while writing M5 (kept here as a record, not in code comments, per RULE §9)
 - **`regalloc.py`'s two register pools silently shared physical registers without the allocator knowing

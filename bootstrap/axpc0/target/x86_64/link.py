@@ -62,14 +62,34 @@ def _start_prefix_ops():
     ]
 
 
-def _start_suffix_ops(main_mangled):
-    return [
-        ("store", 8, R.R15, codegen.TEMP_CTX_COMMIT_END_OFFSET, R.R14),  # Context.commit_end = arena base
-        ("call", main_mangled),
-        ("mov_rr", 4, R.RDI, R.RETURN_REG),  # exit status = main()'s own return value
-        ("mov_imm", R.RAX, 231),              # sys_exit_group
+def _start_suffix_ops(main_mangled, ctor_mangled, dtor_mangled):
+    """`_start`'s own steps 5-8 (PLAN §4.6): run `@constructor`
+    functions, call `main`, run `@destructor` functions, `exit_group`.
+    `ctor_mangled`/`dtor_mangled` are already sorted (ascending
+    `(prio, mangled name)`, reversed for destructors -- attributes.md
+    §6) by the caller. When there are no destructors at all (the
+    overwhelming common case, and every one of M6's existing fixtures)
+    this is byte-for-byte the original, simpler sequence -- the extra
+    stack traffic to keep `main`'s own return value alive across the
+    destructor calls is only ever emitted when it is actually needed."""
+    ops = [("store", 8, R.R15, codegen.TEMP_CTX_COMMIT_END_OFFSET, R.R14)]  # Context.commit_end = arena base
+    for name in ctor_mangled:
+        ops.append(("call", name))
+    ops.append(("call", main_mangled))
+    if dtor_mangled:
+        ops.append(("alu_imm", "sub", 8, R.RSP, 16))  # keeps 16-byte alignment at each destructor's own `call`
+        ops.append(("store", 8, R.RSP, 0, R.RETURN_REG))  # stash main()'s return value across them
+        for name in dtor_mangled:
+            ops.append(("call", name))
+        ops.append(("load", 8, R.RDI, R.RSP, 0, False))
+        ops.append(("alu_imm", "add", 8, R.RSP, 16))
+    else:
+        ops.append(("mov_rr", 4, R.RDI, R.RETURN_REG))  # exit status = main()'s own return value
+    ops += [
+        ("mov_imm", R.RAX, 231),  # sys_exit_group
         ("syscall",),
     ]
+    return ops
 
 
 ARENA_GROW_NAME = codegen.ARENA_GROW_NAME
@@ -332,6 +352,16 @@ def link_module(ir_module, module_path, regalloc_limit=None, naive=False):
         # IR function name to look for.
         raise codegen.CodegenError("no 'main' function to call from _start")
     main_mangled = mangled["main"]
+    # `@constructor(prio)`/`@destructor(prio)` (attributes.md §6):
+    # ascending `(prio, mangled name)` for constructors, the reverse
+    # for destructors -- `lower.py`'s `_check_lifecycle_attrs` already
+    # validated the signature and that the priority is a plain int.
+    ctor_mangled = [mangled[f.name] for f in
+                     sorted((f for f in ir_module.functions if "constructor_prio" in f.attrs),
+                            key=lambda f: (f.attrs["constructor_prio"], mangled[f.name]))]
+    dtor_mangled = [mangled[f.name] for f in
+                     sorted((f for f in ir_module.functions if "destructor_prio" in f.attrs),
+                            key=lambda f: (f.attrs["destructor_prio"], mangled[f.name]), reverse=True)]
 
     if naive:
         compiled = {mangled[f.name]: codegen.compile_function(f, mangled[f.name], rodata, mangled)
@@ -347,7 +377,8 @@ def link_module(ir_module, module_path, regalloc_limit=None, naive=False):
     # is known, further down -- see `_start_prefix_ops`'s docstring.
     prefix_bytes, prefix_fixups = codegen.assemble_function(_start_prefix_ops())
     r15_mov_bytes, _r15_fixups = codegen.assemble_function([("mov_imm", R.R15, 0)])
-    suffix_bytes, suffix_fixups = codegen.assemble_function(_start_suffix_ops(main_mangled))
+    suffix_bytes, suffix_fixups = codegen.assemble_function(
+        _start_suffix_ops(main_mangled, ctor_mangled, dtor_mangled))
     r15_imm_offset = len(prefix_bytes) + 2  # REX(1) + opcode(1) precede a mov_imm64's own imm64
     start_bytes = bytearray(prefix_bytes + r15_mov_bytes + suffix_bytes)
     suffix_shift = len(prefix_bytes) + len(r15_mov_bytes)

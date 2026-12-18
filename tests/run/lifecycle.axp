@@ -1,0 +1,32 @@
+module run.lifecycle;
+
+// M6 checkpoint 8: `@constructor(prio)`/`@destructor(prio)`
+// (attributes.md §6, PLAN §4.6's own `_start` steps 5 and 7).
+// Constructors run ascending priority before `main`; destructors run
+// in the reverse order after it -- and `main`'s own return value is
+// the process exit code regardless of what a destructor does
+// afterward, proving the two are not confused with each other.
+@constructor(0)
+function ctor_a() {
+    println("ctor_a");
+}
+
+@constructor(1)
+function ctor_b() {
+    println("ctor_b");
+}
+
+@destructor(0)
+function dtor_a() {
+    println("dtor_a");
+}
+
+@destructor(1)
+function dtor_b() {
+    println("dtor_b");
+}
+
+function main(): int32 {
+    println("main");
+    return 7;
+}

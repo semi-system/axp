@@ -1,0 +1,6 @@
+ctor_a
+ctor_b
+main
+dtor_b
+dtor_a
+exit: 7
