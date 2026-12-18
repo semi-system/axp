@@ -621,6 +621,11 @@ def _encode_one(op, local_offset, label_offsets, fixups_out):
         data, patch = E.lea(8, dst, E.RipMem(0))
         fixups_out.append((local_offset + patch, "rip", label))
         return data
+    if kind == "ldmxcsr":
+        _, label = op
+        data, patch = E.ldmxcsr(E.RipMem(0))
+        fixups_out.append((local_offset + patch, "rip", label))
+        return data
     if kind == "alu":
         _, aop, w, dst, src = op
         return E.alu_rr(aop, w, dst, src)

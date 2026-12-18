@@ -312,6 +312,21 @@ def div_or_idiv(op, width, divisor):
     return prefix + rex_byte + bytes([opcode]) + body
 
 
+def ldmxcsr(rm):
+    """`ldmxcsr m32` (0F AE /2, abi.md §1.8): loads MXCSR from a 32-bit
+    memory operand -- `_start`'s own step 3 (PLAN §4.6) uses this with
+    a `RipMem` operand pointing at a `.rodata` constant (`0x1F80`),
+    the same way `lea`/`movsd_load` already reference `.rodata`/RIP-
+    relative data. No REX.W: MXCSR is always loaded as 32 bits."""
+    rm_ext, idx_ext = _rm_ext_bits(rm)
+    rex_byte = rex(x=idx_ext, b=rm_ext)
+    body, patch = _encode_modrm_sib(2, rm)
+    out = rex_byte + b"\x0F\xAE" + body
+    if patch is not None:
+        return out, len(rex_byte) + 2 + patch
+    return out, None
+
+
 def cqo_cdq(width):
     if width == 8:
         return rex(w=1, force=True) + b"\x99"
