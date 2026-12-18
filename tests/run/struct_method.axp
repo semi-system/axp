@@ -1,0 +1,27 @@
+module run.struct_method;
+
+struct Vec3 {
+    $x: int32;
+    $y: int32;
+    $z: int32;
+
+    static function make_sum($x: int32, $y: int32, $z: int32): int32 {
+        return $x + $y + $z;
+    }
+
+    function sum(): int32 {
+        return $self.x + $self.y + $self.z;
+    }
+
+    function scale($by: int32) {
+        $self.x *= $by;
+        $self.y *= $by;
+        $self.z *= $by;
+    }
+}
+
+function main(): int32 {
+    var $v = Vec3(1, 2, 3);
+    $v.scale(2);
+    return $v.sum() + Vec3.make_sum(10, 20, 30);
+}
