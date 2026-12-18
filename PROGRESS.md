@@ -732,7 +732,7 @@ checkpoint, now that this one gives it a real backing allocator to sit on.
 - [ ] **Carry-forwards:** `@constructor`/`@destructor` on a struct *method* (only free functions are
       checked here, matching `lower_module`'s own free-functions-only scope); a priority argument that
       is a named constant or other compile-time expression, not a bare integer literal
-- [ ] CI green on `main` for this checkpoint
+- [x] CI green on `main` for this checkpoint (merge commit `49a59b0`)
 
 ## Next steps
 1. ~~Push `m5/isel-regalloc`, confirm CI is green, merge to `main`.~~ Done (merge commit `b51ee92`, CI
@@ -746,8 +746,8 @@ checkpoint, now that this one gives it a real backing allocator to sit on.
    CI green on `main`).
 5. ~~M6 checkpoint 7: `alloc`/`free` over a real `PageAllocator`, with double-free/invalid-free
    trapping.~~ Done (merge commit `e8dfdf3`, CI green on `main`).
-6. ~~M6 checkpoint 8: `@constructor(prio)`/`@destructor(prio)`.~~ Done locally (all 22 fixtures green
-   under every stage, hand-verified via `objdump`), pending push/CI/merge.
+6. ~~M6 checkpoint 8: `@constructor(prio)`/`@destructor(prio)`.~~ Done (merge commit `49a59b0`, CI
+   green on `main`).
 7. M6 checkpoint 9, next: MXCSR default (`0x1F80`) set in `_start` (abi.md §1.8) -- small and
    self-contained, needs a new `ldmxcsr` encoding. After that: the mimalloc-style size-classed `Heap`
    itself (PLAN §2's ~48 classes, 64 KiB pages from 4 MiB segments) over checkpoint 7's `PageAllocator`
