@@ -102,16 +102,24 @@ ARENA_GROW_NAME = codegen.ARENA_GROW_NAME
 _HUGEPAGE = 0x200000  # 2 MiB (memory.md §1.2: commit grows in 2 MiB steps)
 
 
+_MADV_HUGEPAGE = 14
+
+
 def _arena_grow_ops():
     """`__axp_arena_grow(needed: rdi) -> void`: extends the temp
     arena's committed range up to the next 2 MiB boundary at or above
-    `needed`, in one `mprotect` call, then updates the hidden
-    Context's `COMMIT_END` field -- the cold path `codegen.py`'s
-    `_emit_temp_bump` calls into. No stack frame (it calls nothing
-    and uses no stack-relative addressing): `r8`/`r10` hold the two
-    values that must survive the `mprotect` syscall, since `syscall`
-    itself always clobbers `rax`/`rcx`/`r11` (abi.md §5), never
-    `r8`/`r10`."""
+    `needed`, in one `mprotect` call followed by one `madvise(...,
+    MADV_HUGEPAGE)` over that exact same newly-committed range
+    (memory.md §5's own "grow = mprotect(RW) in 2 MiB steps, plus
+    madvise(MADV_HUGEPAGE)") -- a hint, not a requirement, so its
+    return value is never checked (a kernel without transparent
+    hugepage support, or with it disabled, just gets an ordinary
+    ignored `ENOSYS`/`EINVAL`), then updates the hidden Context's
+    `COMMIT_END` field -- the cold path `codegen.py`'s `_emit_temp_bump`
+    calls into. No stack frame (it calls nothing and uses no stack-
+    relative addressing): `r8`/`r10` hold the two values that must
+    survive both syscalls, since `syscall` itself always clobbers
+    `rax`/`rcx`/`r11` (abi.md §5), never `r8`/`r10`/`rdi`/`rsi`."""
     return [
         ("mov_rr", 8, R.RAX, R.RDI),
         ("alu_imm", "add", 8, R.RAX, _HUGEPAGE - 1),
@@ -123,6 +131,9 @@ def _arena_grow_ops():
         ("alu", "sub", 8, R.RSI, R.R8),                          # rsi = len = grow_to - commit_end
         ("mov_imm", R.RDX, 3),                                   # PROT_READ | PROT_WRITE
         ("mov_imm", R.RAX, 10),                                  # SYS_mprotect
+        ("syscall",),
+        ("mov_imm", R.RDX, _MADV_HUGEPAGE),
+        ("mov_imm", R.RAX, 28),                                   # SYS_madvise -- rdi/rsi unchanged, same range
         ("syscall",),
         ("store", 8, R.R15, codegen.TEMP_CTX_COMMIT_END_OFFSET, R.R10),
         ("ret",),
