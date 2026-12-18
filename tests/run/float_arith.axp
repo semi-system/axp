@@ -1,0 +1,24 @@
+module run.float_arith;
+
+// M6 checkpoint 14: scalar float arithmetic in the backend -- `f64`
+// parameter passing (xmm0-7), the four arithmetic ops, negation
+// (sign-bit flip), and return (xmm0). Every float value lives in its
+// own dedicated stack slot, never a persistently-allocated register
+// -- the same deliberate simplification M4's naive integer tier used
+// before M5's real RegAlloc for ints, just never extended to floats
+// until now, since nothing needed it to be.
+function combine($a: float64, $b: float64, $c: float64): float64 {
+    return ($a + $b) * $c - $a / $b;
+}
+
+function negate($x: float64): float64 {
+    return -$x;
+}
+
+function main(): int32 {
+    let $r = combine(2.0, 4.0, 3.0);  // (2+4)*3 - 2/4 = 18 - 0.5 = 17.5
+    let $ri = $r as int32;             // 17
+    let $n = negate($r);                 // -17.5
+    let $ni = $n as int32;                // -17
+    return $ri * 10 + (0 - $ni);            // 170 + 17 = 187
+}

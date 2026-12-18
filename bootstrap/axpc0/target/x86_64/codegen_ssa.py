@@ -87,6 +87,10 @@ class SSAFrame:
         self.cursor = 0
         self.alloca_offset = {}
         self.spill_offset = {}
+        self.float_slot_offset = {}  # id(value) -> rbp-relative offset, f32/f64 only (M6 checkpoint 14):
+        # floats never enter regalloc.allocate's interval computation at all (see
+        # SSAFuncCodegen's module docstring addendum), so they need their own slots here,
+        # parallel to spill_offset rather than sharing it.
 
     def _bump(self, size, align):
         self.cursor += size
@@ -100,17 +104,33 @@ class SSAFrame:
         for i in range(n):
             self.spill_offset[i] = self._bump(8, 8)
 
+    def alloc_float_slot(self, value):
+        self.float_slot_offset[id(value)] = self._bump(8, 8)
+
     def frame_size(self):
         return (self.cursor + 15) // 16 * 16
+
+
+def _is_float_scalar(value):
+    return value.ty in ir.FLOAT_TYPES
 
 
 def _build_frame(func, num_slots):
     frame = SSAFrame()
     frame.alloc_spill_slots(num_slots)
+    for p in func.entry.params:
+        if _is_float_scalar(p):
+            frame.alloc_float_slot(p)
     for b in func.blocks:
+        if b is not func.entry:
+            for p in b.params:
+                if _is_float_scalar(p):
+                    frame.alloc_float_slot(p)
         for instr in b.instrs:
             if instr.op == "alloca":
                 frame.alloc_alloca(instr)
+            elif instr.ty is not None and instr.ty != "void" and _is_float_scalar(instr):
+                frame.alloc_float_slot(instr)
     return frame
 
 
@@ -146,12 +166,29 @@ class SSAFuncCodegen(naive.FuncCodegen):
 
     # -- block-argument resolution: a real parallel copy -------------
     def _location_moves(self, args, params):
+        """Integer/pointer block-argument moves only -- a float
+        param/arg pair is skipped here and handled by the caller via
+        a direct `load_float_into`/`store_float_from` pair instead
+        (M6 checkpoint 14): a float value is never a candidate for
+        `regalloc.py`'s pools (`self.alloc` has no entry for one), and
+        since every float value owns its own never-reused stack slot,
+        a plain sequential copy can never collide the way GP register
+        reuse can -- exactly the reasoning the naive tier's own
+        sequential argument loop already relies on."""
         moves = []
         for value, param in zip(args, params):
+            if _is_float_scalar(param):
+                continue
             dst_loc = self.alloc[id(param)]
             src_loc = self._value_location(value)
             moves.append((dst_loc, src_loc, _width(param.ty)))
         return moves
+
+    def _copy_float_args(self, args, params):
+        for value, param in zip(args, params):
+            if _is_float_scalar(param):
+                self.load_float_into(R.XMM_SCRATCH_A, value)
+                self.store_float_from(R.XMM_SCRATCH_A, param)
 
     def _value_location(self, value):
         """A location for *any* operand. A `Const` gets a fresh
@@ -204,14 +241,18 @@ class SSAFuncCodegen(naive.FuncCodegen):
         self.ops.append(("store", width, R.RBP, dst_off, SPILL_RELAY_SCRATCH))
 
     def _emit_edge_copy(self, target, args):
+        self._copy_float_args(args, target.params)
         self._emit_moves(self._location_moves(args, target.params))
 
     def _emit_edge_copy_with_result(self, target, extra_args):
         # params[0] is call.err's own implicit result, already placed
         # in rax/eax by the call itself (abi.md §2/§3) -- commit it
         # through the normal store_from hook, then resolve the rest
-        # (if any) as an ordinary parallel copy.
+        # (if any) as an ordinary parallel copy. (A float ok-arm is a
+        # carry-forward, same as the naive tier's "ret.err": nothing
+        # exercises that combination yet.)
         self.store_from(R.RETURN_REG, target.params[0])
+        self._copy_float_args(extra_args, target.params[1:])
         self._emit_moves(self._location_moves(extra_args, target.params[1:]))
 
     # -- call-argument marshalling: also a parallel copy -------------
@@ -223,9 +264,17 @@ class SSAFuncCodegen(naive.FuncCodegen):
         values swapped between `rdi`/`rsi` for a call), so this must
         go through the same `parallel_copy.sequentialize` resolution
         as a block-argument edge, with fixed ABI registers as the
-        destinations instead of allocated locations."""
+        destinations instead of allocated locations. Float arguments
+        (M6 checkpoint 14) go through `XMM_ARG_REGS` directly instead
+        -- they are never a candidate for a GP location in the first
+        place, so there is no register to collide with and no
+        parallel-copy hazard to resolve."""
+        int_args = [a for a in args if a.ty not in ir.FLOAT_TYPES]
+        float_args = [a for a in args if a.ty in ir.FLOAT_TYPES]
+        for reg, arg in zip(R.XMM_ARG_REGS, float_args):
+            self.load_float_into(reg, arg)
         moves = []
-        for reg, arg in zip(R.ARG_REGS, args):
+        for reg, arg in zip(R.ARG_REGS, int_args):
             moves.append((regalloc.InReg(reg), self._value_location(arg), 8))
         self._emit_moves(moves)
 
@@ -273,9 +322,16 @@ def compile_function(func, mangled_name, rodata, name_map, regalloc_limit=None):
     # problem as a call site's outgoing arguments (param i's home can
     # be the very ABI register param j < i just got moved out of), so
     # it goes through the same resolution rather than a naive
-    # sequential `store_from` loop.
+    # sequential `store_from` loop. Float params (M6 checkpoint 14)
+    # arrive pinned to XMM_ARG_REGS instead and go straight to their
+    # own dedicated stack slot -- never a candidate for `alloc`, so
+    # never part of this parallel copy at all.
+    int_params = [p for p in func.entry.params if p.ty not in ir.FLOAT_TYPES]
+    float_params = [p for p in func.entry.params if p.ty in ir.FLOAT_TYPES]
+    for reg, p in zip(R.XMM_ARG_REGS, float_params):
+        cg.store_float_from(reg, p)
     param_moves = [(alloc[id(p)], regalloc.InReg(reg), 8)
-                   for reg, p in zip(R.ARG_REGS, func.entry.params)]
+                   for reg, p in zip(R.ARG_REGS, int_params)]
     cg._emit_moves(param_moves)
     cg.epilogue_prefix = _epilogue_prefix_ops(callee_saved_used)
     _patch_terminators_for_epilogue(cg)

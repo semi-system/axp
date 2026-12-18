@@ -1,0 +1,17 @@
+module run.float_loop;
+
+// M6 checkpoint 14: a float value carried as a `while` loop's own
+// block parameter (ir.md's SSA block-argument form) -- proves the
+// edge-copy path (`_emit_edge_copy`/`_location_moves`) correctly
+// routes a float argument through `load_float_into`/
+// `store_float_from` instead of the GP parallel-copy machinery, on
+// both the naive and the real SSA/RegAlloc tier.
+function main(): int32 {
+    var $sum: float64 = 0.0;
+    var $i: int32 = 0;
+    while $i < 5 {
+        $sum = $sum + 1.5;
+        $i = $i + 1;
+    }
+    return $sum as int32;  // 5 * 1.5 = 7.5 -> 7
+}

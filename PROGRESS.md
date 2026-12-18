@@ -1,10 +1,10 @@
 # AXP — Progress
 
-Last updated: 2026-12-18 (M6 checkpoint 13: `madvise(MADV_HUGEPAGE)` on arena growth)
+Last updated: 2026-12-19 (M6 checkpoint 14: scalar `f32`/`f64` arithmetic in the backend)
 
 ## Current status
 - **Active milestone:** M6 — runtime + core std (Context, `r14` cold path, VM arena, `using`/`temp`/
-  `defer`, panic, `static`, constructors, debug allocator). M0 through M5 are done and merged. Thirteen
+  `defer`, panic, `static`, constructors, debug allocator). M0 through M5 are done and merged. Fourteen
   M6 checkpoints are done -- see the checkpoint sections below for each one's own detail, hand-
   verification (`strace`/`objdump` throughout) and carry-forwards:
   1. `static` module-level globals (a real third ELF `PT_LOAD`/`.data`/`.bss` segment)
@@ -22,7 +22,10 @@ Last updated: 2026-12-18 (M6 checkpoint 13: `madvise(MADV_HUGEPAGE)` on arena gr
   12. the real ~44-class size table (PLAN §2's own "~48 classes up to 32 KiB"), replacing checkpoint
       10's 3-class proof-of-mechanism
   13. `madvise(MADV_HUGEPAGE)` after every arena `mprotect` (memory.md §5's own "hugepage/prefault")
-  See the M6 checklist below for what's next (`using`, `std.math`, vDSO, `@denormal`).
+  14. scalar `f32`/`f64` arithmetic, comparisons and conversions in the native backend -- previously a
+      total gap (no `f32`/`f64` parameter passing, return, or codegen at all); the real prerequisite
+      `std.math` itself needed before any function in it could be written
+  See the M6 checklist below for what's next (`std.math` itself, vDSO, `using`, `@denormal`).
 - **Target:** x86_64. The arm64 track is not started; it waits for x86_64 M9.
 - **Branch:** `main` (`m5/isel-regalloc` merged `--no-ff`, CI green); this round is on `m6/runtime`.
 - **Build order change (2026-12-17):** M9 (self-host) now runs right after M6, ahead of M7/M8 -- see
@@ -43,7 +46,7 @@ directly in AXP inside `compiler/`, never implemented in Python first.
 | M3 | AXP-IR, Braun SSA, verifier, interpreter | Done |
 | M4 | x86_64 encoder (base + SSE2 + VEX), relocation, ELF writer | Done |
 | M5 | ISel, two-address, linear scan, frame, AXP-ABI, atomics | Done (error unions, `select`, atomics, `become`, `syscall6`, struct-by-value params, and a real SSA linear-scan register allocator; merged, CI green on `main`) |
-| M6 | Runtime + core std, vDSO, debug allocator | In progress -- checkpoints 1-13 done (see "Current status" above); `using`/`std.math`/vDSO/`@denormal` not started |
+| M6 | Runtime + core std, vDSO, debug allocator | In progress -- checkpoints 1-14 done (see "Current status" above); `using`/`std.math`/vDSO/`@denormal` not started |
 | M9 | Self-host (`axpc2 == axpc3`); `bootstrap/axpc0` frozen afterward | Not started -- moved up, right after M6 |
 | M7 | Core optimizer | Not started -- written in AXP inside `compiler/`, after M9 |
 | M8 | SIMD, EVEX, `.altinstructions`, `@cpu_dispatch` | Not started -- written in AXP inside `compiler/`, after M9 |
@@ -917,6 +920,78 @@ memory.md §5's own "hugepage/prefault" checklist item: "`grow` = `mprotect(RW)`
       piece of "hugepage/prefault" buildable without that type existing first
 - [x] CI green on `main` for this checkpoint (merge commit `0973222`)
 
+### M6, checkpoint 14: scalar `f32`/`f64` arithmetic in the backend
+The real prerequisite `std.math` itself needed before any function in it could be written: before
+this checkpoint, `codegen.py`'s `_width` had no entry for `f32`/`f64` at all, and every float-typed IR
+instruction `lower.py` already emits (`fadd`/`fsub`/`fmul`/`fdiv`/`fneg`, `fcmp.{oeq,one,olt,ole,ogt,
+oge}`, `sitofp`/`fptosi`/`fpext`/`fptrunc` -- all of this already existed end to end at the IR level,
+proven correct by the interpreter's own `_FLOAT_BINOP`/`_FCMP` since M3) hit a plain `CodegenError`.
+This checkpoint is backend-only: no `sema.py`/`lower.py`/`ir.py`/`interp.py` change was needed anywhere.
+- [x] **Every float value lives in its own dedicated stack slot, never a persistently-allocated
+      register** -- the same deliberate simplification M4's naive integer tier used before M5's real
+      RegAlloc, just never extended to floats until now. A new `Frame.float_slot_offset` (parallel to
+      `slot_offset`, in both `codegen.Frame` and `codegen_ssa.SSAFrame`) backs two new methods on the
+      base `FuncCodegen` class, `load_float_into`/`store_float_from`, inherited **unchanged** by the
+      real SSA/RegAlloc tier -- a float value is never a candidate for `regalloc.py`'s GP pools in the
+      first place, so there is no "consult the allocator instead" to override the way `load_into`/
+      `store_from` are. This one design choice is what keeps the whole checkpoint from needing to touch
+      `liveness.py`/`regalloc.py`/`parallel_copy.py` at all
+- [x] `target/x86_64/encode.py` grows a width-generic (4 = `f32`/`ss`, 8 = `f64`/`sd`) SSE2 family:
+      `movs_load`/`movs_store` (fixed to return a patch offset at all -- M4's own `movsd_load` silently
+      discarded it, never a problem until a `RipMem` float-constant operand needed one), `s_binop_rr`
+      (add/sub/mul/div), `ucomis_rr`, `xorp_rr` (negation), `cvtsi2s_rr`/`cvttsi2s_rr` (int64 <-> float),
+      `cvts2s_rr` (`f32 <-> f64`). 15 new golden cases in `tests/encode/instructions.{py,expected}` (74
+      total, up from 59), each independently confirmed against a real `objdump` disassembly
+- [x] Parameter passing, call arguments, and return all split into two independent counters/register
+      files (`XMM_ARG_REGS`/`XMM_RETURN_REG`, new in `regs.py`) instead of one shared `ARG_REGS`
+      sequence -- fixed in *four* places that each had their own copy of "zip params with ARG_REGS"
+      (the naive tier's prologue and `_emit_call`, the SSA tier's prologue and its parallel-copy-based
+      `_load_args_into_regs`), since a float argument is never a candidate for the int parallel-copy
+      machinery (`_location_moves` skips it) the same reason it is never a candidate for `regalloc.py`.
+      Block-argument edge copies (`_emit_edge_copy`/`_emit_edge_copy_with_result`, in *both* tiers --
+      the naive tier's own copy of this was the one piece checkpoint 14 almost shipped without, caught
+      by `float_loop.axp` crashing with a `KeyError` under `--naive-regalloc`, not by inspection) route
+      a float param through the same `load_float_into`/`store_float_from` pair directly, never through
+      `parallel_copy.sequentialize`: every float value owns a never-reused slot, so a plain sequential
+      copy can never collide the way GP register/spill-slot reuse can
+- [x] **A real bug caught only by actually running the native binary, not by reasoning about the
+      encoding:** `fneg`'s first implementation XORed the sign bit directly against a `.rodata` mask
+      through `xorpd`'s own memory operand form -- which requires that address 16-byte *aligned*, a
+      guarantee an arbitrary `.rodata` offset does not have. Violating it raises `#GP`, delivered as a
+      `SIGSEGV` with a nonsensical `si_addr=NULL`, not a clean "unmapped page" fault -- genuinely
+      confusing until `strace`'s own `si_addr` field was inspected directly. Fixed by loading the mask
+      into a scratch XMM register via `movs_load` (which has no alignment requirement, being a scalar
+      move) first, then `xorp_rr`'s register-to-register form (no memory access at all by that point)
+- [x] Hand-verified via `objdump` beyond the golden encoder cases: `add_mul`'s own disassembly shows the
+      three `f64` parameters landing in `xmm0`-`xmm2` and the arithmetic chain exactly as designed;
+      `classify`'s own disassembly shows `oeq` as `ucomisd`+`sete`+`setnp`+`and` and `ogt` as
+      `ucomisd`+`seta`, matching the ordered-comparison mapping documented in `_emit_fcmp`
+- [x] `tests/run/float_arith.axp` (exit 187): parameters, all four arithmetic ops, and negation, with
+      the final return value shaped specifically to distinguish a sign bug in `fneg` from a magnitude
+      bug in `combine` (simply adding the two back together would have hidden exactly that class of
+      bug). `tests/run/float_cmp.axp` (exit 224): all six ordered comparisons, including the two
+      compound ones (`oeq`/`one`). `tests/run/float_convert.axp` (exit 31): `sitofp`/`fptosi`/`fpext`/
+      `fptrunc` chained together. `tests/run/float_loop.axp` (exit 7): a float accumulator carried as a
+      `while` loop's own block parameter -- the one fixture that caught the naive tier's missing
+      edge-copy fix, and that specifically exercises `_emit_edge_copy` under real iteration, not just a
+      single straight-line call
+- [x] Full regression, both tiers: all 28 `tests/run/*.axp` fixtures pass under `ir-interp`/`native`/
+      `repro`/`regalloc-stress` (all four limits) on the real SSA tier, and all four new float fixtures
+      independently re-verified under `--naive-regalloc` too (not part of the automated suite's own
+      per-fixture loop, since `run_tests.py`'s `native`/`repro`/`regalloc-stress` stages exercise only
+      the real tier by default -- a manual check matching the rigor the naive-tier edge-copy bug needed
+      to be caught at all)
+- [ ] **Carry-forwards:** `uitofp`/`fptoui` (unsigned int <-> float -- x86-64 has no single-instruction
+      unsigned form before AVX-512's `cvtusi2sd`, not worth the comparison-and-branch workaround before
+      anything needs it); float values as struct fields, array elements, or `atomic_*` operands; a float
+      ok-arm in an error union's `ret.err`/`call.err` path (the naive tier's `ret.err` and the SSA
+      tier's `_emit_edge_copy_with_result`'s own `params[0]` are both still int-only); `@fast_math`;
+      vector (`vec<f32/f64, N>`) forms entirely (M8); the `let $i: int32 = ...`/explicit-annotation
+      workaround one `tests/run/float_convert.axp` expression needed for an unrelated, pre-existing
+      `let`-inference quirk with a composite expression shape, not investigated further since it is
+      orthogonal to float support itself
+- [ ] CI green on `main` for this checkpoint
+
 ## Next steps
 1. ~~Push `m5/isel-regalloc`, confirm CI is green, merge to `main`.~~ Done (merge commit `b51ee92`, CI
    green on `main`).
@@ -942,14 +1017,20 @@ memory.md §5's own "hugepage/prefault" checklist item: "`grow` = `mprotect(RW)`
     `main`).
 11. ~~M6 checkpoint 13: `madvise(MADV_HUGEPAGE)` on arena growth.~~ Done (merge commit `0973222`, CI
     green on `main`).
-12. M6 checkpoint 14, next: `_start` reading `argc`/`argv`/`envp`/auxv (PLAN §4.6 step 1), the
-    prerequisite for vDSO `clock_gettime` (`AT_SYSINFO_EHDR`) -- the remaining ELF dynamic-symbol
-    lookup needed to actually *use* the vDSO is a large, high-risk piece of its own, carried forward
-    separately from this plumbing step. After that: scalar float arithmetic in the backend (today's
-    codegen has none at all -- no `f32`/`f64` parameter passing, return, or register allocation), the
-    real prerequisite `std.math` itself needs before any function in it can be written. `using { }`
-    (swapping `ctx.alloc`) stays carried forward until a real Allocator abstraction exists; a formal
-    `10^8`-allocation benchmark run is also still open.
+12. ~~M6 checkpoint 14: scalar `f32`/`f64` arithmetic, comparisons and conversions in the backend.~~
+    Done locally (all 28 fixtures green under every stage on the real tier, all four new float
+    fixtures re-verified under `--naive-regalloc`, hand-verified via `objdump`), pending push/CI/merge.
+13. M6 checkpoint 15, next: `std.math`'s first real functions over checkpoint 14's new float backend --
+    `sqrt` first (a single correctly-rounded `sqrtsd`/`sqrtss` instruction, zero numerical-approximation
+    risk), `abs`/`min`/`max`/`floor`/`ceil`/`round`/`trunc` next (all single SSE4.1/SSE2 instructions
+    too). The genuinely transcendental functions (`exp`/`log`/`sin`/`cos`/`pow`/...) need real
+    polynomial-approximation work to meet PLAN §1.6's own accuracy tiers (SLEEF-style, <=1.0 ULP
+    accurate / <=3.5 ULP fast) and stay carried forward as their own, much larger piece. After that:
+    `_start` reading `argc`/`argv`/`envp`/auxv (PLAN §4.6 step 1), the prerequisite for vDSO
+    `clock_gettime` (`AT_SYSINFO_EHDR`) -- the remaining ELF dynamic-symbol lookup needed to actually
+    *use* the vDSO is a large, high-risk piece of its own, carried forward separately from this
+    plumbing step. `using { }` (swapping `ctx.alloc`) stays carried forward until a real Allocator
+    abstraction exists; a formal `10^8`-allocation benchmark run is also still open.
 
 ## Environment notes
 - **Development machine:** Windows 10 IoT Enterprise LTSC 2021.
@@ -1051,6 +1132,10 @@ memory.md §5's own "hugepage/prefault" checklist item: "`grow` = `mprotect(RW)`
 | 2026-12-18 | The real ~44-class size table (checkpoint 12) is a doubling-with-quarter-steps progression (8 to 32768, each power-of-two range split into 4 linearly-spaced classes) -- the standard jemalloc/mimalloc shape, chosen because checkpoint 10 already generated every other piece (classify chain, free-list array size, per-class branches) directly from `len(CLASS_SIZES)`, so no other code needed to change to adopt it | link.py |
 | 2026-12-18 | `HEAP_CHUNK_SIZE` stays a fixed 64 KiB across every class rather than scaling up for the largest ones -- the top few classes only fit one block per refill (an `mmap` on nearly every allocation there), a known amortization gap, not a correctness one; real per-class segment sizing (mimalloc's own approach) is carried forward | link.py |
 | 2026-12-18 | `madvise(MADV_HUGEPAGE)` (checkpoint 13) is the one piece of memory.md §5's "hugepage/prefault" buildable without a real, user-facing `Arena` type existing first -- `Arena.reserve($bytes, hugetlb: true)`/`prefault: true` are that type's own API surface, carried forward until the type itself exists | memory.md §5, link.py |
+| 2026-12-19 | Checkpoint 14 scopes float values to "always a dedicated stack slot, never a persistently-allocated register" -- the same simplification M4's naive integer tier used before M5's real RegAlloc -- rather than adding a second (XMM) register class to `regalloc.py`/`liveness.py`/`parallel_copy.py`; this is what let the whole checkpoint land without touching any of those three files | codegen.py, codegen_ssa.py |
+| 2026-12-19 | `xorps`/`xorpd`'s own memory-operand form is never used for float negation (checkpoint 14) -- it requires a 16-byte-*aligned* address, which an arbitrary `.rodata` offset is not guaranteed to be, and a real run (not encoding review) caught the `#GP`/`SIGSEGV` this causes; the mask is always loaded into a scratch XMM register via the alignment-free `movs_load` first, then XORed register-to-register | encode.py, codegen.py |
+| 2026-12-19 | `uitofp`/`fptoui` (unsigned int <-> float conversions) are carried forward from checkpoint 14 -- x86-64 has no single-instruction unsigned form before AVX-512's `cvtusi2sd`, and the signed-comparison-and-branch software workaround is not worth building before `std.math`/anything else actually needs it | encode.py, codegen.py |
+| 2026-12-19 | `std.math`'s own functions are sequenced by instruction-level risk, not spec order: `sqrt`/`abs`/`min`/`max`/`floor`/`ceil`/`round`/`trunc` (each one correctly-rounded x86 instruction, zero approximation risk) come before the genuinely transcendental functions (`exp`/`log`/`sin`/`cos`/`pow`/...), which need real SLEEF-style polynomial approximation work to meet PLAN §1.6's own ULP accuracy tiers and are a much larger, separate undertaking | PLAN §1.6, §10.C |
 
 ## Bugs found and fixed while writing M5 (kept here as a record, not in code comments, per RULE §9)
 - **`regalloc.py`'s two register pools silently shared physical registers without the allocator knowing
