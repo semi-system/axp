@@ -915,7 +915,7 @@ memory.md §5's own "hugepage/prefault" checklist item: "`grow` = `mprotect(RW)`
       `MAP_HUGETLB`/`MAP_POPULATE` options) are a real user-facing `Arena` *type*'s own API, which does
       not exist yet (only the hidden, compiler-internal temp arena does) -- this checkpoint is the one
       piece of "hugepage/prefault" buildable without that type existing first
-- [ ] CI green on `main` for this checkpoint
+- [x] CI green on `main` for this checkpoint (merge commit `0973222`)
 
 ## Next steps
 1. ~~Push `m5/isel-regalloc`, confirm CI is green, merge to `main`.~~ Done (merge commit `b51ee92`, CI
@@ -940,8 +940,8 @@ memory.md §5's own "hugepage/prefault" checklist item: "`grow` = `mprotect(RW)`
    `033d47f`, CI green on `main`).
 10. ~~M6 checkpoint 12: the real ~44-class size table.~~ Done (merge commit `37e9782`, CI green on
     `main`).
-11. ~~M6 checkpoint 13: `madvise(MADV_HUGEPAGE)` on arena growth.~~ Done locally (all 24 fixtures
-    green, hand-verified via `strace`), pending push/CI/merge.
+11. ~~M6 checkpoint 13: `madvise(MADV_HUGEPAGE)` on arena growth.~~ Done (merge commit `0973222`, CI
+    green on `main`).
 12. M6 checkpoint 14, next: `_start` reading `argc`/`argv`/`envp`/auxv (PLAN §4.6 step 1), the
     prerequisite for vDSO `clock_gettime` (`AT_SYSINFO_EHDR`) -- the remaining ELF dynamic-symbol
     lookup needed to actually *use* the vDSO is a large, high-risk piece of its own, carried forward
