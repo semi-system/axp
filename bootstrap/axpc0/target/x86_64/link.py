@@ -128,6 +128,125 @@ def _temp_poison_ops():
     ]
 
 
+HEAP_ALLOC_NAME = codegen.HEAP_ALLOC_NAME
+HEAP_FREE_NAME = codegen.HEAP_FREE_NAME
+HEAP_TABLE_NAME = "__heap_table"  # contains "__", so no user static global can ever collide with it (PLAN §4.4b)
+HEAP_TABLE_SLOTS = 64
+HEAP_SLOT_SIZE = 24  # ptr(8) + size(8) + alive(8), scanned linearly -- see the M6 checkpoint 7 decision log
+HEAP_TABLE_BYTES = HEAP_TABLE_SLOTS * HEAP_SLOT_SIZE
+_MAP_PRIVATE_ANON = 0x02 | 0x20  # MAP_PRIVATE | MAP_ANONYMOUS (no NORESERVE: these pages are meant to be used)
+
+
+def _heap_alloc_ops(rodata):
+    """`__axp_heap_alloc(rdi=size) -> rax=ptr` (memory.md §6/§7): the
+    M6 single-thread `Heap`'s backing allocator for `alloc(...)` --
+    scoped all the way down to a raw per-request `mmap`, rounded up to
+    a whole page, with no size classes yet (PLAN §2's own ~48-class
+    design is carried forward to a later checkpoint). The linear scan
+    for a free slot in `__heap_table` is this checkpoint's debug-
+    allocator side table (memory.md §8), not a performance path --
+    `HEAP_TABLE_SLOTS` is a small, fixed, honestly-scoped cap, not a
+    growable/hashed table."""
+    scan_lbl = "__axp_heap_alloc$scan"
+    found_lbl = "__axp_heap_alloc$found"
+    full_lbl = "__axp_heap_alloc$full"
+    msg = b"heap: allocation table exhausted\n"
+    msg_label = rodata.intern(msg)
+    table_label = codegen.global_label(HEAP_TABLE_NAME)
+    return [
+        ("mov_rr", 8, R.RAX, R.RDI),
+        ("alu_imm", "add", 8, R.RAX, 4095),
+        ("alu_imm", "and", 8, R.RAX, -4096),          # rax = size rounded up to a page
+        ("alu_imm", "sub", 8, R.RSP, 16),
+        ("store", 8, R.RSP, 0, R.RAX),                  # stash the rounded size -- `syscall` leaves no
+                                                           # caller-saved register free to hold it otherwise
+        ("mov_rr", 8, R.RSI, R.RAX),
+        ("mov_imm", R.RDI, 0),
+        ("mov_imm", R.RDX, 3),                             # PROT_READ | PROT_WRITE
+        ("mov_imm", R.R10, _MAP_PRIVATE_ANON),
+        ("mov_imm", R.R8, 0xFFFFFFFFFFFFFFFF),                # fd = -1
+        ("mov_imm", R.R9, 0),
+        ("mov_imm", R.RAX, 9),                                  # SYS_mmap
+        ("syscall",),                                             # rax = base (mmap failure is a carry-forward:
+                                                                      # not checked here, see the decision log)
+        ("load", 8, R.RCX, R.RSP, 0, False),
+        ("alu_imm", "add", 8, R.RSP, 16),
+        ("lea_rip", R.R11, table_label),
+        ("mov_imm", R.R8, 0),
+        ("label", scan_lbl),
+        ("alu_imm", "cmp", 8, R.R8, HEAP_TABLE_BYTES),
+        ("jcc", "ae", full_lbl),
+        ("mov_rr", 8, R.R9, R.R11),
+        ("alu", "add", 8, R.R9, R.R8),
+        ("load", 8, R.RDX, R.R9, 16, False),              # this slot's own "alive" field
+        ("alu_imm", "cmp", 8, R.RDX, 0),
+        ("jcc", "e", found_lbl),
+        ("alu_imm", "add", 8, R.R8, HEAP_SLOT_SIZE),
+        ("jmp", scan_lbl),
+        ("label", found_lbl),
+        ("store", 8, R.R9, 0, R.RAX),                        # slot.ptr = the mmap'd base (the result)
+        ("store", 8, R.R9, 8, R.RCX),                          # slot.size = rounded size (`free` needs it for munmap)
+        ("mov_imm", R.RDX, 1),
+        ("store", 8, R.R9, 16, R.RDX),                          # slot.alive = 1
+        ("ret",),
+        ("label", full_lbl),
+        # `call` requires 16-byte alignment (abi.md §3); entry rsp%16
+        # is 8 here (an ordinary callee's own, untouched by the
+        # sub/add rsp,16 pair above, which nets to zero) -- no `push
+        # rbp` prologue exists in this leaf helper to fix it the way
+        # an ordinary AXP function body's frame already does.
+        ("alu_imm", "sub", 8, R.RSP, 8),
+        ("lea_rip", R.RDI, msg_label),
+        ("mov_imm", R.RSI, len(msg)),
+        ("call", codegen.PANIC_NAME),
+    ]
+
+
+def _heap_free_ops(rodata):
+    """`__axp_heap_free(rdi=ptr) -> void` (memory.md §8): the other
+    half of checkpoint 7's debug allocator -- a linear scan of
+    `__heap_table` for a slot whose own `ptr` field matches exactly.
+    Not found at all, or found but already `alive == 0`, are both
+    "a stale or duplicate pointer" (memory.md §8's own wording covers
+    both; this round does not need two different messages to satisfy
+    it) and both trap via `__axp_panic` rather than return."""
+    scan_lbl = "__axp_heap_free$scan"
+    next_lbl = "__axp_heap_free$next"
+    bad_lbl = "__axp_heap_free$invalid"
+    msg = b"heap: invalid or double free\n"
+    msg_label = rodata.intern(msg)
+    table_label = codegen.global_label(HEAP_TABLE_NAME)
+    return [
+        ("lea_rip", R.R11, table_label),
+        ("mov_imm", R.R8, 0),
+        ("label", scan_lbl),
+        ("alu_imm", "cmp", 8, R.R8, HEAP_TABLE_BYTES),
+        ("jcc", "ae", bad_lbl),
+        ("mov_rr", 8, R.R9, R.R11),
+        ("alu", "add", 8, R.R9, R.R8),
+        ("load", 8, R.RDX, R.R9, 0, False),
+        ("alu", "cmp", 8, R.RDX, R.RDI),
+        ("jcc", "ne", next_lbl),
+        ("load", 8, R.RDX, R.R9, 16, False),
+        ("alu_imm", "cmp", 8, R.RDX, 0),
+        ("jcc", "e", bad_lbl),                            # matched but already dead -- double free
+        ("mov_imm", R.RDX, 0),
+        ("store", 8, R.R9, 16, R.RDX),                      # slot.alive = 0
+        ("load", 8, R.RSI, R.R9, 8, False),                   # rsi = this block's own size, for munmap
+        ("mov_imm", R.RAX, 11),                                 # SYS_munmap
+        ("syscall",),
+        ("ret",),
+        ("label", next_lbl),
+        ("alu_imm", "add", 8, R.R8, HEAP_SLOT_SIZE),
+        ("jmp", scan_lbl),
+        ("label", bad_lbl),
+        ("alu_imm", "sub", 8, R.RSP, 8),  # see _heap_alloc_ops's matching comment: fixes `call`'s 16-byte alignment
+        ("lea_rip", R.RDI, msg_label),
+        ("mov_imm", R.RSI, len(msg)),
+        ("call", codegen.PANIC_NAME),
+    ]
+
+
 PANIC_NAME = codegen.PANIC_NAME
 _PANIC_ADDR_PREFIX = b"  at 0x"
 
@@ -204,7 +323,8 @@ def link_module(ir_module, module_path, regalloc_limit=None, naive=False):
     `ir/interp.py` oracle)."""
     rodata = codegen.Rodata()
     mangled = {f.name: mangle.mangle_function(module_path, f.name) for f in ir_module.functions}
-    if any(name in (START_NAME, ARENA_GROW_NAME, PANIC_NAME, TEMP_POISON_NAME) for name in mangled.values()):
+    if any(name in (START_NAME, ARENA_GROW_NAME, PANIC_NAME, TEMP_POISON_NAME, HEAP_ALLOC_NAME, HEAP_FREE_NAME)
+           for name in mangled.values()):
         raise codegen.CodegenError("a user function mangled to a reserved runtime name")
     if ir_module.function("main") is None:
         # Collect's own qualified-name scheme is not module-prefixed
@@ -236,6 +356,8 @@ def link_module(ir_module, module_path, regalloc_limit=None, naive=False):
     arena_grow_bytes, arena_grow_fixups = codegen.assemble_function(_arena_grow_ops())
     panic_bytes, panic_fixups = codegen.assemble_function(_panic_ops())
     temp_poison_bytes, temp_poison_fixups = codegen.assemble_function(_temp_poison_ops())
+    heap_alloc_bytes, heap_alloc_fixups = codegen.assemble_function(_heap_alloc_ops(rodata))
+    heap_free_bytes, heap_free_fixups = codegen.assemble_function(_heap_free_ops(rodata))
 
     text = bytearray(start_bytes)
     func_offset = {START_NAME: 0}
@@ -252,6 +374,14 @@ def link_module(ir_module, module_path, regalloc_limit=None, naive=False):
     for local_off, kind, target in temp_poison_fixups:
         global_fixups.append((len(text) + local_off, kind, target))
     text += temp_poison_bytes
+    func_offset[HEAP_ALLOC_NAME] = len(text)
+    for local_off, kind, target in heap_alloc_fixups:
+        global_fixups.append((len(text) + local_off, kind, target))
+    text += heap_alloc_bytes
+    func_offset[HEAP_FREE_NAME] = len(text)
+    for local_off, kind, target in heap_free_fixups:
+        global_fixups.append((len(text) + local_off, kind, target))
+    text += heap_free_bytes
     for name in sorted(compiled):  # elf.md §3: sorted mangled-name order
         func_offset[name] = len(text)
         body, fixups = compiled[name]
@@ -304,6 +434,15 @@ def link_module(ir_module, module_path, regalloc_limit=None, naive=False):
         padded_size = g.size + ((-g.size) % 8)
         global_addr[g.name] = data_vaddr + data_cursor + bss_cursor
         bss_cursor += padded_size
+    # The heap side table (checkpoint 7's debug allocator, memory.md
+    # §8) is reserved the same way: always-zero-initialized, so it
+    # lives in `.bss` too, referenced by `__axp_heap_alloc`/
+    # `__axp_heap_free` through the ordinary `__axp_global$` `lea_rip`
+    # mechanism static globals already use -- `HEAP_TABLE_NAME`
+    # contains "__", which no user identifier may (PLAN §4.4b), so
+    # this can never collide with a real `static` global.
+    global_addr[HEAP_TABLE_NAME] = data_vaddr + data_cursor + bss_cursor
+    bss_cursor += HEAP_TABLE_BYTES
     bss_size = bss_cursor
     # `_start` sits at text offset 0 (`func_offset[START_NAME] == 0`),
     # so `r15_imm_offset` is already the right offset into `text`
@@ -333,7 +472,9 @@ def link_module(ir_module, module_path, regalloc_limit=None, naive=False):
     symbols = [(START_NAME, func_offset[START_NAME], len(start_bytes), True),
                (ARENA_GROW_NAME, func_offset[ARENA_GROW_NAME], len(arena_grow_bytes), False),
                (PANIC_NAME, func_offset[PANIC_NAME], len(panic_bytes), False),
-               (TEMP_POISON_NAME, func_offset[TEMP_POISON_NAME], len(temp_poison_bytes), False)]
+               (TEMP_POISON_NAME, func_offset[TEMP_POISON_NAME], len(temp_poison_bytes), False),
+               (HEAP_ALLOC_NAME, func_offset[HEAP_ALLOC_NAME], len(heap_alloc_bytes), False),
+               (HEAP_FREE_NAME, func_offset[HEAP_FREE_NAME], len(heap_free_bytes), False)]
     for name, (body, _fixups) in compiled.items():
         symbols.append((name, func_offset[name], len(body), False))
 

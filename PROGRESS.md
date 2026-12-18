@@ -1,19 +1,21 @@
 # AXP — Progress
 
-Last updated: 2026-12-18 (M6 checkpoint 6: debug-mode `0xDD` poisoning on `temp { }` exit)
+Last updated: 2026-12-18 (M6 checkpoint 7: `alloc`/`free` over a real `Heap`-backing `PageAllocator`, with double-free/invalid-free trapping)
 
 ## Current status
 - **Active milestone:** M6 — runtime + core std (Context, `r14` cold path, VM arena, `using`/`temp`/
-  `defer`, panic, `static`, constructors, debug allocator). M0 through M5 are done and merged. Six M6
+  `defer`, panic, `static`, constructors, debug allocator). M0 through M5 are done and merged. Seven M6
   checkpoints are done: `static` module-level globals (a real third `PT_LOAD`/`.data`/`.bss` ELF
   segment); Context (`r15`)/`r14`'s lazy-commit bump allocator/VM arena -- a real `mmap`+`mprotect`
   mechanism, hand-verified against `strace`; `temp { }` blocks; the scope-stack cleanup machinery
   (`defer`, plus `temp { }` with an early `return`/`break`/`continue` inside it); `panic` (a real
   native function reached via an ordinary `call`, so its own `[rsp]` return address is genuine --
-  hand-verified against both `strace` and `objdump`); and debug-mode `0xDD` poisoning of a `temp { }`
-  block's own range on exit (memory.md §8's "reset temp memory is filled with 0xDD"), the first slice
-  of the debug allocator itself. See the M6 checklist below for what's next (`using`, the rest of the
-  debug allocator, `Heap`).
+  hand-verified against both `strace` and `objdump`); debug-mode `0xDD` poisoning of a `temp { }`
+  block's own range on exit (memory.md §8's "reset temp memory is filled with 0xDD"); and `alloc`/
+  `free` over a real per-request `mmap`/`munmap` page allocator with a generation-style side table that
+  traps a double or invalid `free` (PLAN's own M6 "Done when": "debug catches double-free"), hand-
+  verified against `strace` and `objdump`. See the M6 checklist below for what's next (`using`, the
+  mimalloc-style size-classed `Heap` itself, `std.math`, vDSO, constructors/destructors, MXCSR).
 - **Target:** x86_64. The arm64 track is not started; it waits for x86_64 M9.
 - **Branch:** `main` (`m5/isel-regalloc` merged `--no-ff`, CI green); this round is on `m6/runtime`.
 - **Build order change (2026-12-17):** M9 (self-host) now runs right after M6, ahead of M7/M8 -- see
@@ -34,7 +36,7 @@ directly in AXP inside `compiler/`, never implemented in Python first.
 | M3 | AXP-IR, Braun SSA, verifier, interpreter | Done |
 | M4 | x86_64 encoder (base + SSE2 + VEX), relocation, ELF writer | Done |
 | M5 | ISel, two-address, linear scan, frame, AXP-ABI, atomics | Done (error unions, `select`, atomics, `become`, `syscall6`, struct-by-value params, and a real SSA linear-scan register allocator; merged, CI green on `main`) |
-| M6 | Runtime + core std, vDSO, debug allocator | In progress -- checkpoints 1 (`static` globals), 2 (Context/`r14`/VM arena), 3 (`temp { }`), 4 (`defer`, scope-stack cleanup), 5 (`panic`) and 6 (debug-mode `temp { }` poisoning) done; `using`/the rest of the debug allocator/`Heap`/`std.math`/vDSO not started |
+| M6 | Runtime + core std, vDSO, debug allocator | In progress -- checkpoints 1 (`static` globals), 2 (Context/`r14`/VM arena), 3 (`temp { }`), 4 (`defer`, scope-stack cleanup), 5 (`panic`), 6 (debug-mode `temp { }` poisoning) and 7 (`alloc`/`free`, double-free trap) done; `using`/the size-classed `Heap`/`std.math`/vDSO/constructors/MXCSR not started |
 | M9 | Self-host (`axpc2 == axpc3`); `bootstrap/axpc0` frozen afterward | Not started -- moved up, right after M6 |
 | M7 | Core optimizer | Not started -- written in AXP inside `compiler/`, after M9 |
 | M8 | SIMD, EVEX, `.altinstructions`, `@cpu_dispatch` | Not started -- written in AXP inside `compiler/`, after M9 |
@@ -630,6 +632,69 @@ a real, tested behaviour, not just prose.
       $arena { }` (swapping `ctx.alloc`) still needs a real Allocator abstraction
 - [x] CI green on `main` for this checkpoint (merge commit `27d5dc4`)
 
+### M6, checkpoint 7: `alloc`/`free` over a real page allocator, with double-free trapping
+PLAN's own M6 "Done when" criterion ("debug catches double-free") made real, by finishing what
+checkpoint 6 could not reach alone: the debug allocator's generation-style side table over genuine heap
+blocks (memory.md §8). Scoped to a raw per-request `mmap`/`munmap` page allocator -- `docs/spec/memory.md`
+§7's own `PageAllocator`, and the documented fallback `std.mem.Heap` itself uses for large requests --
+not yet the ~48-size-class mimalloc-style `Heap` PLAN §2 describes; that is its own, larger, next
+checkpoint, now that this one gives it a real backing allocator to sit on.
+- [x] `alloc($expr)`/`free($ptr)` (memory.md §6/§7, PLAN §2) are lowered for real -- `sema.py` already
+      type-checked both since M2 (`alloc`'s own existing rule, `t.Pointer(self._check_expr(...))`,
+      needed no change at all). `lower.py`'s `_lower_alloc` is scoped to a struct-constructor argument
+      (matching the parser's own existing fix-it hint, "alloc(Type(...)) for a pointer"): it computes
+      the struct's layout size, emits a new `heap_alloc` IR instruction for that many bytes, and reuses
+      `_store_struct_ctor` -- the exact same field-initializing code an ordinary local `let $x =
+      Point(1, 2);` already uses -- to write the fields there instead of into an `alloca` slot. `free`
+      lowers to the new `heap_free` IR instruction. Both added to `const_fold.py`'s `_NOT_FOLDABLE`,
+      `dce.py`'s `_SIDE_EFFECTS`, and `liveness.py`'s `_CALL_LIKE` (both are real native calls)
+- [x] `ir/interp.py`: `heap_alloc`/`heap_free` track a plain Python `set` of live segment ids
+      (`Machine._heap_live`) standing in for the native side table -- `heap_free` on an unknown or
+      already-freed segment raises the same `Panicked` exception `panic(...)` itself uses, so the
+      interpreter and native agree on exit 134 for the exact same program, not just on the ordinary
+      exit-code path
+- [x] `target/x86_64/codegen.py`: both are a `load_into(rdi, ptr-or-size)` and a `call`, nothing more --
+      every real decision lives in `link.py`'s two new hand-written native functions (placed like
+      `_start`/`__axp_arena_grow`/`__axp_panic`/`__axp_temp_poison`):
+      - `__axp_heap_alloc(rdi=size) -> rax=ptr`: rounds up to a page, `mmap(NULL, n, PROT_READ|WRITE,
+        MAP_PRIVATE|ANONYMOUS, -1, 0)`, then linearly scans a fixed `__heap_table` (64 slots of
+        `{ptr, size, alive}`, reserved in `.bss` next to the other M6 runtime-internal blocks, addressed
+        through the exact same `__axp_global$`/`lea_rip` mechanism a `static` global already uses --
+        `__heap_table` contains `__`, which no user identifier may, PLAN §4.4b, so it can never collide)
+        for a dead slot to claim; a table with no free slot panics ("heap: allocation table exhausted")
+      - `__axp_heap_free(rdi=ptr) -> void`: scans the same table for a slot whose `ptr` field matches
+        exactly; found-and-alive marks it dead and `munmap`s the block; not-found-at-all *or*
+        found-but-already-dead both panic ("heap: invalid or double free") -- memory.md §8's own wording
+        covers both cases, so one message is enough
+      - Neither helper has an ordinary prologue (both are leaf functions reached directly by `call`, the
+        same shape `__axp_arena_grow` already established), so each panic path does its own one-off
+        `sub rsp, 8` immediately before `call __axp_panic` to restore the 16-byte alignment abi.md §3
+        requires at a `call` -- the one new wrinkle none of M6's earlier hand-written helpers needed,
+        since none of them made a nested `call` of their own before this checkpoint
+- [x] Hand-verified end to end, not just by matching exit codes: `strace -e trace=mmap,munmap` on
+      `tests/run/heap_alloc_free.axp` shows exactly the temp arena's own 1 GiB `PROT_NONE` reservation
+      followed by one real `mmap(NULL, 4096, PROT_READ|PROT_WRITE, ...)` and, after `free`, one matching
+      `munmap` of that same 4096 bytes; `tests/run/heap_double_free.axp`'s stderr reads exactly
+      `heap: invalid or double free\n  at 0x...\n` (exit 134), and `objdump` confirms the real
+      `call __axp_panic` inside `__axp_heap_free`'s own disassembly, immediately after the `sub rsp,0x8`
+      alignment fix
+- [x] `tests/run/heap_alloc_free.axp` (exit 12): an ordinary `alloc`-use-`free` round trip -- the
+      struct's three fields read back exactly as constructed, proving the returned memory is real and
+      writable, not just a pointer that happens not to crash. `tests/run/heap_double_free.axp`
+      (exit 134): freeing the exact same pointer twice traps instead of silently corrupting the table or
+      double-`munmap`ing
+- [x] Full regression: all 21 `tests/run/*.axp` fixtures pass under `ir-interp`/`native`/`repro`/
+      `regalloc-stress` (all four limits)
+- [ ] **Carry-forwards:** `mmap` failure (ENOMEM) is not checked -- a negative "address" would be
+      treated as valid and almost certainly fault on first use, an accepted gap for now, same honesty-
+      about-scope style as checkpoint 2's own unchecked `RESERVE_END`; `__heap_table`'s 64 slots are a
+      small fixed cap, not a growable or hashed table (a table-exhaustion panic catches the overflow
+      cleanly rather than leaving it undefined, but the cap itself is a real limit); `alloc` on a bare
+      scalar argument (not a struct constructor) is not lowered; the real ~48-size-class mimalloc-style
+      `Heap` (PLAN §2) -- today's `PageAllocator` is its own documented large-request fallback, not a
+      replacement for it; `ctx.alloc` is not a real, swappable value yet (`using { }` still needs it)
+- [ ] CI green on `main` for this checkpoint
+
 ## Next steps
 1. ~~Push `m5/isel-regalloc`, confirm CI is green, merge to `main`.~~ Done (merge commit `b51ee92`, CI
    green on `main`).
@@ -640,12 +705,15 @@ a real, tested behaviour, not just prose.
    CI green on `main`).
 4. ~~M6 checkpoint 6: debug-mode `0xDD` poisoning on `temp { }` exit.~~ Done (merge commit `27d5dc4`,
    CI green on `main`).
-5. M6 checkpoint 7, next: `PageAllocator` (the simplest of `docs/spec/memory.md` §7's other allocators,
-   and `Heap`'s own documented fallback for large requests) with the rest of the debug allocator's
-   checks layered on it (generation-counter side table, double-free/use-after-free trapping, guard
-   pages) -- a smaller, real prerequisite for the single-thread `Heap` itself, not the full mimalloc-
-   style size-classed allocator in one round. `using { }` (swapping `ctx.alloc`) stays carried forward
-   until a real Allocator abstraction exists.
+5. ~~M6 checkpoint 7: `alloc`/`free` over a real `PageAllocator`, with double-free/invalid-free
+   trapping.~~ Done locally (all 21 fixtures green under every stage, hand-verified via `strace`/
+   `objdump`), pending push/CI/merge.
+6. M6 checkpoint 8, next: the mimalloc-style size-classed `Heap` itself (PLAN §2's ~48 classes, 64 KiB
+   pages from 4 MiB segments) over checkpoint 7's `PageAllocator` as its large-request fallback -- the
+   `10^8 allocations` Done-criterion is a benchmark against this, not against the raw page allocator
+   alone. `using { }` (swapping `ctx.alloc`) stays carried forward until a real Allocator abstraction
+   exists; constructors/destructors, MXCSR default + `@denormal`, and vDSO `clock_gettime` are the rest
+   of M6's own checklist, still untouched.
 
 ## Environment notes
 - **Development machine:** Windows 10 IoT Enterprise LTSC 2021.
@@ -731,6 +799,10 @@ a real, tested behaviour, not just prose.
 | 2026-12-18 | `temp { }`'s exit-time `0xDD` poisoning (memory.md §8) is built as its own `temp_poison` IR instruction emitted by the existing cleanup-frame machinery, not folded into `temp_cursor_set` itself -- keeps "restore the cursor" and "fill what it covered" as two separately-testable, separately-skippable (once a release/debug mode distinction exists) steps | lower.py |
 | 2026-12-18 | `__axp_temp_poison`'s fill loop is hand-written `cmp`/`jae`/`mov`/`add`/`jmp` rather than `rep stosb` -- `encode.py` has no string-instruction encoding yet, and adding one just for this one loop is not worth it before something else actually needs `rep`/`movs`/`stos` | encode.py, link.py |
 | 2026-12-18 | M6's remaining debug-allocator checklist (generation-counter side table, double-free/use-after-free trapping, guard pages) is scoped to come after a `PageAllocator` exists, as its own checkpoint (7) -- `temp { }` poisoning was the one piece buildable on the arena mechanism alone, the rest needs real heap blocks to attach a side table to | PROGRESS.md M6 checklist |
+| 2026-12-18 | `alloc`/`free`'s checkpoint-7 scope is a raw per-request `mmap`/`munmap` page allocator (memory.md §7's own `PageAllocator`), not the ~48-size-class mimalloc-style `Heap` PLAN §2 describes -- the size-classed allocator is its own later checkpoint, now with a real backing allocator (and large-request fallback) to sit on | memory.md §7, link.py |
+| 2026-12-18 | `alloc($expr)` is scoped to a struct-constructor argument only (matching the parser's own existing fix-it hint); a bare scalar argument is not lowered yet -- `sema.py`'s own type rule already supports either, so this is purely a `lower.py`-stage restriction, not a type-checking gap | lower.py |
+| 2026-12-18 | The heap side table (`__heap_table`, double-free/invalid-free detection) is a small, fixed 64-slot array scanned linearly, not a growable or hashed table -- a table-exhaustion panic catches the overflow cleanly, consistent with the project's established "scope now, generalize when something actually needs it" style (regalloc's own two pools, the temp arena's fixed 1 GiB reservation) | link.py |
+| 2026-12-18 | A hand-written native helper that itself issues a nested `call` (checkpoint 7's `__axp_heap_alloc`/`__axp_heap_free`, calling `__axp_panic`) must restore 16-byte stack alignment itself with its own one-off `sub rsp, 8` -- none of M6's earlier hand-written helpers (`__axp_arena_grow`, `__axp_panic`, `__axp_temp_poison`) needed this, since none of them made a nested `call` of their own | link.py, abi.md §3 |
 
 ## Bugs found and fixed while writing M5 (kept here as a record, not in code comments, per RULE §9)
 - **`regalloc.py`'s two register pools silently shared physical registers without the allocator knowing
