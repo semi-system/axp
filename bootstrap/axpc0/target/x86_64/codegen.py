@@ -73,6 +73,8 @@ TEMP_CTX_SIZE = 16
 TEMP_CTX_COMMIT_END_OFFSET = 0
 ARENA_GROW_NAME = "__axp_arena_grow"
 TEMP_POISON_NAME = "__axp_temp_poison"
+HEAP_ALLOC_NAME = "__axp_heap_alloc"
+HEAP_FREE_NAME = "__axp_heap_free"
 PANIC_NAME = "__axp_panic"  # semantics.md §9; placed in link.py like _start/__axp_arena_grow
 
 
@@ -199,6 +201,15 @@ class FuncCodegen:
             return
         if op == "temp_poison":
             self._emit_temp_poison(instr)
+            return
+        if op == "heap_alloc":
+            self.load_into(R.RDI, instr.operands[0])
+            self.ops.append(("call", HEAP_ALLOC_NAME))
+            self.store_from(R.RETURN_REG, instr)
+            return
+        if op == "heap_free":
+            self.load_into(R.RDI, instr.operands[0])
+            self.ops.append(("call", HEAP_FREE_NAME))
             return
         if op in ("scope_enter", "scope_exit"):
             return  # pure compile-time bookkeeping for ir/verify.py's ScopeBalance check; no native effect

@@ -109,12 +109,28 @@ class Machine:
         # fixed capacity to run out of.
         self._temp_seg = self.new_segment(0)
         self.temp_cursor = 0
+        # `alloc`/`free` (M6's single-thread `Heap`, backed by
+        # `__axp_heap_alloc`/`__axp_heap_free` natively): a set of
+        # segment ids currently live, standing in for the native side
+        # table's generation counters -- enough to catch a double/
+        # invalid free (memory.md §8) without simulating real `mmap`.
+        self._heap_live = set()
 
     def new_segment(self, size):
         sid = self._next_segment
         self._next_segment += 1
         self.segments[sid] = bytearray(size)
         return Addr(sid, 0)
+
+    def heap_alloc(self, size):
+        addr = self.new_segment(size)
+        self._heap_live.add(addr.segment)
+        return addr
+
+    def heap_free(self, ptr):
+        if ptr.offset != 0 or ptr.segment not in self._heap_live:
+            raise Panicked()  # memory.md §8: a stale or duplicate pointer traps
+        self._heap_live.discard(ptr.segment)
 
     def temp_bump(self, size):
         old_cursor = self.temp_cursor
@@ -357,6 +373,11 @@ def _execute(machine, instr, env):
         start, end = ops[0].offset, machine.temp_cursor
         if end > start:
             machine.segments[machine._temp_seg.segment][start:end] = bytes([0xDD]) * (end - start)
+        return None
+    if op == "heap_alloc":
+        return machine.heap_alloc(ops[0])
+    if op == "heap_free":
+        machine.heap_free(ops[0])
         return None
     if op in ("scope_enter", "scope_exit"):
         return None  # pure compile-time bookkeeping; see codegen.py's own no-op case

@@ -1094,13 +1094,17 @@ class FnLower:
                 return self._lower_syscall6(expr)
             if name == "temp_alloc" and len(expr.args) == 1:
                 return self._lower_temp_alloc(expr)
+            if name == "alloc" and len(expr.args) == 1:
+                return self._lower_alloc(expr)
+            if name == "free" and len(expr.args) == 1:
+                return self._lower_free(expr)
             if name == "panic" and len(expr.args) == 1:
                 return self._lower_panic(expr)
             if name in self.program.functions:
                 return self._lower_direct_call(name, expr, expected)
         raise LowerError("call to an unsupported callee ({}) is not lowered in M5; only direct calls "
-                          "to known free functions, print/println, select, syscall6, temp_alloc, panic "
-                          "and the atomic_* builtins are".format(type(expr.callee).__name__))
+                          "to known free functions, print/println, select, syscall6, temp_alloc, alloc, "
+                          "free, panic and the atomic_* builtins are".format(type(expr.callee).__name__))
 
     def _lower_syscall6(self, expr):
         args = [self.lower_expr(a.value, "i64") for a in expr.args]
@@ -1123,6 +1127,43 @@ class FnLower:
             raise LowerError("temp_alloc's size must be a multiple of 16 (memory.md §1.2), got {}".format(
                 size.value))
         return self.b.emit("temp_bump", "ptr", [size])
+
+    def _lower_alloc(self, expr):
+        """`alloc($expr)` (memory.md §6/§7, PLAN §2): heap-allocates
+        room for a struct constructor's own fields, initializes them
+        there (reusing `_store_struct_ctor`, the exact same field-
+        writing logic a local `let $x = Point(1, 2);` already uses --
+        only the destination address differs), and returns a pointer
+        to it. `ctx.alloc` itself is not a real, swappable value yet
+        (M6's `using { }` carry-forward) -- this always goes through
+        the one native `__axp_heap_alloc` helper `codegen.py`/`link.py`
+        provide, the M6 single-thread `Heap`'s own backing allocator.
+        Scoped to a struct-constructor argument for now, matching the
+        parser's own fix-it hint ("alloc(Type(...)) for a pointer") --
+        a bare scalar argument is not lowered yet."""
+        arg_expr = expr.args[0].value
+        if isinstance(arg_expr, ast.CallExpr) and isinstance(arg_expr.callee, ast.PathExpr) and \
+                len(arg_expr.callee.segments) == 1 and arg_expr.callee.segments[0] in self.program.structs:
+            struct = self.program.structs[arg_expr.callee.segments[0]]
+            lay = layout.ensure_struct_layout(struct, None, None)
+            addr = self.b.emit("heap_alloc", "ptr", [ir.Const("i64", lay.size)])
+            self._store_struct_ctor(addr, struct, arg_expr)
+            return addr
+        raise LowerError("'alloc' is scoped to a struct-constructor argument in M6 (e.g. "
+                          "'alloc(Point(1, 2))'); a bare scalar argument is not lowered yet")
+
+    def _lower_free(self, expr):
+        """`free($ptr)` (memory.md §6/§7): the companion to `alloc`,
+        returning the block to the same `__axp_heap_alloc`/
+        `__axp_heap_free` side table -- which is also the M6 debug
+        allocator's own double-free/use-after-free trap (memory.md §8:
+        "generation counter in a side table, free of a stale or
+        duplicate pointer traps"), unconditionally here rather than
+        gated behind a release/debug mode distinction that does not
+        exist yet."""
+        ptr = self.lower_expr(expr.args[0].value, "ptr")
+        self.b.emit("heap_free", None, [ptr])
+        return None
 
     def _lower_panic(self, expr):
         """`panic($msg): never` (semantics.md §9): prints the message

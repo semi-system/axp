@@ -1,0 +1,18 @@
+module run.heap_double_free;
+
+// M6 checkpoint 7's own debug-allocator Done-criterion (PLAN §7's
+// milestone table: "debug catches double-free"): freeing the exact
+// same pointer twice must trap (memory.md §8), not silently succeed
+// or corrupt the heap side table.
+struct Vec3 {
+    $x: int32;
+    $y: int32;
+    $z: int32;
+}
+
+function main(): int32 {
+    let $p: *Vec3 = alloc(Vec3(1, 2, 3));
+    free($p);
+    free($p);
+    return 0;
+}

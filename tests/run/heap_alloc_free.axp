@@ -1,0 +1,19 @@
+module run.heap_alloc_free;
+
+// M6 checkpoint 7: `alloc`/`free` (memory.md §6/§7) over the single-
+// thread `Heap`'s backing `__axp_heap_alloc`/`__axp_heap_free`. An
+// ordinary alloc-use-free round trip: the struct's fields must read
+// back exactly as constructed, proving the heap block is real,
+// writable memory, not just a pointer that happens not to crash.
+struct Vec3 {
+    $x: int32;
+    $y: int32;
+    $z: int32;
+}
+
+function main(): int32 {
+    let $p: *Vec3 = alloc(Vec3(3, 4, 5));
+    let $sum = $p.x + $p.y + $p.z;
+    free($p);
+    return $sum;
+}
