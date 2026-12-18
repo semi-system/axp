@@ -103,6 +103,31 @@ def _arena_grow_ops():
     ]
 
 
+TEMP_POISON_NAME = codegen.TEMP_POISON_NAME
+
+
+def _temp_poison_ops():
+    """`__axp_temp_poison(rdi=start, rsi=end) -> void` (memory.md §8:
+    "reset temp memory is filled with 0xDD"): a tight byte loop, not
+    `rep stosb` -- `encode.py` has no string-instruction support yet,
+    and a plain compare/store/increment loop needs none. No stack
+    frame (calls nothing, touches no stack-relative memory), same
+    shape as `__axp_arena_grow`."""
+    loop_lbl = "__axp_temp_poison$loop"
+    done_lbl = "__axp_temp_poison$done"
+    return [
+        ("label", loop_lbl),
+        ("alu", "cmp", 8, R.RDI, R.RSI),
+        ("jcc", "ae", done_lbl),
+        ("mov_imm", R.RCX, 0xDD),
+        ("store", 1, R.RDI, 0, R.RCX),
+        ("alu_imm", "add", 8, R.RDI, 1),
+        ("jmp", loop_lbl),
+        ("label", done_lbl),
+        ("ret",),
+    ]
+
+
 PANIC_NAME = codegen.PANIC_NAME
 _PANIC_ADDR_PREFIX = b"  at 0x"
 
@@ -179,7 +204,7 @@ def link_module(ir_module, module_path, regalloc_limit=None, naive=False):
     `ir/interp.py` oracle)."""
     rodata = codegen.Rodata()
     mangled = {f.name: mangle.mangle_function(module_path, f.name) for f in ir_module.functions}
-    if any(name in (START_NAME, ARENA_GROW_NAME, PANIC_NAME) for name in mangled.values()):
+    if any(name in (START_NAME, ARENA_GROW_NAME, PANIC_NAME, TEMP_POISON_NAME) for name in mangled.values()):
         raise codegen.CodegenError("a user function mangled to a reserved runtime name")
     if ir_module.function("main") is None:
         # Collect's own qualified-name scheme is not module-prefixed
@@ -210,6 +235,7 @@ def link_module(ir_module, module_path, regalloc_limit=None, naive=False):
                      + [(off + suffix_shift, kind, target) for off, kind, target in suffix_fixups])
     arena_grow_bytes, arena_grow_fixups = codegen.assemble_function(_arena_grow_ops())
     panic_bytes, panic_fixups = codegen.assemble_function(_panic_ops())
+    temp_poison_bytes, temp_poison_fixups = codegen.assemble_function(_temp_poison_ops())
 
     text = bytearray(start_bytes)
     func_offset = {START_NAME: 0}
@@ -222,6 +248,10 @@ def link_module(ir_module, module_path, regalloc_limit=None, naive=False):
     for local_off, kind, target in panic_fixups:
         global_fixups.append((len(text) + local_off, kind, target))
     text += panic_bytes
+    func_offset[TEMP_POISON_NAME] = len(text)
+    for local_off, kind, target in temp_poison_fixups:
+        global_fixups.append((len(text) + local_off, kind, target))
+    text += temp_poison_bytes
     for name in sorted(compiled):  # elf.md §3: sorted mangled-name order
         func_offset[name] = len(text)
         body, fixups = compiled[name]
@@ -302,7 +332,8 @@ def link_module(ir_module, module_path, regalloc_limit=None, naive=False):
 
     symbols = [(START_NAME, func_offset[START_NAME], len(start_bytes), True),
                (ARENA_GROW_NAME, func_offset[ARENA_GROW_NAME], len(arena_grow_bytes), False),
-               (PANIC_NAME, func_offset[PANIC_NAME], len(panic_bytes), False)]
+               (PANIC_NAME, func_offset[PANIC_NAME], len(panic_bytes), False),
+               (TEMP_POISON_NAME, func_offset[TEMP_POISON_NAME], len(temp_poison_bytes), False)]
     for name, (body, _fixups) in compiled.items():
         symbols.append((name, func_offset[name], len(body), False))
 

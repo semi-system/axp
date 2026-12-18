@@ -37,13 +37,17 @@ class Interval:
         return "Interval({!r}, {}, {}, call={})".format(self.value, self.start, self.end, self.crosses_call)
 
 
-_CALL_LIKE = ("call", "call.err", "syscall", "musttail", "temp_bump")
+_CALL_LIKE = ("call", "call.err", "syscall", "musttail", "temp_bump", "temp_poison")
 # `temp_bump` (M6's r14 bump allocator) has a cold path that calls
 # `__axp_arena_grow` internally (codegen_ssa.py/codegen.py's own
 # emission for it); any value live across it must be just as
 # unavailable in the caller-saved pool as it would be across a real
 # `call`, even though that internal call never appears as its own IR
-# instruction.
+# instruction. `temp_poison` (M6 checkpoint 6) always calls
+# `__axp_temp_poison` internally, unconditionally (not just on a cold
+# path) -- the saved cursor it takes as its operand is also read again
+# right after by the `temp_cursor_set` that follows it, so it must
+# survive this call too.
 
 
 def split_critical_edges(func):

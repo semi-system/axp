@@ -1,17 +1,19 @@
 # AXP — Progress
 
-Last updated: 2026-12-17 (M5 merged; build order updated; M6 checkpoints 1-5: `static` globals, Context/arena, `temp { }`, `defer`/scope-stack cleanup, `panic`)
+Last updated: 2026-12-18 (M6 checkpoint 6: debug-mode `0xDD` poisoning on `temp { }` exit)
 
 ## Current status
 - **Active milestone:** M6 — runtime + core std (Context, `r14` cold path, VM arena, `using`/`temp`/
-  `defer`, panic, `static`, constructors, debug allocator). M0 through M5 are done and merged. Five M6
+  `defer`, panic, `static`, constructors, debug allocator). M0 through M5 are done and merged. Six M6
   checkpoints are done: `static` module-level globals (a real third `PT_LOAD`/`.data`/`.bss` ELF
   segment); Context (`r15`)/`r14`'s lazy-commit bump allocator/VM arena -- a real `mmap`+`mprotect`
   mechanism, hand-verified against `strace`; `temp { }` blocks; the scope-stack cleanup machinery
-  (`defer`, plus `temp { }` with an early `return`/`break`/`continue` inside it); and `panic` (a real
+  (`defer`, plus `temp { }` with an early `return`/`break`/`continue` inside it); `panic` (a real
   native function reached via an ordinary `call`, so its own `[rsp]` return address is genuine --
-  hand-verified against both `strace` and `objdump`). See the M6 checklist below for what's next
-  (`using`, debug allocator, `Heap`).
+  hand-verified against both `strace` and `objdump`); and debug-mode `0xDD` poisoning of a `temp { }`
+  block's own range on exit (memory.md §8's "reset temp memory is filled with 0xDD"), the first slice
+  of the debug allocator itself. See the M6 checklist below for what's next (`using`, the rest of the
+  debug allocator, `Heap`).
 - **Target:** x86_64. The arm64 track is not started; it waits for x86_64 M9.
 - **Branch:** `main` (`m5/isel-regalloc` merged `--no-ff`, CI green); this round is on `m6/runtime`.
 - **Build order change (2026-12-17):** M9 (self-host) now runs right after M6, ahead of M7/M8 -- see
@@ -32,7 +34,7 @@ directly in AXP inside `compiler/`, never implemented in Python first.
 | M3 | AXP-IR, Braun SSA, verifier, interpreter | Done |
 | M4 | x86_64 encoder (base + SSE2 + VEX), relocation, ELF writer | Done |
 | M5 | ISel, two-address, linear scan, frame, AXP-ABI, atomics | Done (error unions, `select`, atomics, `become`, `syscall6`, struct-by-value params, and a real SSA linear-scan register allocator; merged, CI green on `main`) |
-| M6 | Runtime + core std, vDSO, debug allocator | In progress -- checkpoints 1 (`static` globals), 2 (Context/`r14`/VM arena), 3 (`temp { }`), 4 (`defer`, scope-stack cleanup) and 5 (`panic`) done; `using`/debug allocator/`Heap`/`std.math`/vDSO not started |
+| M6 | Runtime + core std, vDSO, debug allocator | In progress -- checkpoints 1 (`static` globals), 2 (Context/`r14`/VM arena), 3 (`temp { }`), 4 (`defer`, scope-stack cleanup), 5 (`panic`) and 6 (debug-mode `temp { }` poisoning) done; `using`/the rest of the debug allocator/`Heap`/`std.math`/vDSO not started |
 | M9 | Self-host (`axpc2 == axpc3`); `bootstrap/axpc0` frozen afterward | Not started -- moved up, right after M6 |
 | M7 | Core optimizer | Not started -- written in AXP inside `compiler/`, after M9 |
 | M8 | SIMD, EVEX, `.altinstructions`, `@cpu_dispatch` | Not started -- written in AXP inside `compiler/`, after M9 |
@@ -578,6 +580,54 @@ LIFO order on any exit), so this builds it once for both rather than bolting one
       (exit 134): the panic path actually taken
 - [x] Full regression: all 18 `tests/run/*.axp` fixtures pass under `ir-interp`/`native`/`repro`/
       `regalloc-stress` (all four limits)
+- [x] CI green on `main` for this checkpoint (merge commit `17e3780`)
+
+### M6, checkpoint 6: debug-mode `0xDD` poisoning on `temp { }` exit
+The first slice of the debug allocator itself (memory.md §8's own checklist): `temp { }`'s "Lifetime
+warning" (§1.2 -- "a pointer into a `temp { }` region must not outlive the block. This is not checked
+by the compiler; the debug allocator fills reset temp memory with `0xDD` to expose violations") is now
+a real, tested behaviour, not just prose.
+- [x] A new IR instruction `temp_poison` (operand: the saved cursor a `temp { }` frame already carries;
+      no result) -- `lower.py`'s `_emit_cleanup` emits it for every `"temp"` cleanup frame, immediately
+      before the `temp_cursor_set` that restores `r14`, so it still observes the full `[saved,
+      current-r14)` range that block committed before the cursor moves back. Reuses the exact cleanup
+      machinery checkpoint 4 built (fires on a normal block exit and on an early `return`/`break`/
+      `continue` alike, with no special-casing of either) -- added to `const_fold.py`'s `_NOT_FOLDABLE`,
+      `dce.py`'s `_SIDE_EFFECTS` (no result of its own to stay alive otherwise, same reasoning
+      `temp_cursor_set` already needed this for) and `liveness.py`'s `_CALL_LIKE` (it always makes a
+      real internal call, unconditionally rather than on a cold path only, so the saved-cursor operand
+      -- read again right after by `temp_cursor_set` -- must be kept out of the caller-saved pool across
+      it, same reasoning `temp_bump` already established)
+- [x] `ir/interp.py`: `temp_poison` fills `machine.segments[...][start:end]` with `0xDD` directly (the
+      same "correct values, not real OS mechanics" simulation every other M6 checkpoint's interpreter
+      case already uses), reading `machine.temp_cursor` as the *current* end before `temp_cursor_set`'s
+      own case (right after it in dispatch order) resets it
+- [x] `target/x86_64/codegen.py`'s `_emit_temp_poison`: not inlined -- a real `call __axp_temp_poison`
+      (`rdi` = saved cursor, `rsi` = the current, not-yet-restored `r14`), mirroring `panic`'s own
+      "a real `call`, not a special case" choice. `link.py`'s `__axp_temp_poison(rdi=start, rsi=end)` is
+      a small hand-written native function placed like `_start`/`__axp_arena_grow`/`__axp_panic`: a
+      tight `cmp`/`jae`/`mov byte [rdi],0xDD`/`inc`/`jmp` loop, not `rep stosb` -- `encode.py` has no
+      string-instruction support yet, and a plain loop needs none
+- [x] Hand-verified end to end, not just by matching the exit code: disassembly confirms `main`'s own
+      code really does `mov rdi,r12` / `mov rsi,r14` / `call __axp_temp_poison` right where the block
+      exits (`r12` is the saved cursor, correctly placed in the callee-saved pool by the ordinary
+      register allocator -- `_CALL_LIKE` membership alone is what makes that automatic, no new allocator
+      logic needed), and that `__axp_temp_poison` itself disassembles to exactly the intended
+      `cmp rdi,rsi` / `jae` / `movabs rcx,0xdd` / `mov BYTE PTR [rdi],cl` / `add rdi,1` / `jmp` / `ret`
+- [x] `tests/run/temp_poison.axp` (exit 221): `$leaked` is assigned a pointer *inside* a `temp { }`
+      block and read again *after* it exits -- deliberately exercising the exact violation the spec
+      describes, not working around it -- and must read back `0xDD` (221) where it read back `99`
+      before the block exited. `$outside`, allocated *before* the block, pins the other edge of the
+      poisoned range: it must still read back `0` (untouched), proving the fill starts exactly at the
+      block's own saved cursor, not from the arena's base -- a wrong implementation that poisoned too
+      much or too little, or not at all, would produce a different exit code, not quietly pass
+- [x] Full regression: all 19 `tests/run/*.axp` fixtures pass under `ir-interp`/`native`/`repro`/
+      `regalloc-stress` (all four limits)
+- [ ] **Carry-forwards:** the rest of the debug allocator (every heap block's own generation-counter
+      side table, double-free/use-after-free trapping, guard pages) needs the `Heap`/`PageAllocator`
+      this checkpoint has nothing to do with yet -- `temp { }`'s poisoning is the one debug-allocator
+      checklist item that was already buildable on top of M6's existing arena mechanism alone; `using
+      $arena { }` (swapping `ctx.alloc`) still needs a real Allocator abstraction
 - [ ] CI green on `main` for this checkpoint
 
 ## Next steps
@@ -585,12 +635,17 @@ LIFO order on any exit), so this builds it once for both rather than bolting one
    green on `main`).
 2. ~~Reorder the milestone table: self-host (M9) moves right after M6, ahead of M7/M8.~~ Done: PLAN §7
    got an "Actual execution order" note, and this file's own milestone table above now reflects it.
-3. M6 in progress: checkpoints 1 (`static` globals), 2 (Context/`r14`/VM arena), 3 (`temp { }`), 4
-   (`defer`/scope-stack cleanup) and 5 (`panic`) are done locally, checkpoint 5 pending push/CI/merge.
-   Next: the debug allocator + single-thread `Heap` (panic is now available for any debug-mode check
-   that needs to trap); then scalar `std.math`/vDSO. `using { }` (swapping `ctx.alloc`) stays carried
-   forward until a real Allocator abstraction exists -- it is the one piece of M6's own checklist the
-   cleanup machinery did not also unblock.
+3. ~~M6 checkpoints 1-5 (`static` globals, Context/`r14`/VM arena, `temp { }`, `defer`/scope-stack
+   cleanup, `panic`).~~ Done (merge commits `b404407`, `80c22b0`, `a733b3b`, `3fb8366`, `17e3780`, all
+   CI green on `main`).
+4. ~~M6 checkpoint 6: debug-mode `0xDD` poisoning on `temp { }` exit.~~ Done locally (all 19 fixtures
+   green under every stage), pending push/CI/merge.
+5. M6 checkpoint 7, next: `PageAllocator` (the simplest of `docs/spec/memory.md` §7's other allocators,
+   and `Heap`'s own documented fallback for large requests) with the rest of the debug allocator's
+   checks layered on it (generation-counter side table, double-free/use-after-free trapping, guard
+   pages) -- a smaller, real prerequisite for the single-thread `Heap` itself, not the full mimalloc-
+   style size-classed allocator in one round. `using { }` (swapping `ctx.alloc`) stays carried forward
+   until a real Allocator abstraction exists.
 
 ## Environment notes
 - **Development machine:** Windows 10 IoT Enterprise LTSC 2021.
@@ -673,6 +728,9 @@ LIFO order on any exit), so this builds it once for both rather than bolting one
 | 2026-12-17 | `panic` reaches its own message/address/exit logic through a real native `call` to `__axp_panic` (not an inlined sequence), specifically so that function's own `[rsp]` on entry is a genuine return address usable for the "symbolised return address" the spec asks for, with no special-casing needed | codegen.py, link.py |
 | 2026-12-17 | `panic`'s printed address is not yet symbolised to a function name (needs a real runtime symbol-table walk, DWARF/M14 territory); printing the raw hex address is this checkpoint's explicitly-scoped subset | link.py, semantics.md §9 |
 | 2026-12-17 | `panic` deliberately does not run `temp`/`defer` cleanup (semantics.md §9: "no unwinding"); `ir/verify.py`'s ScopeBalance exit-point check does not include `"panic"`, so an open scope at a panic site is correct, not flagged | ir.py, lower.py |
+| 2026-12-18 | `temp { }`'s exit-time `0xDD` poisoning (memory.md §8) is built as its own `temp_poison` IR instruction emitted by the existing cleanup-frame machinery, not folded into `temp_cursor_set` itself -- keeps "restore the cursor" and "fill what it covered" as two separately-testable, separately-skippable (once a release/debug mode distinction exists) steps | lower.py |
+| 2026-12-18 | `__axp_temp_poison`'s fill loop is hand-written `cmp`/`jae`/`mov`/`add`/`jmp` rather than `rep stosb` -- `encode.py` has no string-instruction encoding yet, and adding one just for this one loop is not worth it before something else actually needs `rep`/`movs`/`stos` | encode.py, link.py |
+| 2026-12-18 | M6's remaining debug-allocator checklist (generation-counter side table, double-free/use-after-free trapping, guard pages) is scoped to come after a `PageAllocator` exists, as its own checkpoint (7) -- `temp { }` poisoning was the one piece buildable on the arena mechanism alone, the rest needs real heap blocks to attach a side table to | PROGRESS.md M6 checklist |
 
 ## Bugs found and fixed while writing M5 (kept here as a record, not in code comments, per RULE §9)
 - **`regalloc.py`'s two register pools silently shared physical registers without the allocator knowing
