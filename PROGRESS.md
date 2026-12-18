@@ -893,7 +893,7 @@ PLAN §2's own "~48 classes up to 32 KiB" for real, with zero other code changes
 - [ ] **Carry-forwards:** everything checkpoint 10 already carried forward still applies (small blocks
       never returned to the OS, no per-thread heaps/remote free/transfer cache, no formal `10^8`-
       allocation benchmark run) -- this checkpoint only replaces the class *table*, not the mechanism
-- [ ] CI green on `main` for this checkpoint
+- [x] CI green on `main` for this checkpoint (merge commit `37e9782`)
 
 ## Next steps
 1. ~~Push `m5/isel-regalloc`, confirm CI is green, merge to `main`.~~ Done (merge commit `b51ee92`, CI
@@ -916,8 +916,8 @@ PLAN §2's own "~48 classes up to 32 KiB" for real, with zero other code changes
 9. ~~M6 checkpoint 11: string literals as ordinary pointer-valued expressions (`str_addr`),
    satisfying the "`openat` takes a literal without copying" Done-criterion.~~ Done (merge commit
    `033d47f`, CI green on `main`).
-10. ~~M6 checkpoint 12: the real ~44-class size table.~~ Done locally (all 24 fixtures green,
-    hand-verified via `strace`/`objdump`), pending push/CI/merge.
+10. ~~M6 checkpoint 12: the real ~44-class size table.~~ Done (merge commit `37e9782`, CI green on
+    `main`).
 11. M6 checkpoint 13, next: `_start` reading `argc`/`argv`/`envp`/auxv (PLAN §4.6 step 1), the
     prerequisite for vDSO `clock_gettime` (`AT_SYSINFO_EHDR`) -- the remaining ELF dynamic-symbol
     lookup needed to actually *use* the vDSO is a large, high-risk piece of its own, carried forward
