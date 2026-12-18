@@ -82,14 +82,22 @@ def _method_ir_name(struct, method_name):
 
 def ir_scalar_type(axp_type):
     """None for a type this file does not give register representation
-    to (struct/array/enum/optional/error-union/...) -- the caller then
-    knows to go through `_resolve_base`/`mem` instead."""
+    to (struct/array/optional/error-union/a payload enum/...) -- the
+    caller then knows to go through `_resolve_base`/`mem` instead. An
+    *integer* enum (M9 self-host checkpoint) is the one exception: it
+    has no tag+payload layout at all (layout.py's own `_enum_layout`
+    short-circuits to a bare `repr_type`-sized value), so it is really
+    just an ordinary integer everywhere a function parameter, local,
+    field or return type can appear -- this lets every one of those
+    existing scalar-typed code paths handle it for free."""
     if isinstance(axp_type, t.Primitive):
         if axp_type.name in ("void", "never"):
             return "void"
         return _SCALAR_IR.get(axp_type.name)
     if isinstance(axp_type, (t.Pointer, t.FunctionPtr)):
         return "ptr"
+    if isinstance(axp_type, t.Enum) and axp_type.is_integer_enum:
+        return _SCALAR_IR.get(axp_type.repr_type.name)
     return None
 
 
@@ -1047,6 +1055,8 @@ class FnLower:
             _node, cty, value = self.program.consts[expr.segments[0]]
             ir_ty = ir_scalar_type(cty) if cty is not None else (expected or "i64")
             return ir.Const(ir_ty, value)
+        if isinstance(expr, ast.PathExpr) and len(expr.segments) == 2 and expr.segments[0] in self.program.enums:
+            return self._lower_enum_value(expr.segments[0], expr.segments[1])
         if isinstance(expr, (ast.FieldExpr,)):
             addr, kind = self._resolve_base(expr)
             if isinstance(kind, t.Struct):
@@ -1064,7 +1074,196 @@ class FnLower:
             return self._lower_try(expr)
         if isinstance(expr, ast.CatchExpr):
             return self._lower_catch(expr)
+        if isinstance(expr, ast.MatchExpr):
+            return self._lower_match(expr, expected)
+        if isinstance(expr, ast.IsExpr):
+            return self._lower_is(expr)
         raise LowerError("expression not lowered in M5: {}".format(type(expr).__name__))
+
+    def _lower_enum_value(self, enum_name, variant_name):
+        """`EnumName.Variant` used as a bare value (M9 self-host
+        checkpoint). Integer enums only -- a payload variant's value
+        needs real tag+payload construction (layout.py's `EnumLayout`
+        already computes the shape, but nothing here consumes it yet),
+        carried forward separately."""
+        enum = self.program.enums[enum_name]
+        variant = enum.variant(variant_name)
+        if variant is None:
+            raise LowerError("'{}' has no variant '{}'".format(enum.qualified_name, variant_name))
+        if not enum.is_integer_enum:
+            raise LowerError(
+                "'{}.{}': payload-enum values are not lowered in M9 yet (only an integer enum's own "
+                "variant constant is)".format(enum.qualified_name, variant_name))
+        if variant.value is None:
+            raise LowerError(
+                "enum variant '{}' has no assigned value (auto-increment variants without an explicit "
+                "'= N' are not assigned a value in sema.py yet) -- not lowered in M9".format(variant_name))
+        return ir.Const(ir_scalar_type(enum.repr_type), variant.value)
+
+    def _resolve_enum_pattern_value(self, pattern):
+        """Finds the first concrete `Enum.Variant` named anywhere inside
+        `pattern` (an `OrPattern` of several is searched through),
+        returning `(enum, variant)` -- `match`/`is` use this to learn
+        the scrutinee's enum type without a general type-of-expression
+        pass (lower.py has none, by design -- see `_classify_return_
+        arm`'s own docstring). `None` for a `WildcardPattern`/
+        `BindPattern`/anything else uninformative."""
+        if isinstance(pattern, ast.CtorPattern):
+            enum = self.program.enums.get(pattern.path[0])
+            if enum is None:
+                raise LowerError("'{}' is not a declared enum".format(".".join(pattern.path)))
+            variant = enum.variant(pattern.path[-1])
+            if variant is None:
+                raise LowerError("'{}' has no variant '{}'".format(enum.qualified_name, pattern.path[-1]))
+            return enum, variant
+        if isinstance(pattern, ast.OrPattern):
+            for alt in pattern.alternatives:
+                found = self._resolve_enum_pattern_value(alt)
+                if found is not None:
+                    return found
+            return None
+        return None
+
+    def _collect_pattern_values(self, pattern):
+        """The set of tag values `pattern` matches, or `None` for a
+        `WildcardPattern`/`BindPattern` (matches every remaining value,
+        unconditionally). Field-binding `Enum.Variant($x, ...)` patterns
+        and anything over a non-enum scrutinee (`LiteralPattern`,
+        `RangePattern`) are carried forward -- see `_lower_match`."""
+        if isinstance(pattern, (ast.WildcardPattern, ast.BindPattern)):
+            return None
+        if isinstance(pattern, ast.CtorPattern):
+            _enum, variant = self._resolve_enum_pattern_value(pattern)
+            if pattern.args:
+                raise LowerError(
+                    "'{}(...)' -- a match pattern that binds a payload variant's fields is not lowered "
+                    "in M9 (only a payload-free 'Enum.Variant' over an integer enum is)".format(
+                        pattern.path[-1]))
+            if variant.value is None:
+                raise LowerError(
+                    "enum variant '{}' has no assigned value (auto-increment variants without an "
+                    "explicit '= N' are not assigned a value in sema.py yet) -- not lowered in "
+                    "M9".format(pattern.path[-1]))
+            return [variant.value]
+        if isinstance(pattern, ast.OrPattern):
+            values = []
+            for alt in pattern.alternatives:
+                sub = self._collect_pattern_values(alt)
+                if sub is None:
+                    return None
+                values.extend(sub)
+            return values
+        raise LowerError("this match-arm pattern shape ('{}') is not lowered over an enum scrutinee "
+                          "in M9".format(type(pattern).__name__))
+
+    def _lower_match(self, expr, expected):
+        """`match $scrutinee { Enum.A => ..., Enum.B | Enum.C => ..., $x
+        => ..., else => ... }` (M9 self-host checkpoint), scoped to an
+        integer-enum scrutinee only: every arm's pattern is lowered to
+        an `icmp.eq`-chain test against the scrutinee's own integer
+        value, exactly like a hand-written `if`/`else if` chain over
+        the enum's `repr_type` would be -- `sema.py`'s own exhaustiveness
+        check (`_check_match`) already guarantees every variant is
+        covered when there is no 'else' arm, so the trailing fallthrough
+        after the last arm is provably dead code in any program this
+        file ever sees, not just assumed to be: it ends in `unreachable`,
+        never a silent wrong answer. A value-producing match (`expected`
+        is not `None`) requires every arm to actually produce one --
+        a `Block`-bodied arm must terminate itself (`return`/`break`/
+        `continue`), the same rule `catch { }` already enforces."""
+        b = self.b
+        enum = None
+        for arm in expr.arms:
+            if not arm.is_else:
+                found = self._resolve_enum_pattern_value(arm.pattern)
+                if found is not None:
+                    enum = found[0]
+                    break
+        if enum is None or not enum.is_integer_enum:
+            raise LowerError(
+                "'match' is only lowered over an integer-enum scrutinee in M9 (self-host checkpoint) "
+                "-- every match needs at least one 'Enum.Variant' pattern to resolve the scrutinee's "
+                "type without a general type-of-expression pass; payload enums and plain-integer "
+                "scrutinees are carried forward")
+        tag_ir = ir_scalar_type(enum.repr_type)
+        scrut = self.lower_expr(expr.scrutinee, tag_ir)
+
+        merge = b.new_block("match.merge")
+        produces_value = expected is not None
+        tmp = "$__match{}".format(id(expr)) if produces_value else None
+        if produces_value:
+            b.declare_var(tmp, expected)
+
+        def lower_arm_body(arm):
+            if isinstance(arm.body, ast.Block):
+                self.lower_block(arm.body)
+                if not b.is_terminated():
+                    if produces_value:
+                        raise LowerError(
+                            "a 'match' arm block that falls off the end is not lowered in M9 when "
+                            "'match' is used as a value -- it must return/break/continue, same as "
+                            "'catch { }'")
+                    b.br(merge, [])
+            else:
+                value = self.lower_expr(arm.body, expected if produces_value else None)
+                if not b.is_terminated():
+                    if produces_value:
+                        b.write_var(tmp, b.current, value)
+                    b.br(merge, [])
+
+        def chain(i):
+            if i == len(expr.arms):
+                return
+            arm = expr.arms[i]
+            if arm.is_else:
+                lower_arm_body(arm)
+                return
+            values = self._collect_pattern_values(arm.pattern)
+            if values is None:
+                lower_arm_body(arm)
+                return
+            arm_blk = b.new_block("match.arm")
+            next_blk = b.new_block("match.next")
+            cond = None
+            for v in values:
+                eq = b.emit("icmp.eq", "i8", [scrut, ir.Const(tag_ir, v)])
+                cond = eq if cond is None else b.emit("or", "i8", [cond, eq])
+            b.cbr(cond, arm_blk, [], next_blk, [])
+            b.seal_block(arm_blk)
+            b.seal_block(next_blk)
+            b.set_block(arm_blk)
+            lower_arm_body(arm)
+            b.set_block(next_blk)
+            chain(i + 1)
+
+        chain(0)
+        if not b.is_terminated():
+            b.unreachable()
+        b.finish_dangling(merge)
+        b.seal_block(merge)
+        b.set_block(merge)
+        return b.read_var(tmp) if produces_value else None
+
+    def _lower_is(self, expr):
+        """`$scrutinee is Enum.Variant` / `... is Enum.A | Enum.B`
+        (M9 self-host checkpoint) -> `bool`, the same `icmp.eq`-chain
+        `_lower_match` builds for one conditional arm, standalone."""
+        found = self._resolve_enum_pattern_value(expr.pattern)
+        if found is None or not found[0].is_integer_enum:
+            raise LowerError("'is' is only lowered over an integer-enum pattern in M9")
+        enum = found[0]
+        values = self._collect_pattern_values(expr.pattern)
+        if values is None:
+            raise LowerError(
+                "'is' with a wildcard/bind pattern is trivially always true and not lowered in M9 "
+                "(write 'true' instead)")
+        tag_ir = ir_scalar_type(enum.repr_type)
+        scrut = self.lower_expr(expr.scrutinee, tag_ir)
+        cond = None
+        for v in values:
+            eq = self.b.emit("icmp.eq", "i8", [scrut, ir.Const(tag_ir, v)])
+            cond = eq if cond is None else self.b.emit("or", "i8", [cond, eq])
+        return cond
 
     def _lower_varref(self, name, expected):
         b = self.b
