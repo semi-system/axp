@@ -1040,7 +1040,7 @@ to do.
       `trunc` (not in `sema.py`'s own pre-existing `_UNARY_SAME_TYPE_BUILTINS` set, so out of this
       checkpoint's scope on the same "match the existing design intent" reasoning that kept it to
       exactly these six)
-- [ ] CI green on `main` for this checkpoint
+- [x] CI green on `main` for this checkpoint (merge commit `895d2e4`)
 
 ## Next steps
 1. ~~Push `m5/isel-regalloc`, confirm CI is green, merge to `main`.~~ Done (merge commit `b51ee92`, CI
@@ -1070,8 +1070,7 @@ to do.
 12. ~~M6 checkpoint 14: scalar `f32`/`f64` arithmetic, comparisons and conversions in the backend.~~
     Done (merge commit `8155692`, CI green on `main`).
 13. ~~M6 checkpoint 15: `std.math`'s first functions -- `sqrt`/`abs`/`floor`/`ceil`/`min`/`max`.~~
-    Done locally (all 29 fixtures green, 9 new `objdump`-verified encoder golden cases), pending
-    push/CI/merge.
+    Done (merge commit `895d2e4`, CI green on `main`).
 14. M6 checkpoint 16, next: the genuinely transcendental `std.math` functions (`exp`/`log`/`sin`/`cos`/
     `pow`/...) need real polynomial-approximation work to meet PLAN §1.6's own accuracy tiers (SLEEF-
     style, <=1.0 ULP accurate / <=3.5 ULP fast) -- a much larger, separate undertaking than checkpoint
