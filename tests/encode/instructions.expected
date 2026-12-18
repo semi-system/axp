@@ -58,6 +58,15 @@ cvttsd2si rax,xmm0: f2480f2cc0
 cvttss2si rax,xmm0: f3480f2cc0
 cvtss2sd xmm0,xmm1: f30f5ac1
 cvtsd2ss xmm0,xmm1: f20f5ac1
+sqrtsd xmm0,xmm1: f20f51c1
+sqrtss xmm0,xmm1: f30f51c1
+andpd xmm0,xmm1: 660f54c1
+andps xmm0,xmm1: 0f54c1
+roundsd xmm0,xmm1,floor: 660f3a0bc109
+roundsd xmm0,xmm1,ceil: 660f3a0bc10a
+roundss xmm0,xmm1,floor: 660f3a0ac109
+minsd xmm0,xmm1: f20f5dc1
+maxsd xmm0,xmm1: f20f5fc1
 sub rsp,32: 4881ec20000000
 add rsp,32: 4881c420000000
 sub rsp,0x1234: 4881ec34120000

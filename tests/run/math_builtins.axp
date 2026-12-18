@@ -1,0 +1,32 @@
+module run.math_builtins;
+
+// M6 checkpoint 15: `std.math`'s first real functions, exposed for
+// now as bare prelude-style builtins (the same scoping choice M5's
+// atomics already made -- a real `std.math` *module* namespace does
+// not exist yet). Each is a single correctly-rounded x86 instruction
+// (`sqrtsd`, `andpd` against a clear-sign-bit mask, `roundsd`,
+// `minsd`/`maxsd`), zero numerical-approximation risk -- unlike the
+// genuinely transcendental functions (`exp`/`log`/`sin`/`cos`/...)
+// that stay carried forward.
+//
+// Parameters, not literals: a version of this fixture using only
+// literal arguments folds away to a single constant at compile time
+// (proven separately, a nice bonus of reusing the interpreter's own
+// `_execute` for constant folding) -- which would prove nothing about
+// the actual codegen this checkpoint adds.
+function compute($x: float64, $y: float64): float64 {
+    let $s = sqrt($x);
+    let $a = abs($y);
+    let $f = floor($x);
+    let $c = ceil($y);
+    let $mn = min($x, $y);
+    let $mx = max($x, $y);
+    return $s + $a + $f + $c + $mn + $mx;
+}
+
+function main(): int32 {
+    // sqrt(16)=4, abs(-3.5)=3.5, floor(16)=16, ceil(-3.5)=-3,
+    // min(16,-3.5)=-3.5, max(16,-3.5)=16 -- sum = 33
+    let $r = compute(16.0, -3.5);
+    return $r as int32;
+}

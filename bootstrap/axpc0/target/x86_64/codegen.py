@@ -330,6 +330,36 @@ class FuncCodegen:
             self.ops.append(("xorp_rr", w, R.XMM_SCRATCH_A, R.XMM_SCRATCH_B))
             self.store_float_from(R.XMM_SCRATCH_A, instr)
             return
+        if op == "sqrt":
+            w = _width(instr.ty)
+            self.load_float_into(R.XMM_SCRATCH_A, instr.operands[0])
+            self.ops.append(("sqrts", w, R.XMM_SCRATCH_A, R.XMM_SCRATCH_A))
+            self.store_float_from(R.XMM_SCRATCH_A, instr)
+            return
+        if op == "fabs":
+            w = _width(instr.ty)
+            self.load_float_into(R.XMM_SCRATCH_A, instr.operands[0])
+            mask = struct.pack("<I", 0x7FFFFFFF) if w == 4 else struct.pack("<Q", 0x7FFFFFFFFFFFFFFF)
+            label = self.rodata.intern(mask)
+            self.ops.append(("movs_load_rip", w, R.XMM_SCRATCH_B, label))
+            self.ops.append(("andp", w, R.XMM_SCRATCH_A, R.XMM_SCRATCH_B))
+            self.store_float_from(R.XMM_SCRATCH_A, instr)
+            return
+        if op in ("ffloor", "fceil"):
+            w = _width(instr.ty)
+            mode = "floor" if op == "ffloor" else "ceil"
+            self.load_float_into(R.XMM_SCRATCH_A, instr.operands[0])
+            self.ops.append(("rounds", mode, w, R.XMM_SCRATCH_A, R.XMM_SCRATCH_A))
+            self.store_float_from(R.XMM_SCRATCH_A, instr)
+            return
+        if op in ("fmin", "fmax"):
+            w = _width(instr.ty)
+            sop = "min" if op == "fmin" else "max"
+            self.load_float_into(R.XMM_SCRATCH_A, instr.operands[0])
+            self.load_float_into(R.XMM_SCRATCH_B, instr.operands[1])
+            self.ops.append(("s_binop", sop, w, R.XMM_SCRATCH_A, R.XMM_SCRATCH_B))
+            self.store_float_from(R.XMM_SCRATCH_A, instr)
+            return
         if op.startswith("icmp."):
             self._emit_icmp(instr, op[5:])
             return
@@ -806,6 +836,15 @@ def _encode_one(op, local_offset, label_offsets, fixups_out):
     if kind == "s_binop":
         _, sop, w, xmm_dst, xmm_src = op
         return E.s_binop_rr(sop, w, xmm_dst, xmm_src)
+    if kind == "sqrts":
+        _, w, xmm_dst, xmm_src = op
+        return E.sqrts_rr(w, xmm_dst, xmm_src)
+    if kind == "andp":
+        _, w, xmm_dst, xmm_src = op
+        return E.andp_rr(w, xmm_dst, xmm_src)
+    if kind == "rounds":
+        _, mode, w, xmm_dst, xmm_src = op
+        return E.rounds_rr(mode, w, xmm_dst, xmm_src)
     if kind == "ucomis":
         _, w, xmm_a, xmm_b = op
         return E.ucomis_rr(w, xmm_a, xmm_b)
