@@ -1,0 +1,48 @@
+module run.errdefer_stmt;
+
+// M6 (self-host pivot): `errdefer` (semantics.md, ir.md §11.9, syntax.md
+// §6.7) runs only when its scope exits through an error -- either a
+// `return <err-arm>` or (abi.md §4) a `try`'s own auto-propagation.
+// `$log` records the digits each `mark` call appends, so LIFO order
+// against a plain `defer` (which always runs, errdefer or not) is
+// checked without any side channel beyond the exit code, the same
+// style `tests/run/defer.axp` already uses.
+static $log: int32 = 0;
+
+function mark($n: int32) {
+    $log = $log * 10 + $n;
+}
+
+function risky($fail: int32): int64|int32 {
+    if $fail != 0 {
+        return 9 as int32;
+    }
+    return 42;
+}
+
+function combo($fail: int32): int64|int32 {
+    mark(1);
+    defer mark(2);
+    errdefer mark(3);
+    let $v = try risky($fail);
+    mark(4);
+    return $v;
+}
+
+function main(): int32 {
+    $log = 0;
+    let $ok = combo(0) catch $e => -1;
+    // ok path: mark(1)->1, try ok, mark(4)->14, return(ok) runs only
+    // `defer` (errdefer must NOT fire): mark(2)->142.
+    let $ok_log = $log;   // 142
+
+    $log = 0;
+    let $err = combo(1) catch $e => $e as int64;
+    // err path: mark(1)->1, `try risky(1)` fails and auto-propagates
+    // before `mark(4)`/`return $v` are ever reached; the propagation
+    // runs errdefer+defer LIFO: mark(3)->13, then mark(2)->132.
+    let $err_log = $log;  // 132
+
+    return ($ok_log - $err_log) + ($ok as int32) + ($err as int32);
+    // (142-132) + 42 + 9 = 61
+}
