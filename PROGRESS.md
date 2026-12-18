@@ -1094,7 +1094,7 @@ prologue/epilogue already does, which a bare `{ }` does not, and is carried forw
       since nothing here ever places the switch anywhere *but* the function's own entry/exit; `cpu.
       set_rounding`/`cpu.set_ftz_daz` (the two named convenience wrappers around `set_mxcsr`, PLAN
       §1.8 -- `get_mxcsr`/`set_mxcsr` themselves are the two this checkpoint actually needed)
-- [ ] CI green on `main` for this checkpoint
+- [x] CI green on `main` for this checkpoint (merge commit `2b8e5bc`)
 
 ## Next steps
 1. ~~Push `m5/isel-regalloc`, confirm CI is green, merge to `main`.~~ Done (merge commit `b51ee92`, CI
@@ -1126,8 +1126,7 @@ prologue/epilogue already does, which a bare `{ }` does not, and is carried forw
 13. ~~M6 checkpoint 15: `std.math`'s first functions -- `sqrt`/`abs`/`floor`/`ceil`/`min`/`max`.~~
     Done (merge commit `895d2e4`, CI green on `main`).
 14. ~~M6 checkpoint 16: `@denormal(fast|ieee)` and the `get_mxcsr`/`set_mxcsr` intrinsics.~~ Done
-    locally (all 30 fixtures green on the real tier, 2 new `objdump`-verified encoder golden cases),
-    pending push/CI/merge.
+    (merge commit `2b8e5bc`, CI green on `main`).
 15. M6 checkpoint 17, next: the genuinely transcendental `std.math` functions (`exp`/`log`/`sin`/`cos`/
     `pow`/...) need real polynomial-approximation work to meet PLAN §1.6's own accuracy tiers (SLEEF-
     style, <=1.0 ULP accurate / <=3.5 ULP fast) -- a much larger, separate undertaking than checkpoint
