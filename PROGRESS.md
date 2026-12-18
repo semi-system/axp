@@ -1,10 +1,10 @@
 # AXP — Progress
 
-Last updated: 2026-12-18 (M6 checkpoint 12: the real ~44-class size table)
+Last updated: 2026-12-18 (M6 checkpoint 13: `madvise(MADV_HUGEPAGE)` on arena growth)
 
 ## Current status
 - **Active milestone:** M6 — runtime + core std (Context, `r14` cold path, VM arena, `using`/`temp`/
-  `defer`, panic, `static`, constructors, debug allocator). M0 through M5 are done and merged. Twelve
+  `defer`, panic, `static`, constructors, debug allocator). M0 through M5 are done and merged. Thirteen
   M6 checkpoints are done -- see the checkpoint sections below for each one's own detail, hand-
   verification (`strace`/`objdump` throughout) and carry-forwards:
   1. `static` module-level globals (a real third ELF `PT_LOAD`/`.data`/`.bss` segment)
@@ -21,6 +21,7 @@ Last updated: 2026-12-18 (M6 checkpoint 12: the real ~44-class size table)
       copying" Done-criterion)
   12. the real ~44-class size table (PLAN §2's own "~48 classes up to 32 KiB"), replacing checkpoint
       10's 3-class proof-of-mechanism
+  13. `madvise(MADV_HUGEPAGE)` after every arena `mprotect` (memory.md §5's own "hugepage/prefault")
   See the M6 checklist below for what's next (`using`, `std.math`, vDSO, `@denormal`).
 - **Target:** x86_64. The arm64 track is not started; it waits for x86_64 M9.
 - **Branch:** `main` (`m5/isel-regalloc` merged `--no-ff`, CI green); this round is on `m6/runtime`.
@@ -42,7 +43,7 @@ directly in AXP inside `compiler/`, never implemented in Python first.
 | M3 | AXP-IR, Braun SSA, verifier, interpreter | Done |
 | M4 | x86_64 encoder (base + SSE2 + VEX), relocation, ELF writer | Done |
 | M5 | ISel, two-address, linear scan, frame, AXP-ABI, atomics | Done (error unions, `select`, atomics, `become`, `syscall6`, struct-by-value params, and a real SSA linear-scan register allocator; merged, CI green on `main`) |
-| M6 | Runtime + core std, vDSO, debug allocator | In progress -- checkpoints 1-12 done (see "Current status" above); `using`/`std.math`/vDSO/`@denormal` not started |
+| M6 | Runtime + core std, vDSO, debug allocator | In progress -- checkpoints 1-13 done (see "Current status" above); `using`/`std.math`/vDSO/`@denormal` not started |
 | M9 | Self-host (`axpc2 == axpc3`); `bootstrap/axpc0` frozen afterward | Not started -- moved up, right after M6 |
 | M7 | Core optimizer | Not started -- written in AXP inside `compiler/`, after M9 |
 | M8 | SIMD, EVEX, `.altinstructions`, `@cpu_dispatch` | Not started -- written in AXP inside `compiler/`, after M9 |
@@ -895,6 +896,27 @@ PLAN §2's own "~48 classes up to 32 KiB" for real, with zero other code changes
       allocation benchmark run) -- this checkpoint only replaces the class *table*, not the mechanism
 - [x] CI green on `main` for this checkpoint (merge commit `37e9782`)
 
+### M6, checkpoint 13: `madvise(MADV_HUGEPAGE)` on arena growth
+memory.md §5's own "hugepage/prefault" checklist item: "`grow` = `mprotect(RW)` in 2 MiB steps, plus
+`madvise(MADV_HUGEPAGE)`" -- the one word of that sentence checkpoint 2 left out.
+- [x] `link.py`'s `__axp_arena_grow` now issues one `madvise(addr, len, MADV_HUGEPAGE)` immediately
+      after its existing `mprotect`, over the *exact same* range (`rdi`/`rsi` are untouched by the
+      `mprotect` syscall itself, abi.md §5's own clobber set is just `rax`/`rcx`/`r11` -- the same
+      reasoning `r8`/`r10` already relied on to survive it). A hint, not a requirement: its return value
+      is never checked, so a kernel with transparent hugepages disabled or unsupported just gets an
+      ignored `EINVAL`/`ENOSYS`, never a trap
+- [x] Hand-verified via `strace`: `tests/run/temp_arena.axp`'s own two growth steps each show a
+      `mprotect(...)` immediately followed by `madvise(..., MADV_HUGEPAGE) = 0` over the identical
+      address and length
+- [x] Full regression: all 24 `tests/run/*.axp` fixtures pass under `ir-interp`/`native`/`repro`/
+      `regalloc-stress` (all four limits) -- no fixture needed a change, since `madvise`'s own return
+      value was never observable from AXP source either way
+- [ ] **Carry-forwards:** `Arena.reserve($bytes, hugetlb: true)`/`prefault: true` (memory.md §5's own
+      `MAP_HUGETLB`/`MAP_POPULATE` options) are a real user-facing `Arena` *type*'s own API, which does
+      not exist yet (only the hidden, compiler-internal temp arena does) -- this checkpoint is the one
+      piece of "hugepage/prefault" buildable without that type existing first
+- [ ] CI green on `main` for this checkpoint
+
 ## Next steps
 1. ~~Push `m5/isel-regalloc`, confirm CI is green, merge to `main`.~~ Done (merge commit `b51ee92`, CI
    green on `main`).
@@ -918,7 +940,9 @@ PLAN §2's own "~48 classes up to 32 KiB" for real, with zero other code changes
    `033d47f`, CI green on `main`).
 10. ~~M6 checkpoint 12: the real ~44-class size table.~~ Done (merge commit `37e9782`, CI green on
     `main`).
-11. M6 checkpoint 13, next: `_start` reading `argc`/`argv`/`envp`/auxv (PLAN §4.6 step 1), the
+11. ~~M6 checkpoint 13: `madvise(MADV_HUGEPAGE)` on arena growth.~~ Done locally (all 24 fixtures
+    green, hand-verified via `strace`), pending push/CI/merge.
+12. M6 checkpoint 14, next: `_start` reading `argc`/`argv`/`envp`/auxv (PLAN §4.6 step 1), the
     prerequisite for vDSO `clock_gettime` (`AT_SYSINFO_EHDR`) -- the remaining ELF dynamic-symbol
     lookup needed to actually *use* the vDSO is a large, high-risk piece of its own, carried forward
     separately from this plumbing step. After that: scalar float arithmetic in the backend (today's
@@ -1026,6 +1050,7 @@ PLAN §2's own "~48 classes up to 32 KiB" for real, with zero other code changes
 | 2026-12-18 | `openat`'s own "takes a literal without copying" check is hand-verified via `objdump`/a real run, not a `tests/run/` fixture -- the interpreter has no virtual filesystem to open a path against (M5's own `syscall6` simulation already drew this line at `write`/`close` only); `write` carries the exact same literal-address mechanism and *is* differential-tested | PLAN §7 Done-criteria, interp.py |
 | 2026-12-18 | The real ~44-class size table (checkpoint 12) is a doubling-with-quarter-steps progression (8 to 32768, each power-of-two range split into 4 linearly-spaced classes) -- the standard jemalloc/mimalloc shape, chosen because checkpoint 10 already generated every other piece (classify chain, free-list array size, per-class branches) directly from `len(CLASS_SIZES)`, so no other code needed to change to adopt it | link.py |
 | 2026-12-18 | `HEAP_CHUNK_SIZE` stays a fixed 64 KiB across every class rather than scaling up for the largest ones -- the top few classes only fit one block per refill (an `mmap` on nearly every allocation there), a known amortization gap, not a correctness one; real per-class segment sizing (mimalloc's own approach) is carried forward | link.py |
+| 2026-12-18 | `madvise(MADV_HUGEPAGE)` (checkpoint 13) is the one piece of memory.md §5's "hugepage/prefault" buildable without a real, user-facing `Arena` type existing first -- `Arena.reserve($bytes, hugetlb: true)`/`prefault: true` are that type's own API surface, carried forward until the type itself exists | memory.md §5, link.py |
 
 ## Bugs found and fixed while writing M5 (kept here as a record, not in code comments, per RULE §9)
 - **`regalloc.py`'s two register pools silently shared physical registers without the allocator knowing
