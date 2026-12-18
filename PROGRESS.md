@@ -1,31 +1,27 @@
 # AXP — Progress
 
-Last updated: 2026-12-18 (M6 checkpoint 11: string literals as ordinary pointer-valued expressions)
+Last updated: 2026-12-18 (M6 checkpoint 12: the real ~44-class size table)
 
 ## Current status
 - **Active milestone:** M6 — runtime + core std (Context, `r14` cold path, VM arena, `using`/`temp`/
-  `defer`, panic, `static`, constructors, debug allocator). M0 through M5 are done and merged. Eleven
-  M6 checkpoints are done: `static` module-level globals (a real third `PT_LOAD`/`.data`/`.bss` ELF
-  segment); Context (`r15`)/`r14`'s lazy-commit bump allocator/VM arena -- a real `mmap`+`mprotect`
-  mechanism, hand-verified against `strace`; `temp { }` blocks; the scope-stack cleanup machinery
-  (`defer`, plus `temp { }` with an early `return`/`break`/`continue` inside it); `panic` (a real
-  native function reached via an ordinary `call`, so its own `[rsp]` return address is genuine --
-  hand-verified against both `strace` and `objdump`); debug-mode `0xDD` poisoning of a `temp { }`
-  block's own range on exit (memory.md §8's "reset temp memory is filled with 0xDD"); `alloc`/
-  `free` over a real per-request `mmap`/`munmap` page allocator with a generation-style side table that
-  traps a double or invalid `free` (PLAN's own M6 "Done when": "debug catches double-free"), hand-
-  verified against `strace` and `objdump`; `@constructor(prio)`/`@destructor(prio)` -- `_start`'s
-  own steps 5 and 7 (PLAN §4.6), hand-verified via `objdump` to call in the right order around `main`
-  with its return value kept intact across the destructor calls; `_start`'s own step 3, setting
-  MXCSR to `0x1F80` (abi.md §1.8) via a new `ldmxcsr` encoder instruction, hand-verified against
-  `objdump`; a real size-classed free-list front end (`std.mem.Heap`'s own fast path, memory.md
-  §6) over checkpoint 7's page allocator -- no syscall on the fast path, hand-verified via `strace` to
-  make exactly one `mmap` per 64 KiB refill and none at all on an ordinary free; and a bare string
-  literal used as an ordinary pointer-valued expression (not just `print`/`println`'s own special
-  case), satisfying PLAN's own M6 "Done when": "`openat` takes a literal without copying" -- hand-
-  verified via `objdump` that a real `openat(-100, "/dev/null", 0)` passes the literal's `.rodata`
-  address straight through with no intervening copy. See the M6 checklist below for what's next
-  (`using`, the full ~48-class table, `std.math`, vDSO, `@denormal`).
+  `defer`, panic, `static`, constructors, debug allocator). M0 through M5 are done and merged. Twelve
+  M6 checkpoints are done -- see the checkpoint sections below for each one's own detail, hand-
+  verification (`strace`/`objdump` throughout) and carry-forwards:
+  1. `static` module-level globals (a real third ELF `PT_LOAD`/`.data`/`.bss` segment)
+  2. Context (`r15`)/`r14`'s lazy-commit bump allocator/VM arena (real `mmap`+`mprotect`)
+  3. `temp { }` blocks
+  4. the scope-stack cleanup machinery (`defer`, `temp { }` with an early exit)
+  5. `panic` (a real native function reached via an ordinary `call`)
+  6. debug-mode `0xDD` poisoning of a `temp { }` block's own range on exit (memory.md §8)
+  7. `alloc`/`free` over a page allocator with a double-free/invalid-free trap (a Done-criterion)
+  8. `@constructor(prio)`/`@destructor(prio)` (`_start`'s own steps 5 and 7)
+  9. MXCSR default (`0x1F80`) set in `_start` (`_start`'s own step 3)
+  10. a real size-classed free-list front end for `alloc`/`free` (no syscall on the fast path)
+  11. string literals as ordinary pointer-valued expressions (the "`openat` takes a literal without
+      copying" Done-criterion)
+  12. the real ~44-class size table (PLAN §2's own "~48 classes up to 32 KiB"), replacing checkpoint
+      10's 3-class proof-of-mechanism
+  See the M6 checklist below for what's next (`using`, `std.math`, vDSO, `@denormal`).
 - **Target:** x86_64. The arm64 track is not started; it waits for x86_64 M9.
 - **Branch:** `main` (`m5/isel-regalloc` merged `--no-ff`, CI green); this round is on `m6/runtime`.
 - **Build order change (2026-12-17):** M9 (self-host) now runs right after M6, ahead of M7/M8 -- see
@@ -46,7 +42,7 @@ directly in AXP inside `compiler/`, never implemented in Python first.
 | M3 | AXP-IR, Braun SSA, verifier, interpreter | Done |
 | M4 | x86_64 encoder (base + SSE2 + VEX), relocation, ELF writer | Done |
 | M5 | ISel, two-address, linear scan, frame, AXP-ABI, atomics | Done (error unions, `select`, atomics, `become`, `syscall6`, struct-by-value params, and a real SSA linear-scan register allocator; merged, CI green on `main`) |
-| M6 | Runtime + core std, vDSO, debug allocator | In progress -- checkpoints 1 (`static` globals), 2 (Context/`r14`/VM arena), 3 (`temp { }`), 4 (`defer`, scope-stack cleanup), 5 (`panic`), 6 (debug-mode `temp { }` poisoning), 7 (`alloc`/`free`, double-free trap), 8 (`@constructor`/`@destructor`), 9 (MXCSR default), 10 (size-classed `Heap` front end) and 11 (literal `str_addr` expressions) done; `using`/the full ~48-class table/`std.math`/vDSO/`@denormal` not started |
+| M6 | Runtime + core std, vDSO, debug allocator | In progress -- checkpoints 1-12 done (see "Current status" above); `using`/`std.math`/vDSO/`@denormal` not started |
 | M9 | Self-host (`axpc2 == axpc3`); `bootstrap/axpc0` frozen afterward | Not started -- moved up, right after M6 |
 | M7 | Core optimizer | Not started -- written in AXP inside `compiler/`, after M9 |
 | M8 | SIMD, EVEX, `.altinstructions`, `@cpu_dispatch` | Not started -- written in AXP inside `compiler/`, after M9 |
@@ -868,6 +864,37 @@ argument), `lower_expr` had no case for `ast.StringLit` at all and raised `Lower
       docstring, still not built)
 - [x] CI green on `main` for this checkpoint (merge commit `033d47f`)
 
+### M6, checkpoint 12: the real ~44-class size table
+Checkpoint 10 proved the free-list/refill *mechanism* with three classes; this checkpoint gives it
+PLAN §2's own "~48 classes up to 32 KiB" for real, with zero other code changes anywhere.
+- [x] `link.py`'s `CLASS_SIZES` grows from `(32, 128, 512)` to a 44-entry doubling-with-quarter-steps
+      table from 8 to 32768 bytes (each power-of-two range split into 4 linearly-spaced classes, the
+      same shape jemalloc/mimalloc-style size classes use) -- 44, not exactly 48, is close enough that
+      a different exact count is not a different design. `_heap_alloc_ops`/`_heap_free_ops` already
+      generated their classify chain, free-list array size, and per-class branches entirely from
+      `len(CLASS_SIZES)`/`CLASS_SIZES` itself (checkpoint 10's own design choice), so this table swap
+      needed no other code change at all -- not in `link.py`, and nowhere else
+- [x] `HEAP_CHUNK_SIZE`'s fixed 64 KiB is *not* scaled per class: the largest few classes (whose own
+      block size, once the 16-byte header is added, approaches or exceeds 64 KiB) only fit one block
+      per refill, so every allocation there triggers a fresh `mmap` -- correct, just not amortized the
+      way mimalloc's own per-class segment sizing would be. A documented carry-forward, not a
+      correctness gap: `tests/run/heap_large.axp` already pins the *other* edge (above every class,
+      the large-object fallback) and remains correct regardless
+- [x] `tests/run/heap_large.axp` regenerated (4097 `int64` fields, 32776 bytes -- the old 65-field,
+      520-byte version now falls inside the new table's own `640`-byte class, so it would no longer
+      have exercised the large-object path at all): confirmed via `strace` to still `mmap`/`munmap`
+      exactly once (36864 bytes, i.e. `32776 + 16` rounded up to a page), with the same exit code (33)
+- [x] Hand-verified via `objdump` and `strace`, not just exit codes: the smallest existing fixture
+      (`heap_alloc_free.axp`, a 12-byte struct) now classifies into the `16`-byte class (previously
+      `32`) and still shows exactly one `mmap(65536)` refill and no `munmap`; `__axp_heap_alloc`'s
+      disassembly confirms the first several classify-chain comparisons are exactly `8, 16, 24, 32, 40`
+- [x] Full regression: all 24 `tests/run/*.axp` fixtures pass under `ir-interp`/`native`/`repro`/
+      `regalloc-stress` (all four limits)
+- [ ] **Carry-forwards:** everything checkpoint 10 already carried forward still applies (small blocks
+      never returned to the OS, no per-thread heaps/remote free/transfer cache, no formal `10^8`-
+      allocation benchmark run) -- this checkpoint only replaces the class *table*, not the mechanism
+- [ ] CI green on `main` for this checkpoint
+
 ## Next steps
 1. ~~Push `m5/isel-regalloc`, confirm CI is green, merge to `main`.~~ Done (merge commit `b51ee92`, CI
    green on `main`).
@@ -889,14 +916,16 @@ argument), `lower_expr` had no case for `ast.StringLit` at all and raised `Lower
 9. ~~M6 checkpoint 11: string literals as ordinary pointer-valued expressions (`str_addr`),
    satisfying the "`openat` takes a literal without copying" Done-criterion.~~ Done (merge commit
    `033d47f`, CI green on `main`).
-10. M6 checkpoint 12, next: `_start` reading `argc`/`argv`/`envp`/auxv (PLAN §4.6 step 1), the
+10. ~~M6 checkpoint 12: the real ~44-class size table.~~ Done locally (all 24 fixtures green,
+    hand-verified via `strace`/`objdump`), pending push/CI/merge.
+11. M6 checkpoint 13, next: `_start` reading `argc`/`argv`/`envp`/auxv (PLAN §4.6 step 1), the
     prerequisite for vDSO `clock_gettime` (`AT_SYSINFO_EHDR`) -- the remaining ELF dynamic-symbol
     lookup needed to actually *use* the vDSO is a large, high-risk piece of its own, carried forward
     separately from this plumbing step. After that: scalar float arithmetic in the backend (today's
     codegen has none at all -- no `f32`/`f64` parameter passing, return, or register allocation), the
     real prerequisite `std.math` itself needs before any function in it can be written. `using { }`
-    (swapping `ctx.alloc`) stays carried forward until a real Allocator abstraction exists; the full
-    ~48-class size table and a formal `10^8`-allocation benchmark run are also still open.
+    (swapping `ctx.alloc`) stays carried forward until a real Allocator abstraction exists; a formal
+    `10^8`-allocation benchmark run is also still open.
 
 ## Environment notes
 - **Development machine:** Windows 10 IoT Enterprise LTSC 2021.
@@ -995,6 +1024,8 @@ argument), `lower_expr` had no case for `ast.StringLit` at all and raised `Lower
 | 2026-12-18 | Small heap blocks are never returned to the OS in this round (no `munmap`/`madvise(MADV_DONTNEED)` for an emptied 64 KiB chunk) -- an M12-era "transfer cache" concern per memory.md §6's own milestone split, not an oversight; a block's header is still overwritten with a `HEAP_FREED_MARK` sentinel on free, so double-free detection is real for small blocks too, independent of whether the memory is ever reclaimed | link.py |
 | 2026-12-18 | A string literal's `str_addr` lowering reaches only `lower_expr`'s generic dispatch (enough for `syscall6` and similar call-argument sites) -- storing one into a `let`, comparing, or concatenating strings is still not lowered; a general `string`/`zstring` type with its own operations is `std.fmt`, M6+, per `_lower_print`'s own long-standing docstring | lower.py |
 | 2026-12-18 | `openat`'s own "takes a literal without copying" check is hand-verified via `objdump`/a real run, not a `tests/run/` fixture -- the interpreter has no virtual filesystem to open a path against (M5's own `syscall6` simulation already drew this line at `write`/`close` only); `write` carries the exact same literal-address mechanism and *is* differential-tested | PLAN §7 Done-criteria, interp.py |
+| 2026-12-18 | The real ~44-class size table (checkpoint 12) is a doubling-with-quarter-steps progression (8 to 32768, each power-of-two range split into 4 linearly-spaced classes) -- the standard jemalloc/mimalloc shape, chosen because checkpoint 10 already generated every other piece (classify chain, free-list array size, per-class branches) directly from `len(CLASS_SIZES)`, so no other code needed to change to adopt it | link.py |
+| 2026-12-18 | `HEAP_CHUNK_SIZE` stays a fixed 64 KiB across every class rather than scaling up for the largest ones -- the top few classes only fit one block per refill (an `mmap` on nearly every allocation there), a known amortization gap, not a correctness one; real per-class segment sizing (mimalloc's own approach) is carried forward | link.py |
 
 ## Bugs found and fixed while writing M5 (kept here as a record, not in code comments, per RULE §9)
 - **`regalloc.py`'s two register pools silently shared physical registers without the allocator knowing

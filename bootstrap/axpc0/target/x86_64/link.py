@@ -162,14 +162,24 @@ HEAP_SLOT_SIZE = 24  # ptr(8) + size(8) + alive(8), scanned linearly -- see the 
 HEAP_TABLE_BYTES = HEAP_TABLE_SLOTS * HEAP_SLOT_SIZE
 _MAP_PRIVATE_ANON = 0x02 | 0x20  # MAP_PRIVATE | MAP_ANONYMOUS (no NORESERVE: these pages are meant to be used)
 
-# M6 checkpoint 10: the size-classed front end over checkpoint 7's raw
+# M6 checkpoint 10 (free-list mechanism) + checkpoint 12 (the real
+# class table): the size-classed front end over checkpoint 7's raw
 # page allocator (now the *large-request fallback* memory.md §6 always
-# said it would be). `CLASS_SIZES` is a small, honestly-scoped subset
-# of PLAN §2's own ~48 classes up to 32 KiB -- the free-list/refill
-# *mechanism* is the real, tested thing this checkpoint adds; covering
-# every class PLAN eventually wants is a straightforward, larger table
-# to carry forward, not a different architecture.
-CLASS_SIZES = (32, 128, 512)
+# said it would be). `CLASS_SIZES` is PLAN §2's own "~48 classes up to
+# 32 KiB" -- a standard doubling-with-quarter-steps progression (each
+# power-of-two range [2^k, 2^(k+1)) split into 4 linearly-spaced
+# classes), 44 entries, close enough to "~48" that a different exact
+# count is not a different design. `HEAP_CHUNK_SIZE`'s own fixed
+# 64 KiB (memory.md §6's "pages of 64 KiB") is not scaled per class:
+# the very largest classes (whose own block size approaches or exceeds
+# 64 KiB once the header is added) only fit one block per chunk, so
+# every allocation there refills -- correct, just not amortized the
+# way mimalloc's own per-class segment sizing would be; a documented
+# carry-forward, not a correctness gap.
+CLASS_SIZES = (8, 16, 24, 32, 40, 48, 56, 64, 80, 96, 112, 128, 160, 192, 224, 256,
+                320, 384, 448, 512, 640, 768, 896, 1024, 1280, 1536, 1792, 2048,
+                2560, 3072, 3584, 4096, 5120, 6144, 7168, 8192, 10240, 12288,
+                14336, 16384, 20480, 24576, 28672, 32768)
 NUM_CLASSES = len(CLASS_SIZES)
 HEAP_HEADER_SIZE = 16  # [0]=class index while alive / HEAP_FREED_MARK once freed, [8]=next-free-block pointer
 HEAP_CHUNK_SIZE = 0x10000  # 64 KiB -- memory.md §6's own "pages of 64 KiB"
