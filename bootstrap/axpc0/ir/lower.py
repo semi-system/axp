@@ -1764,6 +1764,10 @@ class FnLower:
                 v = self.lower_expr(expr.args[0].value, "i32")
                 self.b.emit("set_mxcsr", None, [v])
                 return None
+            if name in ("sizeof", "alignof") and len(expr.args) == 1:
+                return self._lower_sizeof_alignof(name, expr)
+            if name == "offsetof" and len(expr.args) == 1:
+                return self._lower_offsetof(expr)
             if name in self.program.functions:
                 return self._lower_direct_call(name, expr, expected)
         if (isinstance(expr.callee, ast.PathExpr) and len(expr.callee.segments) == 2
@@ -1775,6 +1779,46 @@ class FnLower:
                           "to known free functions, print/println, select, syscall6, temp_alloc, alloc, "
                           "free, panic, sqrt/floor/ceil/abs/min/max, get_mxcsr/set_mxcsr, struct "
                           "methods and the atomic_* builtins are".format(type(expr.callee).__name__))
+
+    def _type_arg_from_expr(self, expr):
+        """`sizeof(int32)`/`alignof(Vec3)` (M9 self-host checkpoint,
+        prelude.md §3): the argument parses as an ordinary bare-name
+        expression (there is no dedicated type-argument grammar for
+        these two), so it is smuggled through as a single-segment
+        `PathExpr` -- exactly the same shape `sema.py`'s own
+        `_type_arg_from_expr` already resolves for const-eval,
+        reimplemented here against this file's own `_resolve_ast_type`
+        instead of `sema.py`'s `_resolve_type` (lower.py has no
+        dependency on `sema.py` at all, by design)."""
+        if isinstance(expr, ast.PathExpr):
+            return _resolve_ast_type(self.program, ast.TypePath(expr.span, expr.segments, []))
+        raise LowerError("'sizeof'/'alignof' needs a bare type-name argument in M9")
+
+    def _lower_sizeof_alignof(self, name, expr):
+        """`sizeof(T)`/`alignof(T)` (prelude.md §3): always a compile-
+        time constant (`uint` -> `i64`, `types.ALIASES`), usable
+        anywhere, not only inside a `const` -- `sema.py`'s own
+        `_check_call` already says as much ("usable anywhere, not only
+        inside a `const`"). No runtime computation is needed at all,
+        just `layout.py`'s existing `size_of`/`align_of`, the same
+        ones `sema.py`'s own const-eval already calls."""
+        ty = self._type_arg_from_expr(expr.args[0].value)
+        value = layout.size_of(ty) if name == "sizeof" else layout.align_of(ty)
+        return ir.Const("i64", value)
+
+    def _lower_offsetof(self, expr):
+        """`offsetof(Struct.field)` (prelude.md §3): `Struct.field`
+        parses as a 2-segment `PathExpr` (there is no `.` postfix on a
+        bare type name otherwise), the same shape `sema.py`'s own
+        `_const_eval` already folds it to."""
+        arg = expr.args[0].value
+        if isinstance(arg, ast.PathExpr) and len(arg.segments) == 2 and arg.segments[0] in self.program.structs:
+            struct = self.program.structs[arg.segments[0]]
+            slayout = layout.ensure_struct_layout(struct, None, None)
+            field_name = "$" + arg.segments[1]
+            if field_name in slayout.offsets:
+                return ir.Const("i64", slayout.offsets[field_name])
+        raise LowerError("'offsetof' needs a 'Struct.field' argument naming a real field in M9")
 
     def _lower_static_method_call(self, expr, expected):
         """`Struct.static_method(args)` (M9 self-host checkpoint),
