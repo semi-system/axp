@@ -1,6 +1,6 @@
 # AXP — Progress
 
-Last updated: 2026-12-19 (self-host pivot, M6 checkpoint 25: generic structs merged, CI green on main)
+Last updated: 2026-12-19 (self-host pivot, M6 checkpoint 26: generic struct methods merged, CI green on main)
 
 ## Current status
 - **Pivot (2026-12-19):** the path to M9 self-host (`axpc2 == axpc3`) only needs a correct M5 and "M6's
@@ -1541,7 +1541,7 @@ substituted.
       were not touched this checkpoint, only the instance-method path `$x.method()` goes through);
       everything else generic structs already carried forward unchanged (methods on a generic struct
       with its own further generic parameters, type-argument inference)
-- [ ] CI green on `main` for this checkpoint (not yet pushed/merged)
+- [x] CI green on `main` for this checkpoint (merge commit `bf0c82f`)
 
 ## Next steps
 1. ~~Push `m5/isel-regalloc`, confirm CI is green, merge to `main`.~~ Done (merge commit `b51ee92`, CI
@@ -1612,8 +1612,7 @@ substituted.
 26. **Asked the project owner how to prioritize between the two items that needed a real design pass;
     chose generic structs/methods.** ~~M6 checkpoint 25: generic structs (fields, not methods yet).~~
     Done (merge commit `4667009`, CI green on `main`).
-27. ~~M6 checkpoint 26: generic struct methods.~~ Lowering done and fixture green locally (interpreter,
-    both codegen tiers, full suite); not yet pushed/merged.
+27. ~~M6 checkpoint 26: generic struct methods.~~ Done (merge commit `bf0c82f`, CI green on `main`).
 28. Next: closures used as anything beyond an immediately-invoked literal -- still the one remaining
     item that needs its own design pass (function values, since `load_into` explicitly rejects
     `ir.Global` today, and indirect calls, since `_emit_call` only ever resolves a compile-time-known
