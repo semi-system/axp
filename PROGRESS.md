@@ -1,6 +1,6 @@
 # AXP — Progress
 
-Last updated: 2026-12-19 (self-host pivot, M6 checkpoint 28: missing-enum-value diagnostic merged, CI green on main)
+Last updated: 2026-12-19 (self-host pivot, M6 checkpoint 29: try-in-defer diagnostic merged, CI green on main)
 
 ## Current status
 - **Pivot (2026-12-19):** the path to M9 self-host (`axpc2 == axpc3`) only needs a correct M5 and "M6's
@@ -1679,7 +1679,7 @@ not an assumption, so this one was simply unimplemented, not previously mischara
 - [ ] **No carry-forward left for this one** -- the diagnostic covers both `defer` and `errdefer`
       bodies, at any nesting depth, and both a block-bodied and an expression-bodied one (`_check_stmt`'s
       existing `DeferStmt` branch already dispatches to both shapes through the same wrapped call)
-- [ ] CI green on `main` for this checkpoint (not yet pushed/merged)
+- [x] CI green on `main` for this checkpoint (merge commit `eb3fd4e`)
 
 ## Next steps
 1. ~~Push `m5/isel-regalloc`, confirm CI is green, merge to `main`.~~ Done (merge commit `b51ee92`, CI
@@ -1757,8 +1757,8 @@ not an assumption, so this one was simply unimplemented, not previously mischara
     or carried forward as a well-scoped, specific gap (no more items needing their own design pass).**
 30. ~~M6 checkpoint 28: a missing integer-enum value is now a clear diagnostic.~~ Done (merge commit
     `1b8b4ab`, CI green on `main`).
-31. ~~M6 checkpoint 29: `try` inside `defer`/`errdefer` is now a clear diagnostic.~~ Done locally
-    (full suite green across all four `--regalloc-limit` values); not yet pushed/merged.
+31. ~~M6 checkpoint 29: `try` inside `defer`/`errdefer` is now a clear diagnostic.~~ Done (merge commit
+    `eb3fd4e`, CI green on `main`).
 32. Next, in no particular decided order: a captured closure (still correctly rejected, PLAN §5's own
     scope); a static generic method called with explicit instantiation (checkpoint 26's own carry-
     forward); calling through a non-`VarRef` function-pointer receiver (checkpoint 27's own carry-
