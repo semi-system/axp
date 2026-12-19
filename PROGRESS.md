@@ -1,6 +1,6 @@
 # AXP — Progress
 
-Last updated: 2026-12-19 (self-host pivot, M6 checkpoint 29: try-in-defer diagnostic merged, CI green on main)
+Last updated: 2026-12-19 (self-host pivot, M6 checkpoint 30: optional pointers merged, CI green on main)
 
 ## Current status
 - **Pivot (2026-12-19):** the path to M9 self-host (`axpc2 == axpc3`) only needs a correct M5 and "M6's
@@ -1715,7 +1715,7 @@ ErrorType)`, a sentinel assignable to any `?T`; `NullCoalesceExpr` already unwra
       `sema.py` at all -- `*$p` still requires exactly `t.Pointer`, never `t.Optional(t.Pointer)`, so
       `??`/`?.` are the only two ways to ever reach the inner `*T`, not a gap introduced by this
       checkpoint)
-- [ ] CI green on `main` for this checkpoint (not yet pushed/merged)
+- [x] CI green on `main` for this checkpoint (merge commit `0c1c47c`)
 
 ## Next steps
 1. ~~Push `m5/isel-regalloc`, confirm CI is green, merge to `main`.~~ Done (merge commit `b51ee92`, CI
@@ -1805,8 +1805,7 @@ ErrorType)`, a sentinel assignable to any `?T`; `NullCoalesceExpr` already unwra
     (`let $b: Box<int32> = Box.make(5);`, inferring `T=int32` from the annotation) -- a real, separate,
     larger feature (inference does not exist anywhere in this file for *any* generic call, free-
     function or struct), not a small carry-forward fix. Not attempted.
-33. ~~M6 checkpoint 30: optional pointers (`?*T`).~~ Lowering done and fixture green locally
-    (interpreter, both codegen tiers, full suite); not yet pushed/merged.
+33. ~~M6 checkpoint 30: optional pointers (`?*T`).~~ Done (merge commit `0c1c47c`, CI green on `main`).
 34. Next, in no particular decided order: a captured closure (still correctly rejected, PLAN §5's own
     scope); calling through a non-`VarRef` function-pointer receiver (checkpoint 27's own carry-
     forward); a `?T` whose inner is not a pointer/function pointer, and `?.` (both checkpoint 30's own
