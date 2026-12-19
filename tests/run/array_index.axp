@@ -1,0 +1,24 @@
+module run.array_index;
+
+// M6 (self-host pivot): fixed-size arrays ('[N]T') and runtime
+// indexing. Scoped to a fixed-size array base only -- a slice
+// ('[]T') is a 16-byte {ptr, len} *value* (layout.py's own
+// `size_of`), a materially different representation, carried forward
+// separately. A dynamic index completes `gep`'s own documented
+// second form (ir.md §5: "gep base, index, scale, offset") -- never
+// implemented before since nothing needed a runtime offset until now;
+// `index * elem_size` is computed as an ordinary i64 multiply first,
+// so the completed op only ever adds one more already-scaled operand
+// to the base address.
+function main(): int32 {
+    var $a: [4]int32 = [10, 20, 30, 40];
+    var $i: int32 = 0;
+    var $sum: int32 = 0;
+    while $i < 4 {
+        $sum += $a[$i];
+        $i += 1;
+    }
+    $a[2] = 99;
+    return $sum + $a[2];
+    // sum = 10+20+30+40 = 100; a[2] = 99; total = 199
+}

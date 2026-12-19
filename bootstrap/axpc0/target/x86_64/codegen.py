@@ -274,7 +274,16 @@ class FuncCodegen:
             self.ops.append(("store", w, R.RAX, 0, R.RCX))
             return
         if op == "gep":
+            # ir.md §5's full "gep base, index, scale, offset" -- M9's
+            # array indexing is the first caller to pass the dynamic
+            # `index` operand (always pre-multiplied by the element
+            # size already, so there is no separate scale to apply
+            # here); every pre-existing 1-operand call site is
+            # unaffected (`len(instr.operands) > 1` is false for them).
             self.load_into(R.RAX, instr.operands[0])
+            if len(instr.operands) > 1:
+                self.load_into(R.RCX, instr.operands[1])
+                self.ops.append(("alu", "add", 8, R.RAX, R.RCX))
             off = instr.attrs["offset"]
             if off:
                 self.ops.append(("alu_imm", "add", 8, R.RAX, off))

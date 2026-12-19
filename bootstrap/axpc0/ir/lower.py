@@ -168,20 +168,35 @@ def _pack_scalar_const(ir_ty, value):
 
 def _resolve_ast_type(program, node):
     """A small subset of sema.py's `_resolve_type`: only what M3's
-    test fixtures use (primitives, struct names, pointers). No
-    generics, arrays, optionals or error unions here -- those are
-    unsupported types for this file regardless of how they are
-    spelled, so there is no need to resolve their syntax."""
+    test fixtures (plus M9's own self-host checkpoints) use
+    (primitives, struct/enum names, pointers, a fixed-size array's
+    literal `[N]T`). No generics, optionals or error unions here --
+    those are unsupported types for this file regardless of how they
+    are spelled, so there is no need to resolve their syntax. A
+    slice's own `[]T` resolves fine (`size=None`), but nothing in
+    this file can yet *lower* one (`_resolve_index`'s own carried-
+    forward)."""
     if node is None:
         return t.VOID
     if isinstance(node, ast.PointerType):
         return t.Pointer(_resolve_ast_type(program, node.inner), node.is_volatile)
+    if isinstance(node, ast.ArrayType):
+        inner = _resolve_ast_type(program, node.inner)
+        if node.size is None:
+            return t.Array(inner, None)
+        if not isinstance(node.size, ast.IntLit):
+            raise LowerError(
+                "an array type's size must be a literal integer in M9's lowering (no const-expression "
+                "evaluation here)")
+        return t.Array(inner, node.size.value)
     if isinstance(node, ast.TypePath) and len(node.segments) == 1:
         name = node.segments[0]
         if name in t.PRIMITIVE_NAMES or name in t.ALIASES:
             return t.primitive(name)
         if name in program.structs:
             return program.structs[name]
+        if name in program.enums:
+            return program.enums[name]
     raise LowerError("unsupported type syntax in M3 lowering: {!r}".format(node))
 
 
@@ -848,6 +863,33 @@ class FnLower:
             self.mem[name] = (addr, struct)
             return
 
+        if isinstance(value_expr, ast.ArrayLit):
+            # M9 self-host checkpoint: a fixed-size array literal, the
+            # same "address-backed, like a struct local" treatment
+            # `self.mem` already gives struct constructors just above --
+            # no element-type inference from the literal's own elements
+            # (this file has no general type-of-expression pass), so an
+            # explicit `[N]T` annotation is required.
+            if not isinstance(declared, t.Array) or declared.is_slice:
+                raise LowerError(
+                    "an array-literal 'let'/'var' needs an explicit fixed-size array type annotation "
+                    "('let ${}: [N]T = [...];') in M9 -- there is no array-literal element-type "
+                    "inference".format(name))
+            elem_ty = declared.inner
+            elem_kind = self.field_kind(elem_ty)
+            if isinstance(elem_kind, t.Struct):
+                raise LowerError("an array of structs is not lowered in M9 (scalar/pointer/enum "
+                                  "elements only)")
+            elem_size = layout.size_of(elem_ty)
+            elem_align = layout.align_of(elem_ty)
+            addr = b.alloca(elem_size * len(value_expr.elements), elem_align)
+            for i, el in enumerate(value_expr.elements):
+                eaddr = b.emit("gep", "ptr", [addr], {"offset": i * elem_size})
+                val = self.lower_expr(el, elem_kind)
+                b.emit("store", None, [eaddr, val], {"align": _align_of_ir(elem_kind)})
+            self.mem[name] = (addr, declared)
+            return
+
         if isinstance(value_expr, ast.UnaryExpr) and value_expr.op == "&":
             addr, kind = self._resolve_base(value_expr.operand)
             self.ptr_pointee[name] = kind
@@ -1107,7 +1149,47 @@ class FnLower:
             off = layout.offset_of(base_kind, field.name)
             addr = self.b.emit("gep", "ptr", [base_addr], {"offset": off})
             return addr, self.field_kind(field.type)
+        if isinstance(expr, ast.IndexExpr):
+            return self._resolve_index(expr)
         raise LowerError("unsupported address expression in M3: {}".format(type(expr).__name__))
+
+    def _resolve_index(self, expr):
+        """`$a[i]`'s own address (M9 self-host checkpoint), scoped to a
+        fixed-size array base (`[N]T`) only -- a slice (`[]T`) is a
+        16-byte `{ptr, len}` *value*, not a single contiguous object
+        this file's `self.mem`/`ptr_pointee` machinery already
+        addresses the same way, and is carried forward separately.
+        `i` is a runtime value, so this can never use `gep`'s own
+        compile-time-constant `offset` attribute alone (every other
+        address computation in this file always indexes by a fixed
+        field/eightbyte offset known at lowering time) -- `gep` is
+        completed here to take its documented second form (ir.md §5:
+        "gep base, index, scale, offset"), a dynamic byte-offset
+        *operand* added to `base` alongside the constant `offset`
+        attribute, previously declared but never implemented since
+        nothing needed it before array indexing. `index * elem_size`
+        is computed as an ordinary `i64` multiply first (reusing the
+        already-proven arithmetic lowering) rather than teaching `gep`
+        itself a `scale` attribute, so the completed op only ever needs
+        to add one more already-scaled operand to the base address."""
+        base_addr, base_kind = self._resolve_base(expr.receiver)
+        if not isinstance(base_kind, t.Array) or base_kind.is_slice:
+            raise LowerError(
+                "'[...]' indexing is only lowered over a fixed-size array ('[N]T') base in M9 -- a "
+                "slice ('[]T') needs its own '{ptr, len}' representation, carried forward separately")
+        elem_ty = base_kind.inner
+        elem_size = layout.size_of(elem_ty)
+        # A named index variable's own declared width always wins over
+        # "i64" here (`_lower_varref` ignores `expected` for a named
+        # variable, same as every other read in this file) -- widened
+        # explicitly afterward rather than passing "i64" down and
+        # hoping it is honoured.
+        index_val = self.lower_expr(expr.index, None)
+        if index_val.ty != "i64":
+            index_val = self._convert(index_val, "i64", False)
+        byte_off = self.b.emit("mul", "i64", [index_val, ir.Const("i64", elem_size)])
+        elem_addr = self.b.emit("gep", "ptr", [base_addr, byte_off], {"offset": 0})
+        return elem_addr, self.field_kind(elem_ty)
 
     # ---------------------------------------------------- expressions --
     def lower_expr(self, expr, expected):
@@ -1137,7 +1219,7 @@ class FnLower:
             return ir.Const(ir_ty, value)
         if isinstance(expr, ast.PathExpr) and len(expr.segments) == 2 and expr.segments[0] in self.program.enums:
             return self._lower_enum_value(expr.segments[0], expr.segments[1])
-        if isinstance(expr, (ast.FieldExpr,)):
+        if isinstance(expr, (ast.FieldExpr, ast.IndexExpr)):
             addr, kind = self._resolve_base(expr)
             if isinstance(kind, t.Struct):
                 raise LowerError("struct-by-value field read is not lowered in M3")
