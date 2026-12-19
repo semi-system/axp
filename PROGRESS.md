@@ -1,6 +1,6 @@
 # AXP — Progress
 
-Last updated: 2026-12-19 (self-host pivot, M6 checkpoint 23: payload enums merged, CI green on main)
+Last updated: 2026-12-19 (self-host pivot, M6 checkpoint 24: sizeof/alignof/offsetof merged, CI green on main)
 
 ## Current status
 - **Pivot (2026-12-19):** the path to M9 self-host (`axpc2 == axpc3`) only needs a correct M5 and "M6's
@@ -1458,7 +1458,7 @@ read the value back out at all, and it did not.
       is always a compile-time-known string, never consulting a runtime value). Confirmed by reading
       both, not assumed. Carried forward with the same "needs its own design pass, not a guess" posture
       generic structs already have
-- [ ] CI green on `main` for this checkpoint (not yet pushed/merged)
+- [x] CI green on `main` for this checkpoint (merge commit `efd3f52`)
 
 ## Next steps
 1. ~~Push `m5/isel-regalloc`, confirm CI is green, merge to `main`.~~ Done (merge commit `b51ee92`, CI
@@ -1524,8 +1524,8 @@ read the value back out at all, and it did not.
     instead, in this order's place.
 24. ~~M6 checkpoint 23: payload (tagged-union) enums.~~ Done (merge commit `1fb7ed8`, CI green on
     `main`).
-25. ~~M6 checkpoint 24: `sizeof`/`alignof`/`offsetof`.~~ Lowering done and fixture green locally
-    (interpreter, both codegen tiers, full suite); not yet pushed/merged.
+25. ~~M6 checkpoint 24: `sizeof`/`alignof`/`offsetof`.~~ Done (merge commit `efd3f52`, CI green on
+    `main`).
 26. **Two items now confirmed to need a real design pass before implementation, not a guess:**
     generic structs/methods (`sema.py`'s own `_resolve_type_path` ignores a generic struct's type
     arguments entirely, confirmed by reading it) and closures used as anything beyond an immediately-
