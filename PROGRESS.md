@@ -1,6 +1,6 @@
 # AXP — Progress
 
-Last updated: 2026-12-19 (self-host pivot, M6 checkpoint 19: integer enums + match/is merged, CI green on main)
+Last updated: 2026-12-19 (self-host pivot, M6 checkpoint 20: generics in codegen merged, CI green on main)
 
 ## Current status
 - **Pivot (2026-12-19):** the path to M9 self-host (`axpc2 == axpc3`) only needs a correct M5 and "M6's
@@ -1292,7 +1292,7 @@ not a separate compiler pass.
       checkpoint's fixture avoids both on purpose); a monomorphized function whose substituted return
       type is a struct (struct-by-value return is checkpoint 17's own pre-existing carried-forward gap,
       inherited here unchanged, not reintroduced)
-- [ ] CI green on `main` for this checkpoint (not yet pushed/merged)
+- [x] CI green on `main` for this checkpoint (merge commit `bf10ae9`)
 
 ## Next steps
 1. ~~Push `m5/isel-regalloc`, confirm CI is green, merge to `main`.~~ Done (merge commit `b51ee92`, CI
@@ -1335,8 +1335,7 @@ not a separate compiler pass.
 18. ~~M6 checkpoint 19: integer enums + `match`/`is`.~~ Done (merge commit `d07446a`, CI green on
     `main`).
 19. ~~M6 checkpoint 20: generics in codegen (real monomorphization).~~ Done, and it turned out to *be*
-    "interfaces" in full -- lowering done and fixture green locally (interpreter, both codegen tiers,
-    full suite); not yet pushed/merged.
+    "interfaces" in full. Merge commit `bf10ae9`, CI green on `main`.
 20. **`using $alloc { }` re-examined, now a genuine open design question, not just a missing feature --
     see "Open questions" below.** The earlier framing ("blocked on interface dispatch") assumed
     `*Allocator` needs a vtable; checkpoint 20 confirmed syntax.md's "dispatch is static only, no
