@@ -74,6 +74,9 @@ Last updated: 2026-12-19 (self-host pivot, M6 checkpoint 29: try-in-defer diagno
       before implementing it -- `Box<int32>.make(5)` is not valid syntax at all (no grammar position for
       type arguments between path segments); the real need is type-argument inference, a separate,
       larger feature, not a small fix. Corrected, not implemented
+  31. optional pointers (`?*T`) -- the null-niche case abi.md already specs as needing none of `?T`'s
+      general tag+payload machinery; `null` and `??` both reuse existing machinery (a plain zero "ptr"
+      constant, the existing `select` op) rather than anything new
   See the M6 checklist below for what's next. The transcendental `std.math`
   functions, vDSO and the formal benchmark are carried forward, deprioritized by the pivot above.
 - **Target:** x86_64. The arm64 track is not started; it waits for x86_64 M9.
@@ -1685,6 +1688,35 @@ not an assumption, so this one was simply unimplemented, not previously mischara
       existing `DeferStmt` branch already dispatches to both shapes through the same wrapped call)
 - [x] CI green on `main` for this checkpoint (merge commit `eb3fd4e`)
 
+### M6, checkpoint 30: optional pointers (`?*T`), the null-niche case (self-host pivot, step 14)
+PLAN §5, AXP-core's own `?T`/`??`/`?.`. Re-confirmed at checkpoint 27 to have zero lowering support
+anywhere; scoped here to exactly the null-niche case abi.md already specs as needing none of the
+general machinery -- "`?*T`: uses the null niche and returns in `rax`, with no flag". `sema.py` was
+already fully type-checked for `null`/`??` (confirmed by reading it: `NullLit` resolves to `t.Optional(
+ErrorType)`, a sentinel assignable to any `?T`; `NullCoalesceExpr` already unwraps to the inner type).
+- [x] `ir_scalar_type` treats `t.Optional` with a `Pointer`/`FunctionPtr` inner as plain `"ptr"` -- the
+      same one-line-generalizes-everything move checkpoint 19's integer enums and checkpoint 23's
+      payload enums already used, letting every existing "ptr"-typed code path (parameters, locals,
+      returns) handle a `?*T` for free. Any other `?T` still resolves (`_resolve_ast_type`'s new
+      `OptionalType` branch) but is not lowered -- `layout.py`'s own `_optional_layout` ({value,
+      present}) is a materially different representation, carried forward separately
+- [x] `null` lowers to a plain `ir.Const("ptr", 0)`, accepting `expected` of `None` (so `null == $p`
+      works, not only `$p == null`) or `"ptr"`, and rejecting anything else with a clear error rather
+      than silently assuming the null-niche case applies
+- [x] `??` reuses the *existing* `select` op unchanged (`select($p != null, $p, $fallback)`) -- the
+      exact same IR shape `_lower_select` already builds for the `select()` builtin, not a new op
+- [x] `tests/run/optional_ptr.axp` (exit 100): a function returning `?*Pt` (non-null via `alloc`, or
+      `null`), unwrapped with `??` against a fallback on both paths. Checked via the interpreter, both
+      codegen tiers, and the full suite (42/42 fixtures, all four `--regalloc-limit` values)
+- [ ] **Carry-forwards:** any `?T` whose inner type is not a pointer/function pointer (needs the real
+      `{value, present}` tag+payload representation, a materially larger piece); `?.` (optional field
+      access, `OptFieldExpr` -- sema-complete, confirmed, but not lowered); dereferencing a `?*T`
+      directly after a null check without `??` (this language has no flow-sensitive null-narrowing in
+      `sema.py` at all -- `*$p` still requires exactly `t.Pointer`, never `t.Optional(t.Pointer)`, so
+      `??`/`?.` are the only two ways to ever reach the inner `*T`, not a gap introduced by this
+      checkpoint)
+- [ ] CI green on `main` for this checkpoint (not yet pushed/merged)
+
 ## Next steps
 1. ~~Push `m5/isel-regalloc`, confirm CI is green, merge to `main`.~~ Done (merge commit `b51ee92`, CI
    green on `main`).
@@ -1773,19 +1805,21 @@ not an assumption, so this one was simply unimplemented, not previously mischara
     (`let $b: Box<int32> = Box.make(5);`, inferring `T=int32` from the annotation) -- a real, separate,
     larger feature (inference does not exist anywhere in this file for *any* generic call, free-
     function or struct), not a small carry-forward fix. Not attempted.
-33. Next, in no particular decided order: a captured closure (still correctly rejected, PLAN §5's own
+33. ~~M6 checkpoint 30: optional pointers (`?*T`).~~ Lowering done and fixture green locally
+    (interpreter, both codegen tiers, full suite); not yet pushed/merged.
+34. Next, in no particular decided order: a captured closure (still correctly rejected, PLAN §5's own
     scope); calling through a non-`VarRef` function-pointer receiver (checkpoint 27's own carry-
-    forward); optional types (`?T`/`??`/`?.` -- re-confirmed zero lowering support, `layout.py` already
-    specs the representation); slicing syntax (`arr[a..b]`) and a slice-typed parameter/return (both
-    checkpoint 22's own carry-forwards -- **do not add `arr[a..b]` beyond what the spec already
-    defines**, the project owner's own explicit note); a nested/literal sub-pattern inside a field-
-    binding `CtorPattern` and `is` with a field-binding pattern (both checkpoint 23's own carry-
-    forwards); whether an omitted integer-enum value should ever auto-increment at all (checkpoint 28's
-    own corrected carry-forward -- now a genuine open question, not an assumed default); bounds
-    checking on array/slice indexing (checkpoint 21's own carry-forward); type-argument inference for
-    any generic call (checkpoint 32's own finding -- a real, separate, larger feature, not a small
-    fix). `using { }` stays an open design question (see "Open questions" below), not a missing
-    feature to guess at. The transcendental `std.math` functions, vDSO `clock_gettime`, and the formal
+    forward); a `?T` whose inner is not a pointer/function pointer, and `?.` (both checkpoint 30's own
+    carry-forwards); slicing syntax (`arr[a..b]`) and a slice-typed parameter/return (both checkpoint
+    22's own carry-forwards -- **do not add `arr[a..b]` beyond what the spec already defines**, the
+    project owner's own explicit note); a nested/literal sub-pattern inside a field-binding
+    `CtorPattern` and `is` with a field-binding pattern (both checkpoint 23's own carry-forwards);
+    whether an omitted integer-enum value should ever auto-increment at all (checkpoint 28's own
+    corrected carry-forward -- now a genuine open question, not an assumed default); bounds checking
+    on array/slice indexing (checkpoint 21's own carry-forward); type-argument inference for any
+    generic call (checkpoint 32's own finding -- a real, separate, larger feature, not a small fix).
+    `using { }` stays an open design question (see "Open questions" below), not a missing feature to
+    guess at. The transcendental `std.math` functions, vDSO `clock_gettime`, and the formal
     `10^8`-allocation benchmark all stay carried forward until self-host lands.
 
 ## Environment notes
@@ -1934,6 +1968,9 @@ not an assumption, so this one was simply unimplemented, not previously mischara
 | 2026-12-19 | `ctx.in_defer_depth` (checkpoint 29) is a counter, not a boolean -- `defer { defer { ... } }` is legal syntax even though it is unusual, and a counter correctly un-sets the "inside a defer" state only once every nesting level has exited, the same reasoning `ctx.loop_labels` already being a stack (not a single flag) reflects for `break`/`continue` | sema.py |
 | 2026-12-19 | Checkpoint 29's own diagnostic was picked right after checkpoint 28 specifically because syntax.md §6.7 states the `try`-inside-`defer` rule unambiguously, unlike the enum auto-increment question checkpoint 28 just found was *not* actually specified anywhere -- the two carry-forwards look similar ("add a diagnostic for a carried-forward gap") but have an opposite epistemic status, worth telling apart rather than treating every "add a diagnostic" carry-forward the same way | PROGRESS.md |
 | 2026-12-19 | Checkpoint 26's own "static generic method, explicit instantiation" carry-forward was re-examined against the grammar (`_parse_ident_primary`) before attempting an implementation, the same discipline checkpoint 28's auto-increment correction established -- `Box<int32>.make(5)` turned out not to be valid syntax at all (no grammar position for type arguments between path segments), so the real gap is type-argument inference, a separate and larger feature, not a quick carry-forward fix; corrected in PROGRESS.md rather than implemented on the wrong premise | PROGRESS.md |
+| 2026-12-19 | Optional types (checkpoint 30) are scoped to exactly the null-niche case (`?*T`/`?function(...)`) -- the same risk-ordering every checkpoint since 17 has used, picking the shape abi.md already specs as needing *no* new representation at all (a plain "ptr", zero means null) over the general `{value, present}` tag+payload case `layout.py`'s own `_optional_layout` requires, a materially larger and separate piece | abi.md, layout.py, lower.py |
+| 2026-12-19 | `??` (checkpoint 30) was implemented by reusing the existing `select` op unchanged, not a new op -- `$p ?? $fallback` is exactly `select($p != null, $p, $fallback)`, and `_lower_select` already builds that exact IR shape for the `select()` builtin, so there was nothing to add to `codegen.py`/`interp.py` at all for this piece | lower.py |
+| 2026-12-19 | Dereferencing a `?*T` directly after a null check (without going through `??`/`?.` first) is confirmed impossible in this language today, not a gap checkpoint 30 introduced -- `sema.py`'s unary `*` operator requires exactly `t.Pointer`, never `t.Optional(t.Pointer)`, and there is no flow-sensitive null-narrowing analysis anywhere in `sema.py` to make an `if $p != null { *$p }` block treat `$p` as narrowed; `??`/`?.` remain the only two ways to ever reach the inner `*T` | sema.py |
 
 ## Bugs found and fixed while writing M5 (kept here as a record, not in code comments, per RULE §9)
 - **`regalloc.py`'s two register pools silently shared physical registers without the allocator knowing

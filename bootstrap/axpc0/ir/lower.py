@@ -110,6 +110,15 @@ def ir_scalar_type(axp_type):
         return "ptr"
     if isinstance(axp_type, t.Enum) and axp_type.is_integer_enum:
         return _SCALAR_IR.get(axp_type.repr_type.name)
+    if isinstance(axp_type, t.Optional) and isinstance(axp_type.inner, (t.Pointer, t.FunctionPtr)):
+        # `?*T`/`?function(...)` (M9 self-host checkpoint): abi.md's
+        # own null-niche rule ("uses the null niche and returns in
+        # rax, with no flag") -- no tag, no payload, just an ordinary
+        # "ptr" whose zero value means `null`. Any other `?T` needs a
+        # real `{value, present}` tag+payload (layout.py's own
+        # `_optional_layout`), a materially different representation,
+        # carried forward separately.
+        return "ptr"
     return None
 
 
@@ -192,6 +201,13 @@ def _resolve_ast_type(program, node):
         return t.VOID
     if isinstance(node, ast.PointerType):
         return t.Pointer(_resolve_ast_type(program, node.inner), node.is_volatile)
+    if isinstance(node, ast.OptionalType):
+        # `?*T` (M9 self-host checkpoint: optional pointers) --
+        # resolves fine for any inner type, but `ir_scalar_type`'s own
+        # new case only actually lowers it when the inner type is a
+        # pointer/function pointer (the null-niche case); any other
+        # `?T` still resolves here, just cannot be lowered yet.
+        return t.Optional(_resolve_ast_type(program, node.inner))
     if isinstance(node, ast.FunctionType):
         # `function(int32): int32` as a *type* annotation (M9 self-
         # host checkpoint: closures/function values) -- not to be
@@ -1429,6 +1445,18 @@ class FnLower:
             return ir.Const(expected or "f64", expr.value)
         if isinstance(expr, ast.BoolLit):
             return ir.Const("i8", 1 if expr.value else 0)
+        if isinstance(expr, ast.NullLit):
+            # `null` (M9 self-host checkpoint: optional pointers) --
+            # scoped to the null-niche case (`expected` is "ptr",
+            # which only ever happens for a `?*T`/`?function(...)`
+            # context; `ir_scalar_type` never produces "ptr" for any
+            # other `?T`), the same zero-value-means-null convention
+            # abi.md already specs for `?*T`'s own ABI.
+            if expected not in (None, "ptr"):
+                raise LowerError(
+                    "'null' is only lowered in a '?*T'/'?function(...)' (null-niche) context in M9 "
+                    "-- any other '?T' needs a real tag+payload representation, not yet lowered")
+            return ir.Const("ptr", 0)
         if isinstance(expr, ast.StringLit):
             # A bare string literal used as an ordinary (pointer-
             # valued) expression -- e.g. a `syscall6` path argument --
@@ -1504,7 +1532,26 @@ class FnLower:
             return self._lower_match(expr, expected)
         if isinstance(expr, ast.IsExpr):
             return self._lower_is(expr)
+        if isinstance(expr, ast.NullCoalesceExpr):
+            return self._lower_null_coalesce(expr, expected)
         raise LowerError("expression not lowered in M5: {}".format(type(expr).__name__))
+
+    def _lower_null_coalesce(self, expr, expected):
+        """`$p ?? $fallback` (M9 self-host checkpoint: optional
+        pointers), scoped to the null-niche case -- `$p`'s own zero
+        value already means `null` (`ir_scalar_type`'s new `?*T`
+        case), so this is exactly `select($p != null, $p, $fallback)`,
+        reusing the existing `select` op (`_lower_select`'s own IR
+        shape) rather than a new one. The one thing without a direct
+        `*T` equivalent is dereferencing afterward without this --
+        this is the one piece that actually makes a `?*T` usable at
+        all without a real flow-sensitive null-narrowing pass in
+        `sema.py`, which does not exist."""
+        b = self.b
+        left = self.lower_expr(expr.left, "ptr")
+        right = self.lower_expr(expr.right, "ptr")
+        cond = b.emit("icmp.ne", "i8", [left, ir.Const("ptr", 0)])
+        return b.emit("select", "ptr", [cond, left, right])
 
     def _lower_enum_value(self, enum_name, variant_name):
         """`EnumName.Variant` used as a bare value (M9 self-host

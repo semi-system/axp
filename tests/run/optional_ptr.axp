@@ -1,0 +1,31 @@
+module run.optional_ptr;
+
+// M6 (self-host pivot): optional pointers (?*T), the null-niche case
+// re-confirmed at checkpoint 27 to have zero lowering support. abi.md
+// is explicit that ?*T "uses the null niche and returns in rax, with
+// no flag" -- no tag, no payload, just an ordinary "ptr" whose zero
+// value means null, so ir_scalar_type treats it exactly like *T
+// itself. null lowers to a plain zero "ptr" constant; ?? (null-
+// coalesce) reuses the existing select op (select($p != null, $p,
+// $fallback)), the same op _lower_select already builds for the
+// select() builtin. Any other ?T (a real {value, present} tag+payload,
+// layout.py's own _optional_layout) stays carried forward -- a
+// materially different representation.
+struct Pt { $x: int32; $y: int32; }
+
+function find($want: int32): ?*Pt {
+    if $want == 1 {
+        let $a = alloc(Pt(1, 2));
+        return $a;
+    }
+    return null;
+}
+
+function main(): int32 {
+    let $fallback = Pt(99, 99);
+    let $p1: *Pt = find(1) ?? &$fallback;
+    let $p2: *Pt = find(2) ?? &$fallback;
+    return $p1.x + $p2.x;
+    // find(1) -> non-null, p1.x = 1; find(2) -> null -> fallback, p2.x = 99
+    // 1 + 99 = 100
+}
