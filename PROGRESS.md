@@ -77,6 +77,8 @@ Last updated: 2026-12-19 (self-host pivot, M6 checkpoint 30: optional pointers m
   31. optional pointers (`?*T`) -- the null-niche case abi.md already specs as needing none of `?T`'s
       general tag+payload machinery; `null` and `??` both reuse existing machinery (a plain zero "ptr"
       constant, the existing `select` op) rather than anything new
+  32. integer-enum auto-increment, decided with the project owner -- the real answer to checkpoint 28's
+      own open question (C/Rust-style: first omitted is 0, continues +1, an explicit `= N` resets it)
   See the M6 checklist below for what's next. The transcendental `std.math`
   functions, vDSO and the formal benchmark are carried forward, deprioritized by the pivot above.
 - **Target:** x86_64. The arm64 track is not started; it waits for x86_64 M9.
@@ -1717,6 +1719,29 @@ ErrorType)`, a sentinel assignable to any `?T`; `NullCoalesceExpr` already unwra
       checkpoint)
 - [x] CI green on `main` for this checkpoint (merge commit `0c1c47c`)
 
+### M6, checkpoint 31: integer-enum auto-increment, decided with the project owner (self-host pivot, step 15)
+Checkpoint 28 diagnosed a missing `= N` rather than guess at an unwritten auto-increment rule, and
+recorded the real question as open (PROGRESS.md's own Open Questions). Asked the project owner directly
+alongside the decision to start `compiler/`; the answer: auto-increment, C/Rust-style -- the first
+omitted `= N` is `0`; each later omitted one continues from the previous variant's own value + 1
+(explicit or not); an explicit `= N` resets the counter to `N + 1` for whatever comes after it.
+- [x] `sema.py`'s enum-building pass now tracks a running `next_value` counter across `item.variants`
+      in declaration order, replacing checkpoint 28's `MISSING_ENUM_VALUE` diagnostic entirely (E0441
+      retired, not reassigned -- never reused for anything else)
+- [x] `lower.py`'s two matching `variant.value is None` fallback checks (in `_lower_enum_value` and
+      `_collect_pattern_values`) are now provably unreachable for any program `sema.py` has already
+      checked (every variant always gets a value, explicit or auto-incremented) -- reworded as the
+      defensive-only fallbacks they now are, not removed, since this file is still callable on an AST
+      that never went through `sema.py` at all
+- [x] `tests/sema/type_errors.axp`'s own `BadCounter` case (checkpoint 28's own addition) is removed --
+      it no longer produces any diagnostic at all, so there is nothing left for that golden file to
+      show; `type_errors.expected` regenerated from the real (now one-diagnostic-shorter) output.
+      `tests/run/enum_autoinc.axp` (exit 114) is the real behavioral proof instead: two enums, one with
+      every variant omitted (`0, 1, 2`) and one mixing explicit resets with omitted continuations
+      (`10, 11, 100, 101`). Checked via the interpreter, both codegen tiers, and the full suite (43/43
+      fixtures, all four `--regalloc-limit` values)
+- [ ] CI green on `main` for this checkpoint (not yet pushed/merged)
+
 ## Next steps
 1. ~~Push `m5/isel-regalloc`, confirm CI is green, merge to `main`.~~ Done (merge commit `b51ee92`, CI
    green on `main`).
@@ -1806,20 +1831,22 @@ ErrorType)`, a sentinel assignable to any `?T`; `NullCoalesceExpr` already unwra
     larger feature (inference does not exist anywhere in this file for *any* generic call, free-
     function or struct), not a small carry-forward fix. Not attempted.
 33. ~~M6 checkpoint 30: optional pointers (`?*T`).~~ Done (merge commit `0c1c47c`, CI green on `main`).
-34. Next, in no particular decided order: a captured closure (still correctly rejected, PLAN §5's own
-    scope); calling through a non-`VarRef` function-pointer receiver (checkpoint 27's own carry-
-    forward); a `?T` whose inner is not a pointer/function pointer, and `?.` (both checkpoint 30's own
-    carry-forwards); slicing syntax (`arr[a..b]`) and a slice-typed parameter/return (both checkpoint
-    22's own carry-forwards -- **do not add `arr[a..b]` beyond what the spec already defines**, the
-    project owner's own explicit note); a nested/literal sub-pattern inside a field-binding
-    `CtorPattern` and `is` with a field-binding pattern (both checkpoint 23's own carry-forwards);
-    whether an omitted integer-enum value should ever auto-increment at all (checkpoint 28's own
-    corrected carry-forward -- now a genuine open question, not an assumed default); bounds checking
-    on array/slice indexing (checkpoint 21's own carry-forward); type-argument inference for any
-    generic call (checkpoint 32's own finding -- a real, separate, larger feature, not a small fix).
-    `using { }` stays an open design question (see "Open questions" below), not a missing feature to
-    guess at. The transcendental `std.math` functions, vDSO `clock_gettime`, and the formal
-    `10^8`-allocation benchmark all stay carried forward until self-host lands.
+34. ~~M6 checkpoint 31: integer-enum auto-increment.~~ Lowering/sema done and fixture green locally
+    (interpreter, both codegen tiers, full suite); not yet pushed/merged.
+35. **Decided with the project owner: start `compiler/`, beginning with the lexer -- the actual M9
+    self-host milestone, not further `axpc0` feature work.** `axpc0`'s own AXP-core coverage is judged
+    sufficient to begin; the remaining small carry-forwards (calling through a non-`VarRef` function-
+    pointer receiver, checkpoint 27; `?.` and a non-pointer `?T`, checkpoint 30; a nested/literal
+    sub-pattern inside a field-binding `CtorPattern`, checkpoint 23) are fixed only if `compiler/`'s own
+    source genuinely needs one, not implemented ahead of time. `using { }` stays explicitly deferred,
+    not resolved -- `compiler/` passes `*Arena` explicitly instead, sidestepping the open question
+    rather than answering it. Debug-mode bounds checking on array/slice indexing (checkpoint 21's own
+    carry-forward) may be worth doing earlier than the others if testing the lexer/parser needs to
+    catch a slice index-out-of-bounds. Slicing syntax (`arr[a..b]`) stays scoped to exactly what the
+    spec already defines, the project owner's own explicit note, if it comes up at all. Type-argument
+    inference for any generic call (checkpoint 32's own finding), a captured closure (PLAN §5's own
+    scope, correctly rejected), the transcendental `std.math` functions, vDSO `clock_gettime`, and the
+    formal `10^8`-allocation benchmark all stay carried forward, not needed for M9.
 
 ## Environment notes
 - **Development machine:** Windows 10 IoT Enterprise LTSC 2021.
@@ -1970,6 +1997,9 @@ ErrorType)`, a sentinel assignable to any `?T`; `NullCoalesceExpr` already unwra
 | 2026-12-19 | Optional types (checkpoint 30) are scoped to exactly the null-niche case (`?*T`/`?function(...)`) -- the same risk-ordering every checkpoint since 17 has used, picking the shape abi.md already specs as needing *no* new representation at all (a plain "ptr", zero means null) over the general `{value, present}` tag+payload case `layout.py`'s own `_optional_layout` requires, a materially larger and separate piece | abi.md, layout.py, lower.py |
 | 2026-12-19 | `??` (checkpoint 30) was implemented by reusing the existing `select` op unchanged, not a new op -- `$p ?? $fallback` is exactly `select($p != null, $p, $fallback)`, and `_lower_select` already builds that exact IR shape for the `select()` builtin, so there was nothing to add to `codegen.py`/`interp.py` at all for this piece | lower.py |
 | 2026-12-19 | Dereferencing a `?*T` directly after a null check (without going through `??`/`?.` first) is confirmed impossible in this language today, not a gap checkpoint 30 introduced -- `sema.py`'s unary `*` operator requires exactly `t.Pointer`, never `t.Optional(t.Pointer)`, and there is no flow-sensitive null-narrowing analysis anywhere in `sema.py` to make an `if $p != null { *$p }` block treat `$p` as narrowed; `??`/`?.` remain the only two ways to ever reach the inner `*T` | sema.py |
+| 2026-12-19 | **Decided with the project owner, alongside starting `compiler/`:** integer-enum variants auto-increment, C/Rust-style (checkpoint 31) -- resolving the open question checkpoint 28 raised rather than left it carried forward. `using { }` stays explicitly deferred for now: `compiler/` will pass `*Arena` explicitly instead, so the open design question about a runtime-swappable allocator does not need resolving before self-host work can start | sema.py, PROGRESS.md |
+| 2026-12-19 | Checkpoint 28's own `MISSING_ENUM_VALUE` diagnostic (E0441) is retired outright, not reassigned to anything else, once auto-increment replaced it -- `tests/sema/type_errors.axp`'s own `BadCounter` case (added specifically to exercise that diagnostic) is removed rather than kept as dead weight, since a correctly auto-incrementing enum produces no diagnostic at all for that golden file to show | sema.py, tests/sema |
+| 2026-12-19 | The remaining small carry-forwards (`?.`, literal/nested match sub-patterns, non-`VarRef` indirect-call receivers) are deliberately *not* being implemented speculatively -- the project owner's own direction is to fix each one only when `compiler/`'s actual source genuinely needs it, except debug-mode bounds checking, which may be worth doing earlier if testing the lexer/parser needs to catch a slice index-out-of-bounds | PROGRESS.md |
 
 ## Bugs found and fixed while writing M5 (kept here as a record, not in code comments, per RULE §9)
 - **`regalloc.py`'s two register pools silently shared physical registers without the allocator knowing
@@ -2156,10 +2186,8 @@ ErrorType)`, a sentinel assignable to any `?T`; `NullCoalesceExpr` already unwra
   nothing about it is implicit). This is not a resolution, only a newly-available option -- memory.md
   §2 declares them as real `interface`s, not structs, so (c) would be a spec deviation, same objection
   (a) and (b) do not have. Still the project owner's call.
-- **Should an integer-enum variant with no explicit `= N` auto-increment from the previous variant's
-  value, or stay a required field (2026-12-19, found during M6 checkpoint 28)?** syntax.md §4.3's own
-  grammar makes `= expr` optional syntactically, but no spec document (`types.md`, `PLAN.md`, checked)
-  ever states what happens when it is omitted. Checkpoint 28 diagnoses the omission as a clear error
-  (`MISSING_ENUM_VALUE`, E0441) rather than guessing at an auto-increment rule that is nowhere written
-  down. If the project owner says auto-increment is the intended behavior, this diagnostic's own
-  `sema.py` call site is exactly the one place that answer gets implemented instead.
+- ~~Should an integer-enum variant with no explicit `= N` auto-increment...?~~ **Resolved 2026-12-19,
+  M6 checkpoint 31: yes, C/Rust-style.** The first omitted `= N` is `0`; each later omitted one
+  continues from the previous variant's own value + 1 (explicit or not); an explicit `= N` resets the
+  counter to `N + 1` for whatever comes after it. Decided with the project owner; `MISSING_ENUM_VALUE`
+  (E0441, checkpoint 28's own diagnostic) is retired.

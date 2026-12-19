@@ -1568,9 +1568,12 @@ class FnLower:
                 "'{}.{}': payload-enum values are not lowered in M9 yet (only an integer enum's own "
                 "variant constant is)".format(enum.qualified_name, variant_name))
         if variant.value is None:
-            raise LowerError(
-                "enum variant '{}' has no assigned value (auto-increment variants without an explicit "
-                "'= N' are not assigned a value in sema.py yet) -- not lowered in M9".format(variant_name))
+            # Unreachable for any program sema.py has already checked
+            # (its own enum-building pass now always assigns a value,
+            # explicit or auto-incremented) -- kept as a defensive
+            # fallback only, since this file is still callable on an
+            # AST that never went through sema.py at all.
+            raise LowerError("enum variant '{}' has no assigned value".format(variant_name))
         return ir.Const(ir_scalar_type(enum.repr_type), variant.value)
 
     def _resolve_enum_pattern_value(self, pattern):
@@ -1622,10 +1625,10 @@ class FnLower:
                         "'{}(...)' -- a match pattern that binds fields over an *integer* enum is not "
                         "lowered in M9 (it has none)".format(pattern.path[-1]))
                 if variant.value is None:
-                    raise LowerError(
-                        "enum variant '{}' has no assigned value (auto-increment variants without an "
-                        "explicit '= N' are not assigned a value in sema.py yet) -- not lowered in "
-                        "M9".format(pattern.path[-1]))
+                    # Unreachable for any program sema.py has already
+                    # checked, same defensive fallback as
+                    # `_lower_enum_value`'s own identical check.
+                    raise LowerError("enum variant '{}' has no assigned value".format(pattern.path[-1]))
                 return [variant.value]
             if pattern.args and len(pattern.args) != len(variant.fields):
                 raise LowerError("'{}' has {} field(s), pattern gives {}".format(
