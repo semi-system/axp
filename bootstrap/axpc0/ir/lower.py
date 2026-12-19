@@ -41,6 +41,18 @@ class LowerError(Exception):
     pass
 
 
+class _SynthAstNode:
+    """A stand-in `ast_node` for a synthesized `t.Method` (M9 self-
+    host checkpoint: an `AnonFn` literal's own body) -- everywhere
+    `_lower_function_with_params` touches `method.ast_node`, it only
+    ever reads `.body` (`method.attributes` is the `Method`'s own
+    field, read separately), so that is the only attribute this needs."""
+    __slots__ = ("body",)
+
+    def __init__(self, body):
+        self.body = body
+
+
 _SCALAR_IR = {
     "int8": "i8", "uint8": "i8", "byte": "i8", "bool": "i8",
     "int16": "i16", "uint16": "i16",
@@ -180,6 +192,15 @@ def _resolve_ast_type(program, node):
         return t.VOID
     if isinstance(node, ast.PointerType):
         return t.Pointer(_resolve_ast_type(program, node.inner), node.is_volatile)
+    if isinstance(node, ast.FunctionType):
+        # `function(int32): int32` as a *type* annotation (M9 self-
+        # host checkpoint: closures/function values) -- not to be
+        # confused with `ast.AnonFn`, a *value* using the same
+        # `function(...)` keyword; this is the type a variable holding
+        # one is declared with.
+        params = tuple(_resolve_ast_type(program, p) for p in node.params)
+        ret = _resolve_ast_type(program, node.return_type) if node.return_type is not None else t.VOID
+        return t.FunctionPtr(params, ret)
     if isinstance(node, ast.ArrayType):
         inner = _resolve_ast_type(program, node.inner)
         if node.size is None:
@@ -240,6 +261,8 @@ class Lower:
     def __init__(self, program):
         self.program = program
         self._specialized = {}   # (fn_name, concrete-type-reprs) -> bare IR name
+        self._abi_frozen_pending = set()  # bare IR function names whose address is taken somewhere
+        self._anon_fn_counter = 0
 
     def lower_module(self):
         mod = ir.Module()
@@ -270,6 +293,18 @@ class Lower:
                     mod.functions.append(self._lower_method(bare_name, struct, method))
         for name in sorted(self.program.statics):
             mod.globals.append(self._lower_static(name, self.program.statics[name]))
+        # abi.md §1: a function whose address was taken anywhere during
+        # lowering (a bare reference used as a value, or an `AnonFn`'s
+        # own synthesized function, marked unconditionally where it is
+        # created) must use the frozen AXP-ABI -- applied once here,
+        # not as each reference is found, since the target's own
+        # `ir.Function` may not exist yet at that point (M10a's IPRA
+        # does not exist yet, so this has no codegen effect today; it
+        # is still the attribute ir.md §8 says a frozen function
+        # carries, recorded now rather than guessed at later).
+        for func in mod.functions:
+            if func.name in self._abi_frozen_pending:
+                func.attrs["abi_frozen"] = True
         return mod
 
     def _specialize_generic_function(self, fn, type_args):
@@ -1079,6 +1114,22 @@ class FnLower:
             b.write_var(name, b.current, value)
             return
 
+        if declared is not None and isinstance(declared, t.FunctionPtr):
+            # `let $f: function(int32): int32 = some_func;` (M9 self-
+            # host checkpoint: closures/function values) -- lowers to
+            # an ordinary "ptr"-typed SSA variable exactly like a `*T`
+            # pointer already does (`ir_scalar_type` already maps
+            # `t.FunctionPtr` to "ptr"); the one thing a plain pointer
+            # doesn't need is `$f`'s own full signature stashed
+            # somewhere for `_lower_indirect_call` to find later --
+            # `self.ptr_pointee` is reused for exactly that, the same
+            # side-table a `*T` variable's own pointee kind lives in.
+            value = self.lower_expr(value_expr, "ptr")
+            self.ptr_pointee[name] = declared
+            b.declare_var(name, "ptr")
+            b.write_var(name, b.current, value)
+            return
+
         ir_ty = ir_scalar_type(declared) if declared is not None else None
         value = self.lower_expr(value_expr, ir_ty) if value_expr is not None else None
         if ir_ty is None:
@@ -1395,6 +1446,27 @@ class FnLower:
             return ir.Const(ir_ty, value)
         if isinstance(expr, ast.PathExpr) and len(expr.segments) == 2 and expr.segments[0] in self.program.enums:
             return self._lower_enum_value(expr.segments[0], expr.segments[1])
+        if (isinstance(expr, ast.PathExpr) and len(expr.segments) == 1
+                and expr.segments[0] in self.program.functions):
+            # A named function used as a *value* (M9 self-host
+            # checkpoint: closures/function values), not immediately
+            # called -- `_lower_call` already intercepts the call-
+            # shaped case directly on `expr.callee` before this is
+            # ever reached, so reaching here means exactly that. Marks
+            # the target `abi_frozen` (abi.md §1: "functions whose
+            # address is taken"), applied once lowering finishes
+            # (`Lower.lower_module`) since the target may not have its
+            # own `ir.Function` built yet at this point.
+            fn = self.program.functions[expr.segments[0]]
+            if fn.generics:
+                raise LowerError(
+                    "a generic function used as a bare value ('{}') is not lowered in M9 -- it has "
+                    "no single address until specialized for concrete type arguments".format(
+                        expr.segments[0]))
+            self.outer._abi_frozen_pending.add(expr.segments[0])
+            return ir.Global("fn", expr.segments[0])
+        if isinstance(expr, ast.AnonFn):
+            return self._lower_anon_fn(expr, expected)
         if isinstance(expr, ast.FieldExpr) and expr.name == "len":
             # `$a.len`/`$s.len` (M9 self-host checkpoint): a fixed-size
             # array's length is a compile-time constant (no runtime
@@ -1864,6 +1936,8 @@ class FnLower:
             return self._lower_static_method_call(expr, expected)
         if isinstance(expr.callee, ast.FieldExpr):
             return self._lower_method_call(expr, expected)
+        if isinstance(expr.callee, ast.VarRef):
+            return self._lower_indirect_call(expr, expected)
         raise LowerError("call to an unsupported callee ({}) is not lowered in M5; only direct calls "
                           "to known free functions, print/println, select, syscall6, temp_alloc, alloc, "
                           "free, panic, sqrt/floor/ceil/abs/min/max, get_mxcsr/set_mxcsr, struct "
@@ -2171,3 +2245,63 @@ class FnLower:
                 name, len(fn.generics), len(type_args)))
         bare_name, concrete_method = self.outer._specialize_generic_function(fn, type_args)
         return self._lower_direct_call_for(concrete_method, bare_name, expr, expected)
+
+    def _lower_anon_fn(self, expr, expected):
+        """`fn($x: int32): int32 => $x + 1` / `fn($x: int32) { ... }`
+        (M9 self-host checkpoint: closures/function values) --
+        AXP-core's own non-capturing anonymous functions (PLAN §5;
+        `sema.py`'s own `_check_closure_non_capture` already enforces
+        "no capture", confirmed by reading it). Lowered exactly like
+        an ordinary named function, just with a synthesized,
+        deterministic name (a counter, not `id(expr)` -- determinism.md's
+        own requirement) -- once it is a real top-level function, using
+        it as a value is the exact same `ir.Global`-returning path a
+        named function reference already takes (`lower_expr`'s own
+        `PathExpr` branch just above this method), and it is always
+        `abi_frozen` unconditionally: there is no other way to ever
+        reach it, since it has no name of its own to call directly by."""
+        name = "anonfn__{}".format(self.outer._anon_fn_counter)
+        self.outer._anon_fn_counter += 1
+        params = [t.Field(p.name, _resolve_ast_type(self.program, p.type)) for p in expr.params]
+        return_type = (_resolve_ast_type(self.program, expr.return_type)
+                       if expr.return_type is not None else t.VOID)
+        if expr.block_body is not None:
+            body = expr.block_body
+        else:
+            body = ast.Block(expr.span, [ast.ReturnStmt(expr.span, False, expr.expr_body)])
+        method = t.Method(name, False, [], params, return_type, [], _SynthAstNode(body))
+        lowered = self.outer._lower_function_with_params(name, method, params)
+        lowered.attrs["abi_frozen"] = True
+        self.outer.module.functions.append(lowered)
+        return ir.Global("fn", name)
+
+    def _lower_indirect_call(self, expr, expected):
+        """`$f(args)` where `$f` holds a function *value* (M9 self-
+        host checkpoint: closures/function values) -- the callee is a
+        runtime value, never a fixed symbol name, so this cannot go
+        through `_prepare_call_for` (which always matches against a
+        known `method.params`). `$f`'s own full signature was stashed
+        in `self.ptr_pointee` by `_lower_decl`'s new `t.FunctionPtr`
+        branch when `$f` was declared -- the same side-table an
+        ordinary `*T` pointer variable's pointee kind already lives
+        in, reused here since nothing else in this file tracks a
+        `function(...): ...`-typed variable's full signature anywhere
+        else."""
+        name = expr.callee.name
+        sig = self.ptr_pointee.get(name)
+        if not isinstance(sig, t.FunctionPtr):
+            raise LowerError("'{}' is not a lowered function-pointer value in M9".format(name))
+        if len(expr.args) != len(sig.params):
+            raise LowerError("'{}' expects {} argument(s), found {}".format(
+                name, len(sig.params), len(expr.args)))
+        callee_val = self.lower_expr(expr.callee, "ptr")
+        args = []
+        for arg, param_ty in zip(expr.args, sig.params):
+            ir_ty = ir_scalar_type(param_ty)
+            if ir_ty is None:
+                raise LowerError("'{}': a parameter type is not lowered in M9".format(name))
+            args.append(self.lower_expr(arg.value, ir_ty))
+        ret_ir = ir_scalar_type(sig.return_type)
+        if ret_ir is None:
+            raise LowerError("'{}': return type is not lowered in M9".format(name))
+        return self.b.emit("call.indirect", None if ret_ir == "void" else ret_ir, [callee_val] + args, {})

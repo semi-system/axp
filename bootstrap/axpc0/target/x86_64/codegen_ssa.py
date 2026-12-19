@@ -154,7 +154,14 @@ class SSAFuncCodegen(naive.FuncCodegen):
             self.ops.append(("mov_imm", reg, value.value))
             return
         if isinstance(value, ir.Global):
-            raise CodegenError("function values are not lowered to native code in M5")
+            # Same as the naive tier's own `load_into` (M9 self-host
+            # checkpoint: closures/function values) -- a function
+            # value is never a candidate for `regalloc.py`'s pools in
+            # the first place (there is no SSA *instruction* that
+            # produces it to run liveness on), so it never reaches
+            # `self.alloc` below at all.
+            self.ops.append(("lea_rip", reg, self.name_map[value.name]))
+            return
         loc = self.alloc[id(value)]
         if isinstance(loc, regalloc.InReg):
             if loc.reg != reg:

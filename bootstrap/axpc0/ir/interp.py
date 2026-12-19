@@ -462,6 +462,23 @@ def _execute(machine, instr, env):
                 "@{} returns T|E and took the error arm, but was reached through a plain "
                 "'call' instead of 'call.err'".format(callee_name))
         return result
+    if op == "call.indirect":
+        # M9 self-host checkpoint: closures/function values. `ops[0]`
+        # is the callee *value* (never `instr.attrs`, there is no
+        # compile-time-known name here) -- already resolved to the
+        # bare function name by `_eval`'s own `ir.Global` case
+        # (`return v.name`), the same string a plain "call" would have
+        # gotten from `instr.attrs["callee"]` if it had one.
+        callee_name = ops[0]
+        fn = machine.module.function(callee_name)
+        if fn is None:
+            raise InterpError("indirect call to unknown function @{}".format(callee_name))
+        result = run_function(machine, fn, ops[1:])
+        if isinstance(result, ErrVal):
+            raise InterpError(
+                "@{} returns T|E and took the error arm, but was reached through 'call.indirect' "
+                "instead of 'call.err'".format(callee_name))
+        return result
     if op == "call.intrinsic":
         if instr.attrs["name"] == "print":
             machine.stdout.extend(instr.attrs["bytes"])

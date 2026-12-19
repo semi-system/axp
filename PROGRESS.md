@@ -61,6 +61,10 @@ Last updated: 2026-12-19 (self-host pivot, M6 checkpoint 26: generic struct meth
   26. generic struct methods -- checkpoint 25's own carry-forward, picked up right away: a method's
       params/return substituted in both `sema.py` (type-checking) and `lower.py` (lowering), the method
       body itself needing none at all
+  27. closures -- function values (`lea_rip` against a function's own label) and indirect calls
+      (`call.indirect`, `call rax`), the project owner's explicit go-ahead. Found and fixed a real
+      register-allocator bug along the way (a value left live in a caller-saved register across an
+      indirect call, since the allocator did not yet know that op clobbers them)
   See the M6 checklist below for what's next. The transcendental `std.math`
   functions, vDSO and the formal benchmark are carried forward, deprioritized by the pivot above.
 - **Target:** x86_64. The arm64 track is not started; it waits for x86_64 M9.
@@ -1543,6 +1547,83 @@ substituted.
       with its own further generic parameters, type-argument inference)
 - [x] CI green on `main` for this checkpoint (merge commit `bf0c82f`)
 
+### M6, checkpoint 27: closures -- function values and indirect calls (self-host pivot, step 11)
+PLAN §5, AXP-core's own "non-capturing anonymous functions". Asked the project owner directly; told to
+implement it (non-capturing, `call rax` / `lea [rip+disp32]`, mark `abi_frozen`), re-confirm `?T` and
+`using { }`'s own status, and avoid adding `arr[a..b]` slicing syntax beyond spec when cleaning up
+smaller items later. `sema.py` was already fully type-checked for both halves of this (confirmed by
+reading it, not assumed): `_check_closure_non_capture` already enforces "no capture", and `_check_call`'s
+own generic `callee_ty` fallback already handles calling through *any* `t.FunctionPtr`-typed value. The
+entire gap was in `lower.py`/`codegen.py`, which had never produced or consumed a function value at all.
+- [x] **Function values:** `load_into` (both tiers) previously raised `CodegenError` outright for an
+      `ir.Global` operand; now emits `lea_rip` against the function's own mangled label (`self.name_map`),
+      the same way any other `.text`/`.rodata` reference already does. `link.py`'s `"rip"` fixup kind
+      (previously resolved only against `rodata_offset`/a global) now also checks `func_offset` -- a
+      function's own address is just another RIP-relative reference once the label exists, no new fixup
+      kind needed
+- [x] A named function used as a plain value (`let $f: function(int32): int32 = add_one;`, no call
+      parens) lowers to `ir.Global("fn", name)` in `lower_expr`'s own `PathExpr` dispatch, guarded
+      against a *generic* function (no single address until specialized, a clear `LowerError`, not a
+      silent miscompile). `$f`'s own full `t.FunctionPtr` signature is stashed in `self.ptr_pointee` --
+      the same side-table a `*T` pointer variable's pointee kind already lives in, reused here since
+      nothing else in this file tracks a function-pointer-typed variable's signature anywhere else
+- [x] `_lower_anon_fn`: an `AnonFn` literal (`function($x: int32): int32 => $x * 2`) lowers to a real,
+      uniquely-named top-level function (`anonfn__N`, a deterministic counter -- never `id(expr)`,
+      determinism.md's own requirement), appended to the module as soon as it is discovered, exactly
+      like a generic specialization already is. An expression body is wrapped in a synthetic one-
+      statement `return` block (`_SynthAstNode`, a minimal stand-in `ast_node` -- `_lower_function_
+      with_params` only ever reads its `.body`) so it reuses `_lower_function_with_params` completely
+      unchanged
+- [x] **Indirect calls:** `_lower_indirect_call` (`$f(args)` where `expr.callee` is a plain `VarRef`)
+      reads `$f`'s stashed signature to type the arguments/return, then emits the new `call.indirect`
+      op. `encode.py` gained `call_r64` (`FF /2`, near indirect -- no REX.W needed, same as `jmp r/m64`/
+      `push`/`pop`); `_emit_call_indirect` (`codegen.py`, shared by both tiers) pushes the loaded
+      callee address before `_load_args_into_regs` runs and pops it into `rax` right before `call rax`
+      -- safe because `_load_args_into_regs` (either tier, confirmed by reading both) never touches
+      `rsp` on its own, so the pair nets zero change to 16-byte call-site alignment
+- [x] **`abi_frozen` (abi.md §1, attributes.md): marked, not just noted.** `Lower._abi_frozen_pending`
+      collects every bare function name referenced as a value anywhere during lowering, applied as
+      `func.attrs["abi_frozen"] = True` once `lower_module` finishes (the target may not have its own
+      `ir.Function` built yet at the point its address is taken, so this is a deliberate final pass, not
+      a retroactive patch mid-lowering); an `AnonFn`'s own synthesized function is marked unconditionally
+      at creation, since there is no other way to ever reach it. Has no codegen effect yet (M10a's IPRA,
+      the only thing that would ever need to tell `abi_frozen` apart from an internal convention, does
+      not exist), but is the attribute ir.md §8 says a frozen function carries, recorded now rather than
+      guessed at later
+- [x] **A real, previously-unexercised bug in the register allocator, found by a native-tier-only exit-
+      code mismatch (31 vs. the correct 31 from the interpreter and the naive tier -- initially 30),
+      not introduced by guesswork:** `liveness.py`'s own `_CALL_LIKE` set (which values must avoid every
+      caller-saved register across) listed `"call"`/`"call.err"`/`"syscall"`/... but not the brand new
+      `"call.indirect"`, so the real SSA tier left a value alive in a caller-saved register straight
+      through an indirect call, which `_emit_call_indirect`'s own internal `rax` usage then silently
+      overwrote. Fixed by adding `"call.indirect"` to `_CALL_LIKE`
+- [x] `call_r64`'s own two new golden cases (`call rax`/`call r11`, the latter exercising `REX.B`) hand-
+      verified against a real `objdump` disassembly, same rigor as every other new encoder function this
+      session. `tests/run/closures.axp` (exit 31): a named function used as a value and an `AnonFn`
+      literal, both called indirectly. Checked via the interpreter, both codegen tiers, and the full
+      suite (41/41 fixtures, all four `--regalloc-limit` values) -- and, given the regalloc bug this
+      surfaced, additionally hand-verified via `objdump`: the disassembly shows exactly the designed
+      `lea`/`push`/(load args)/`pop`/`call rax` sequence for both calls, with the first result correctly
+      preserved in a callee-saved register (`rbx`) across the second indirect call
+- [ ] **Carry-forwards:** a captured variable (still correctly rejected by `sema.py`'s own
+      `_check_closure_non_capture`, unchanged -- this checkpoint only ever implements the non-capturing
+      case PLAN §5 actually specifies); calling through a `FieldExpr` or other non-`VarRef` receiver
+      shape (`_lower_indirect_call` is scoped to a plain `$f(args)`); more than the ABI's own register-
+      count limit of arguments (same pre-existing limit `_emit_call`/`_emit_call_indirect` both share)
+- [x] **Re-confirmed, as asked, not re-guessed:** `?T`/`??`/`?.` (optional types) have *zero* lowering
+      support anywhere in `lower.py` -- only `_substitute_type`'s generic passthrough touches
+      `t.Optional` at all. `layout.py` already specs the representation (`?*T`/`?function(...)`: the
+      null niche, no extra tag, already a `size_of` special case; any other `?T`: `{value: T, present:
+      bool}`), so the design exists, nothing is lowered. `using { }` is unchanged from checkpoint 20's
+      own finding (a real spec ambiguity, not a missing feature) -- **but today's own closures work adds
+      one new, relevant fact, not a resolution:** `Allocator`/`Arena` *could* now be hand-built as an
+      ordinary struct of function-pointer fields (manual "vtable", no language magic, consistent with
+      syntax.md's "no *implicit* vtable") using this checkpoint's own function values, which did not
+      exist before today -- but memory.md §2 declares them as real `interface`s, not structs, so doing
+      this would be a spec deviation, not an implementation of what is already written down. Still the
+      project owner's call, not attempted
+- [ ] CI green on `main` for this checkpoint (not yet pushed/merged)
+
 ## Next steps
 1. ~~Push `m5/isel-regalloc`, confirm CI is green, merge to `main`.~~ Done (merge commit `b51ee92`, CI
    green on `main`).
@@ -1613,19 +1694,25 @@ substituted.
     chose generic structs/methods.** ~~M6 checkpoint 25: generic structs (fields, not methods yet).~~
     Done (merge commit `4667009`, CI green on `main`).
 27. ~~M6 checkpoint 26: generic struct methods.~~ Done (merge commit `bf0c82f`, CI green on `main`).
-28. Next: closures used as anything beyond an immediately-invoked literal -- still the one remaining
-    item that needs its own design pass (function values, since `load_into` explicitly rejects
-    `ir.Global` today, and indirect calls, since `_emit_call` only ever resolves a compile-time-known
-    symbol name, confirmed by reading both). Meanwhile, smaller well-scoped AXP-core gaps that don't
-    need a design pass: a static generic method called with explicit instantiation (checkpoint 26's
-    own carry-forward), slicing syntax (`arr[a..b]`) and a slice-typed parameter/return (both
-    checkpoint 22's own carry-forwards), a nested/literal sub-pattern inside a field-binding
-    `CtorPattern` and `is` with a field-binding pattern (both checkpoint 23's own carry-forwards), `try`
-    inside a `defer`/`errdefer` body (checkpoint 18's own carry-forward -- syntax.md §6.7 makes it an
-    error, not diagnosed yet), auto-incrementing enum variants with no explicit `= N` (checkpoint 19's
-    own carry-forward), bounds checking on array/slice indexing (checkpoint 21's own carry-forward),
-    the transcendental `std.math` functions, vDSO `clock_gettime`, and the formal `10^8`-allocation
-    benchmark all stay carried forward until self-host lands.
+28. ~~M6 checkpoint 27: closures (function values + indirect calls).~~ Lowering done and fixture green
+    locally (interpreter, both codegen tiers, full suite, plus an `objdump` hand-check given the
+    regalloc bug this one surfaced); not yet pushed/merged.
+29. **Every self-host AXP-core item from the project owner's original priority list is now either done
+    or carried forward as a well-scoped, specific gap (no more items needing their own design pass).**
+    Next, in no particular decided order: a captured closure (still correctly rejected, PLAN §5's own
+    scope); a static generic method called with explicit instantiation (checkpoint 26's own carry-
+    forward); calling through a non-`VarRef` function-pointer receiver (checkpoint 27's own carry-
+    forward); optional types (`?T`/`??`/`?.` -- re-confirmed zero lowering support, `layout.py` already
+    specs the representation); slicing syntax (`arr[a..b]`) and a slice-typed parameter/return (both
+    checkpoint 22's own carry-forwards -- **do not add `arr[a..b]` beyond what the spec already
+    defines**, the project owner's own explicit note); a nested/literal sub-pattern inside a field-
+    binding `CtorPattern` and `is` with a field-binding pattern (both checkpoint 23's own carry-
+    forwards); `try` inside a `defer`/`errdefer` body (checkpoint 18's own carry-forward); auto-
+    incrementing enum variants with no explicit `= N` (checkpoint 19's own carry-forward); bounds
+    checking on array/slice indexing (checkpoint 21's own carry-forward). `using { }` stays an open
+    design question (see "Open questions" below, updated this checkpoint), not a missing feature to
+    guess at. The transcendental `std.math` functions, vDSO `clock_gettime`, and the formal
+    `10^8`-allocation benchmark all stay carried forward until self-host lands.
 
 ## Environment notes
 - **Development machine:** Windows 10 IoT Enterprise LTSC 2021.
@@ -1762,6 +1849,12 @@ substituted.
 | 2026-12-19 | `_specialize_struct` (checkpoint 25) substitutes only a generic struct's `fields`, leaving `concrete.methods` empty even when the generic template has some -- generic *methods* on a generic struct are carried forward as their own, separate piece, not attempted speculatively alongside the fields-only case this checkpoint's own fixture actually needed | sema.py |
 | 2026-12-19 | `program._struct_specialization_origin` (checkpoint 26) is a new dict on `Program`, not a new field on `Struct` itself -- `Struct.__slots__` would need every other place that constructs a plain (non-generic) `Struct` to also supply it, for a lookup only `_specialize_struct`'s own callers (and this checkpoint's method fallback) ever need | sema.py |
 | 2026-12-19 | `sema.py`'s own method-lookup fallback (`_substituted_struct_method`, checkpoint 26) was necessary, not optional, even though `lower.py` has its own parallel `_specialize_struct_method` -- without it, a generic method's *unsubstituted* `param.type` (a bare `TypeVar`) would drive argument type-checking and the call's own result type, silently producing the wrong type for perfectly valid code, not just a missing-method error | sema.py |
+| 2026-12-19 | Asked the project owner directly before starting closures (checkpoint 27), rather than designing the ABI-level mechanism unilaterally -- function values and indirect calls are the one remaining self-host item that reaches outside `lower.py` into shared, harder-to-reverse infrastructure (the calling convention itself). Told to proceed (non-capturing, `call rax`/`lea [rip+disp32]`, mark `abi_frozen`), and to re-confirm (not re-guess) `?T`/`using { }`'s own status, and to not add `arr[a..b]` syntax beyond spec later | PROGRESS.md |
+| 2026-12-19 | A named function's own address, and an `AnonFn` literal's own synthesized function, are both resolved through the *same* `"rip"` fixup kind `lea_rip` already used for `.rodata`/global-data references (checkpoint 27) -- extending `link.py`'s existing fixup resolution to also check `func_offset`, rather than inventing a separate fixup kind for "address of a function" specifically, since RIP-relative addressing works identically regardless of which `.text`-adjacent table the target symbol's address comes from | link.py |
+| 2026-12-19 | The indirect-call callee address is round-tripped through a `push`/`pop` pair around `_load_args_into_regs` (checkpoint 27) rather than picked to survive in some register untouched by argument loading -- confirmed by reading both codegen tiers' `_load_args_into_regs` that neither ever touches `rsp` on its own, so the pair is provably safe and needs no register-allocation-aware reasoning about which register argument loading might clobber | codegen.py |
+| 2026-12-19 | `abi_frozen` (checkpoint 27) is applied in one final pass over `mod.functions` at the end of `lower_module`, not as each address-taking reference is discovered mid-lowering -- the target function may not have its own `ir.Function` object built yet at that point (lowering order is `sorted()` by name, not by reference order), so collecting bare names into a pending set and resolving them against the finished module avoids a chicken-and-egg ordering bug entirely, rather than trying to lower functions in dependency order | lower.py |
+| 2026-12-19 | **A real bug in `liveness.py`'s `_CALL_LIKE` set, found by a native-tier-only exit-code mismatch, not by inspection:** the new `"call.indirect"` op was missing from the set of ops that force a live-across value out of the caller-saved register pool, so the real SSA tier (never the naive tier, which never shares registers at all, and never the interpreter, which has no registers) left a value in a caller-saved register straight through an indirect call that then silently clobbered it. Caught specifically because this checkpoint's own fixture, like every one since 17, was cross-checked against both codegen tiers and the interpreter before being called done, not just one | liveness.py |
+| 2026-12-19 | `using { }`'s open question (first raised at checkpoint 20) was re-confirmed, not re-derived from scratch, once closures made a third option available -- a hand-built struct-of-function-pointers "Allocator". Documented as a new fact alongside the existing two guesses rather than treated as a resolution, since memory.md still declares `Allocator`/`Arena` as real interfaces, not structs, making this option a spec deviation like the others | PROGRESS.md |
 
 ## Bugs found and fixed while writing M5 (kept here as a record, not in code comments, per RULE §9)
 - **`regalloc.py`'s two register pools silently shared physical registers without the allocator knowing
@@ -1940,3 +2033,11 @@ substituted.
   only ever needs to swap a bump-cursor *value* between pre-existing arena objects -- much like r14
   already works -- never a method call through the field itself, so it may not need this resolved at
   all for self-host specifically. Needs the project owner's call, not a guess baked into `lower.py`.
+  **Re-confirmed, and one new fact added, 2026-12-19 during M6 checkpoint 27 (closures):** still
+  unresolved, not a regression -- but checkpoint 27's own function values (`load_into`'s new
+  `ir.Global` case, indirect calls) now make a third option *possible* that did not exist before today:
+  (c) `Allocator`/`Arena` hand-built as an ordinary struct of function-pointer fields (a manual
+  "vtable", no language magic, arguably still consistent with syntax.md's "no *implicit* vtable" since
+  nothing about it is implicit). This is not a resolution, only a newly-available option -- memory.md
+  §2 declares them as real `interface`s, not structs, so (c) would be a spec deviation, same objection
+  (a) and (b) do not have. Still the project owner's call.

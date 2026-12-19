@@ -37,8 +37,15 @@ class Interval:
         return "Interval({!r}, {}, {}, call={})".format(self.value, self.start, self.end, self.crosses_call)
 
 
-_CALL_LIKE = ("call", "call.err", "syscall", "musttail", "temp_bump", "temp_poison",
+_CALL_LIKE = ("call", "call.indirect", "call.err", "syscall", "musttail", "temp_bump", "temp_poison",
               "heap_alloc", "heap_free")
+# `call.indirect` (M9 self-host checkpoint: closures/function values)
+# clobbers every caller-saved register exactly like a plain `call`
+# does -- confirmed to be the real bug (not just a theoretical gap)
+# by a native-tier mismatch: a value the register allocator left in a
+# caller-saved register across an indirect call got silently
+# overwritten by `_emit_call_indirect`'s own internal use of that
+# same register for the callee address/arguments.
 # `temp_bump` (M6's r14 bump allocator) has a cold path that calls
 # `__axp_arena_grow` internally (codegen_ssa.py/codegen.py's own
 # emission for it); any value live across it must be just as

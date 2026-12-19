@@ -17,7 +17,7 @@ order, filtered, not an order derived from the set itself.
 
 from bootstrap.axpc0.ir import ir
 
-_SIDE_EFFECTS = {"store", "call", "call.intrinsic", "call.err",
+_SIDE_EFFECTS = {"store", "call", "call.indirect", "call.intrinsic", "call.err",
                   "atomic.store", "atomic.rmw.add", "atomic.rmw.sub", "atomic.cas", "fence", "syscall",
                   "temp_bump",  # mutates the arena cursor even when its own result is unused
                   "temp_cursor_set",  # `temp { }`'s own r14 restore on exit; has no result to keep it live

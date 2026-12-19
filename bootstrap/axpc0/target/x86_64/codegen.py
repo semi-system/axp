@@ -160,7 +160,13 @@ class FuncCodegen:
             self.ops.append(("mov_imm", reg, value.value))
             return
         if isinstance(value, ir.Global):
-            raise CodegenError("function values are not lowered to native code in M4")
+            # A function used as a value (M9 self-host checkpoint:
+            # closures/function values) -- its own address, loaded
+            # the same way any other `.text`/`.rodata` label already
+            # is (`lea_rip`), just resolved against `self.name_map`
+            # first since a `call`'s own callee already is too.
+            self.ops.append(("lea_rip", reg, self.name_map[value.name]))
+            return
         off = self.frame.slot_offset[id(value)]
         self.ops.append(("load", _width(value.ty), reg, R.RBP, off, signed))
 
@@ -424,6 +430,9 @@ class FuncCodegen:
             return
         if op == "call":
             self._emit_call(instr)
+            return
+        if op == "call.indirect":
+            self._emit_call_indirect(instr)
             return
         if op == "call.intrinsic":
             self._emit_intrinsic(instr)
@@ -691,6 +700,37 @@ class FuncCodegen:
             else:
                 self.store_from(R.RETURN_REG, instr)
 
+    def _emit_call_indirect(self, instr):
+        """`call.indirect` (M9 self-host checkpoint: closures/function
+        values) -- the callee is a runtime *value* (`instr.operands[0]`,
+        loaded the same way any other pointer-typed value is via
+        `load_into`'s new `ir.Global` case, or a value read back out
+        of a variable that held one), never a fixed symbol name, so
+        this cannot reuse `_emit_call`'s own `self.name_map[...]`
+        lookup at all. The callee address is pushed onto the stack
+        before `_load_args_into_regs` runs and popped right before the
+        `call` itself -- `_load_args_into_regs` (either tier) never
+        touches the stack pointer on its own, confirmed by reading
+        both, so this push/pop pair is never disturbed by anything in
+        between, and nets zero change to `rsp`'s own 16-byte alignment
+        at the call."""
+        self.load_into(R.RAX, instr.operands[0])
+        self.ops.append(("push", R.RAX))
+        args = instr.operands[1:]
+        int_n = sum(1 for a in args if a.ty not in ir.FLOAT_TYPES)
+        float_n = len(args) - int_n
+        if int_n > len(R.ARG_REGS) or float_n > len(R.XMM_ARG_REGS):
+            raise CodegenError("more than {} integer or {} float call arguments are not lowered in M9".format(
+                len(R.ARG_REGS), len(R.XMM_ARG_REGS)))
+        self._load_args_into_regs(args)
+        self.ops.append(("pop", R.RAX))
+        self.ops.append(("call_reg", R.RAX))
+        if instr.ty is not None and instr.ty != "void":
+            if instr.ty in ir.FLOAT_TYPES:
+                self.store_float_from(R.XMM_RETURN_REG, instr)
+            else:
+                self.store_from(R.RETURN_REG, instr)
+
     def _emit_intrinsic(self, instr):
         if instr.attrs["name"] != "print":
             raise CodegenError("intrinsic '{}' is not lowered to native code in M4".format(instr.attrs["name"]))
@@ -951,6 +991,13 @@ def _encode_one(op, local_offset, label_offsets, fixups_out):
         data, patch = E.call_rel32(0)
         fixups_out.append((local_offset + patch, "call", op[1]))
         return data
+    if kind == "call_reg":
+        # Near indirect call (M9 self-host checkpoint: closures/
+        # function values) -- the register already holds the absolute
+        # target address, so unlike plain "call" this needs no fixup
+        # at all, the same way any other register-operand instruction
+        # doesn't.
+        return E.call_r64(op[1])
     if kind == "tailjmp":
         # Resolved exactly like "call" (both need the target function's
         # text address, via the same `link.py` fixup machinery) -- only

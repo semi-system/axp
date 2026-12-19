@@ -395,6 +395,17 @@ def call_rel32(disp=0):
     return out, 1
 
 
+def call_r64(reg):
+    """`call r/m64` (`FF /2`, near indirect) -- the register already
+    holds the absolute target address (M9 self-host checkpoint:
+    closures/function values, the first caller needing a call whose
+    target is a runtime value, not a fixed symbol). No REX.W needed:
+    like `jmp r/m64`/`push`/`pop`, this defaults to 64-bit operand
+    size in long mode."""
+    rex_byte = rex(b=_reg_ext(reg))
+    return rex_byte + b"\xFF" + _modrm(0b11, 2, reg)
+
+
 def ret():
     return b"\xC3"
 
