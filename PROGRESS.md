@@ -46,7 +46,9 @@ Last updated: 2026-12-19 (self-host pivot, M6 checkpoint 20: generics in codegen
   20. generics in codegen -- real monomorphization of generic free functions, on demand from
       `GenericCallExpr` call sites. This also *is* interface-bound dispatch in full: syntax.md's own
       "dispatch is static only, no implicit vtable" means there was never a separate mechanism to build
-  See the M6 checklist below for what's next (generic structs/methods, slices, payload enums). The
+  21. fixed-size arrays (`[N]T`) and runtime indexing -- completing `gep`'s own documented-but-never-
+      implemented dynamic-offset form along the way (ir.md §5). Slices (`[]T`) stay carried forward
+  See the M6 checklist below for what's next (slices, generic structs/methods, payload enums). The
   transcendental `std.math`
   functions, vDSO and the formal benchmark are carried forward, deprioritized by the pivot above.
 - **Target:** x86_64. The arm64 track is not started; it waits for x86_64 M9.
@@ -1294,6 +1296,49 @@ not a separate compiler pass.
       inherited here unchanged, not reintroduced)
 - [x] CI green on `main` for this checkpoint (merge commit `bf10ae9`)
 
+### M6, checkpoint 21: fixed-size arrays ('[N]T') and runtime indexing (self-host pivot, step 5)
+PLAN §4.4b / AXP-core. Scoped to a *fixed-size* array (`[N]T`) only -- `layout.py`'s own `size_of`
+already specs a slice (`[]T`) as a 16-byte `{ptr, len}` *value*, a materially different representation
+(fat pointer, not a single contiguous object `self.mem` already addresses the way a struct local is),
+carried forward as its own, larger piece, the same risk-ordering every checkpoint since 17 has used.
+- [x] `_resolve_ast_type` (lower.py's own small subset of `sema.py`'s type resolver, used for `let`/
+      `var` annotations) gains `ast.ArrayType` (`[N]T`/`[]T`) and enum names -- the latter a small gap
+      found while extending this, not previously needed since no `let $x: SomeEnum = ...;` fixture had
+      existed before checkpoint 19
+- [x] `_lower_decl` gains an `ast.ArrayLit` branch: alloca'd and stored element-by-element exactly like
+      a struct constructor already is (`self.mem[name] = (addr, declared)`) -- requires an explicit
+      `[N]T` annotation (`let $a: [4]int32 = [...];`), since this file has no array-literal element-type
+      inference (no general type-of-expression pass, the same reason `match`/`is` needed a concrete
+      `Enum.Variant` pattern to resolve a type from in checkpoint 19)
+- [x] **Completes a documented-but-never-implemented half of `gep` itself** (ir.md §5: "`gep base,
+      index, scale, offset`"): every existing call site only ever used the 1-operand, constant-`offset`
+      form (a struct field's fixed byte offset); array indexing is the first caller needing a *dynamic*
+      offset, computed as an ordinary `i64` multiply (`index * elem_size`, reusing already-proven
+      arithmetic lowering) and passed as `gep`'s second operand -- so the completed op only ever adds
+      one more already-scaled operand to the base address, never a `scale` attribute of its own.
+      `interp.py`/`codegen.py` both extended with a 2-line `len(operands) > 1` check; every pre-existing
+      1-operand call site is unaffected
+- [x] `_resolve_index` (new, mirroring `_resolve_base`'s existing `FieldExpr` branch): resolves `$a[i]`'s
+      address generically enough that reading (`lower_expr`'s `IndexExpr` branch, added alongside the
+      existing `FieldExpr` one), writing and `+=`-style compound assignment (`_lower_assign`'s own
+      existing fallback path, already generic over `_resolve_base`) and `&$a[i]` (`_lower_unary`'s `&`
+      case, also already generic) all need zero further new code -- the same "resolve once, every
+      existing consumer already composes" design checkpoint 17's struct methods used
+- [x] `tests/run/array_index.axp` (exit 199): a `while`-loop read-sum over all four elements (a runtime,
+      non-constant index) plus a write-then-read at a literal index, covering both `_resolve_index`'s
+      dynamic path and its degenerate (but still dynamically-computed, not specially folded) constant-
+      index case. Checked via the interpreter, both codegen tiers, and the full suite (35/35 fixtures,
+      all four `--regalloc-limit` values) -- and, given this checkpoint touches raw address arithmetic
+      directly, additionally hand-verified via `objdump`: the disassembly shows exactly the designed
+      `imul` (index × element size) followed by `add` (base + scaled offset) sequence, with a 32-bit
+      load/store at the end matching the `int32` element width
+- [ ] **Carry-forwards:** slices (`[]T`) entirely -- construction, `.len`, `alloc_slice<T>`, slicing
+      syntax (`arr[a..b]`); an array of structs (rejected today with a clear `LowerError`, needs the
+      same struct-GEP-then-recurse logic `_resolve_base`'s own `FieldExpr` branch already has for a
+      struct field, just keyed by a computed rather than a fixed offset); bounds checking (none at all
+      today -- debug-mode bounds checks are a `std`-level concern for later, same as `@error_of`)
+- [ ] CI green on `main` for this checkpoint (not yet pushed/merged)
+
 ## Next steps
 1. ~~Push `m5/isel-regalloc`, confirm CI is green, merge to `main`.~~ Done (merge commit `b51ee92`, CI
    green on `main`).
@@ -1344,13 +1389,17 @@ not a separate compiler pass.
     Not attempted speculatively -- flagged for the project owner instead of guessing at unspecified
     mechanics. `using temp $arena { }` (the one PLAN §7 actually lists for M9, not the general-allocator
     form) may turn out not to need this at all -- see the open question's own note.
-21. Next, in the order decided with the project owner, skipping the now-resolved "interfaces" item:
-    arrays/slices, then generic structs/methods (this checkpoint's own carry-forward) and payload
-    (tagged-union) enums. Closures after that. `try` inside a `defer`/`errdefer` body (checkpoint 18's
-    own carry-forward -- syntax.md §6.7 makes it an error, not diagnosed yet), auto-incrementing enum
-    variants with no explicit `= N` (checkpoint 19's own carry-forward), the transcendental `std.math`
-    functions, vDSO `clock_gettime`, and the formal `10^8`-allocation benchmark all stay carried forward
-    until self-host lands.
+21. ~~M6 checkpoint 21: fixed-size arrays (`[N]T`) and runtime indexing.~~ Lowering done and fixture
+    green locally (interpreter, both codegen tiers, full suite, plus an `objdump` hand-check since this
+    one touches raw address arithmetic); not yet pushed/merged.
+22. Next, in the order decided with the project owner: slices (`[]T`, this checkpoint's own carry-
+    forward -- `.len`, `alloc_slice<T>`, slicing syntax), then generic structs/methods (checkpoint 20's
+    own carry-forward) and payload (tagged-union) enums (checkpoint 19's own carry-forward). Closures
+    after that. `try` inside a `defer`/`errdefer` body (checkpoint 18's own carry-forward -- syntax.md
+    §6.7 makes it an error, not diagnosed yet), auto-incrementing enum variants with no explicit `= N`
+    (checkpoint 19's own carry-forward), bounds checking on array/slice indexing (checkpoint 21's own
+    carry-forward), the transcendental `std.math` functions, vDSO `clock_gettime`, and the formal
+    `10^8`-allocation benchmark all stay carried forward until self-host lands.
 
 ## Environment notes
 - **Development machine:** Windows 10 IoT Enterprise LTSC 2021.
@@ -1472,6 +1521,9 @@ not a separate compiler pass.
 | 2026-12-19 | **Correction, same day:** "interface dispatch" is not a separate mechanism to build at all -- syntax.md is explicit that "dispatch is static only ... no implicit vtable"; an interface is purely a generic bound, resolved entirely by monomorphization. Checkpoint 20 (generics in codegen) therefore *is* checkpoint 17's own deferred item, not a prerequisite for it; the originally-planned "interfaces" step was dropped from the order, not just reordered | syntax.md, lower.py, PROGRESS.md |
 | 2026-12-19 | Generics-in-codegen (checkpoint 20) is scoped to free functions called via explicit `f<T>(...)` only -- no type-argument inference from call-site argument types (matching `sema.py`'s own `_check_generic_call`, which already requires the same), and no generic structs/methods -- because a generic function body needs zero AST-level changes once its parameters are substituted to concrete types (every expression inside it already works purely off concrete IR types, never a static type of its own), while a generic *struct* needs its own layout computed per instantiation, a materially different and larger problem | lower.py |
 | 2026-12-19 | `using $alloc { }`'s real blocker turned out to be an unresolved spec ambiguity (how a runtime-swappable `*Allocator` field dispatches at all under "no implicit vtable"), not a missing-feature gap lower.py could close on its own -- flagged as an open question for the project owner rather than guessing at unspecified mechanics and baking a wrong design into the lowering code | PROGRESS.md's own "Open questions" |
+| 2026-12-19 | Checkpoint 21 scopes arrays to `[N]T` only, deferring `[]T` -- a slice is a 16-byte `{ptr, len}` *value* (`layout.py`'s own spec), a materially different representation from a single contiguous object, not just a smaller version of the same feature; this is the same risk-ordering every checkpoint since 17 has used (ship the simpler, zero-ambiguity shape first) | layout.py, lower.py |
+| 2026-12-19 | `gep`'s dynamic-offset operand (ir.md §5's own documented `gep base, index, scale, offset`) was completed rather than inventing a separate address-computation op for array indexing -- it was already specified, just never implemented since nothing needed a runtime offset before; `index * elem_size` is computed as an ordinary `i64` multiply first, so the completed op never needed a `scale` attribute of its own, only one more already-scaled operand | ir.md §5, lower.py, interp.py, codegen.py |
+| 2026-12-19 | An array/slice bounds-checking op (`gep`'s dynamic form has none at all right now) is carried forward rather than added speculatively alongside indexing itself -- debug-mode bounds checks are a `std`-level policy decision (which checks run in which build mode, what a failure does) the same way `@error_of`'s error-set embedding is, not something to default-guess while just making indexing work at all | PROGRESS.md |
 
 ## Bugs found and fixed while writing M5 (kept here as a record, not in code comments, per RULE §9)
 - **`regalloc.py`'s two register pools silently shared physical registers without the allocator knowing

@@ -440,7 +440,16 @@ def _execute(machine, instr, env):
         machine.store(ops[0], instr.attrs.get("_ty", _infer_store_ty(instr)), ops[1])
         return None
     if op == "gep":
-        return ops[0] + instr.attrs["offset"]
+        # ir.md §5: "gep base, index, scale, offset" -- M9's own array
+        # indexing is the first caller to ever pass the dynamic `index`
+        # operand (already pre-multiplied by the element size at the
+        # lowering stage, so there is no separate `scale` attr to read
+        # here); every pre-existing call site passes just `base` with
+        # a constant `offset`, unaffected.
+        addr = ops[0] + instr.attrs["offset"]
+        if len(ops) > 1:
+            addr = addr + ops[1]
+        return addr
 
     if op == "call":
         callee_name = instr.attrs["callee"]
