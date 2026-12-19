@@ -1,0 +1,22 @@
+module run.sizeof;
+
+// M6 (self-host pivot): sizeof/alignof/offsetof (prelude.md §3,
+// AXP-core). sema.py already resolved these entirely at const-eval
+// time, usable anywhere -- lowering them is nothing but reading the
+// already-known compile-time constant back out via layout.py's own
+// size_of/align_of/offset_of, the same functions sema.py's own
+// const-eval already calls. No runtime computation at all.
+struct Pair {
+    $a: int32;
+    $b: int64;
+}
+
+function main(): int32 {
+    let $s1 = sizeof(int32) as int32;
+    let $s2 = sizeof(int64) as int32;
+    let $a1 = alignof(int64) as int32;
+    let $sp = sizeof(Pair) as int32;
+    let $off = offsetof(Pair.b) as int32;
+    return $s1 + $s2 + $a1 + $sp + $off;
+    // 4 + 8 + 8 + 16 + 8 = 44
+}

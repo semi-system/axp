@@ -52,8 +52,10 @@ Last updated: 2026-12-19 (self-host pivot, M6 checkpoint 23: payload enums merge
       backed-local and dynamic-`gep` machinery almost unchanged
   23. payload (tagged-union) enums -- construction and `match` field-binding, plus a real native-codegen
       bug fix along the way (float `load`/`store` through an arbitrary address, never exercised before)
-  See the M6 checklist below for what's next (generic structs/methods, slice parameters/returns). The
-  transcendental `std.math`
+  24. `sizeof`/`alignof`/`offsetof` -- always a compile-time constant, read straight from `layout.py`.
+      Generic structs and closures both confirmed to need real new infrastructure beyond `lower.py`
+      (`sema.py` surgery for the former, function values + indirect calls for the latter), not guessed at
+  See the M6 checklist below for what's next. The transcendental `std.math`
   functions, vDSO and the formal benchmark are carried forward, deprioritized by the pivot above.
 - **Target:** x86_64. The arm64 track is not started; it waits for x86_64 M9.
 - **Branch:** `main` (`m5/isel-regalloc` merged `--no-ff`, CI green); this round is on `m6/runtime`.
@@ -1420,6 +1422,44 @@ fully type-checked both (the enum-constructor branch of `_check_call`, and `_che
       have for an array/slice element)
 - [x] CI green on `main` for this checkpoint (merge commit `1fb7ed8`)
 
+### M6, checkpoint 24: sizeof/alignof/offsetof (self-host pivot, step 8)
+PLAN §4.4b / AXP-core, prelude.md §3. With generic structs (needs `sema.py` surgery) and closures (see
+below -- needs new codegen infrastructure, not just `lower.py`) both confirmed bigger than every
+checkpoint since 17, this one was picked instead: genuinely trivial once checked, since `sema.py`'s own
+`_check_call` already says outright that these three "are usable anywhere, not only inside a `const`" --
+they are always a compile-time constant, resolved the same way whether in a `const` or an ordinary
+expression. No runtime computation was ever going to be needed; the only question was whether `lower.py`
+read the value back out at all, and it did not.
+- [x] `_lower_call` intercepts `sizeof`/`alignof`/`offsetof` as bare prelude-style builtins (the same
+      scoping choice every other one in this file already makes), each becoming a plain `ir.Const("i64",
+      ...)` computed directly from `layout.py`'s own `size_of`/`align_of`/`offset_of` -- the identical
+      functions `sema.py`'s own const-eval already calls, so the value lowering produces can never
+      disagree with what `sema.py` already proved was a valid compile-time constant
+- [x] `_type_arg_from_expr`: `sizeof(int32)`'s argument parses as an ordinary bare-name expression (a
+      single-segment `PathExpr`, there being no dedicated type-argument grammar) -- smuggled into
+      `_resolve_ast_type` via a synthetic `ast.TypePath`, reimplemented against this file's own type
+      resolver rather than importing `sema.py`'s equivalent helper, for the same "zero dependency on
+      sema.py" reason every other reimplemented helper in this file exists
+- [x] `tests/run/sizeof.axp` (exit 44): `sizeof`/`alignof` on primitives and a struct, `offsetof` on a
+      struct field after a padding gap (`Pair.b` at offset 8, past `$a: int32`'s own 4 bytes). Checked
+      via the interpreter, both codegen tiers, and the full suite (38/38 fixtures, all four
+      `--regalloc-limit` values)
+- [ ] **Carry-forwards:** none specific to this checkpoint -- the three intrinsics are now fully
+      lowered for every type shape this file can already resolve a type from (primitives, structs,
+      enums, pointers, fixed arrays); a slice or a generic type argument simply inherits whatever
+      `_resolve_ast_type`/`layout.py` already do or do not support for those, same as everywhere else
+- [x] **Closures confirmed to need real new infrastructure, not just `lower.py`, same finding as
+      generic structs:** a non-capturing anonymous function (PLAN §5, AXP-core) is sema-complete
+      (`_check_anon_fn` already resolves it to a `t.FunctionPtr`), but using one as anything beyond an
+      immediately-invoked literal needs a function *value* -- loading a function's own address into a
+      register -- which `load_into` (both tiers) explicitly rejects today (`isinstance(value, ir.Global):
+      raise CodegenError(...)`), and an *indirect* call (through that loaded address, not a fixed
+      symbol name) which `_emit_call` does not support at all (`self.name_map[instr.attrs["callee"]]`
+      is always a compile-time-known string, never consulting a runtime value). Confirmed by reading
+      both, not assumed. Carried forward with the same "needs its own design pass, not a guess" posture
+      generic structs already have
+- [ ] CI green on `main` for this checkpoint (not yet pushed/merged)
+
 ## Next steps
 1. ~~Push `m5/isel-regalloc`, confirm CI is green, merge to `main`.~~ Done (merge commit `b51ee92`, CI
    green on `main`).
@@ -1484,15 +1524,23 @@ fully type-checked both (the enum-constructor branch of `_check_call`, and `_che
     instead, in this order's place.
 24. ~~M6 checkpoint 23: payload (tagged-union) enums.~~ Done (merge commit `1fb7ed8`, CI green on
     `main`).
-25. Next, in the order decided with the project owner: generic structs/methods (now confirmed to need
-    `sema.py` changes, see above) and closures. Slicing syntax (`arr[a..b]`) and a slice-typed
-    parameter/return (both checkpoint 22's own carry-forwards), a nested/literal sub-pattern inside a
-    field-binding `CtorPattern` and `is` with a field-binding pattern (both checkpoint 23's own carry-
-    forwards), `try` inside a `defer`/`errdefer` body (checkpoint 18's own carry-forward -- syntax.md
-    §6.7 makes it an error, not diagnosed yet), auto-incrementing enum variants with no explicit `= N`
-    (checkpoint 19's own carry-forward), bounds checking on array/slice indexing (checkpoint 21's own
-    carry-forward), the transcendental `std.math` functions, vDSO `clock_gettime`, and the formal
-    `10^8`-allocation benchmark all stay carried forward until self-host lands.
+25. ~~M6 checkpoint 24: `sizeof`/`alignof`/`offsetof`.~~ Lowering done and fixture green locally
+    (interpreter, both codegen tiers, full suite); not yet pushed/merged.
+26. **Two items now confirmed to need a real design pass before implementation, not a guess:**
+    generic structs/methods (`sema.py`'s own `_resolve_type_path` ignores a generic struct's type
+    arguments entirely, confirmed by reading it) and closures used as anything beyond an immediately-
+    invoked literal (needs function values -- `load_into` explicitly rejects `ir.Global` today -- and
+    indirect calls -- `_emit_call` only ever resolves a compile-time-known symbol name, confirmed by
+    reading both). Next for the project owner to weigh in on priority/design before either is attempted.
+27. Meanwhile, smaller well-scoped AXP-core gaps that don't need a design pass: slicing syntax
+    (`arr[a..b]`) and a slice-typed parameter/return (both checkpoint 22's own carry-forwards), a
+    nested/literal sub-pattern inside a field-binding `CtorPattern` and `is` with a field-binding
+    pattern (both checkpoint 23's own carry-forwards), `try` inside a `defer`/`errdefer` body
+    (checkpoint 18's own carry-forward -- syntax.md §6.7 makes it an error, not diagnosed yet), auto-
+    incrementing enum variants with no explicit `= N` (checkpoint 19's own carry-forward), bounds
+    checking on array/slice indexing (checkpoint 21's own carry-forward), the transcendental `std.math`
+    functions, vDSO `clock_gettime`, and the formal `10^8`-allocation benchmark all stay carried
+    forward until self-host lands.
 
 ## Environment notes
 - **Development machine:** Windows 10 IoT Enterprise LTSC 2021.
@@ -1622,6 +1670,8 @@ fully type-checked both (the enum-constructor branch of `_check_call`, and `_che
 | 2026-12-19 | A payload enum variant's tag (checkpoint 23) is this file's own choice -- each variant's position in `enum.variants`, declaration order -- rather than adding a new field sema.py never populates. `EnumVariant.tag` ("assigned tag index for a payload enum") exists in types.py's own docstring but is never actually set anywhere in sema.py, confirmed by reading it, not assumed; the positional scheme is used consistently on both the construction side and the `match` side, so it never needs to be compared against anything sema.py produced | types.py, lower.py |
 | 2026-12-19 | Generic structs were re-scoped behind payload enums (reordering the self-host pivot's own priority list) after discovering `sema.py`'s own `_resolve_type_path` ignores a generic struct's type arguments entirely (`Box<int32>` resolves to the bare generic `Box`) -- a materially bigger, riskier change than any checkpoint since 17, all of which only ever needed `lower.py` because `sema.py` had already fully type-checked the feature. Payload enums were confirmed sema-complete the same way (reading `_check_call`'s enum-constructor branch and `_check_pattern`'s `CtorPattern` handling) and taken first instead | sema.py, PROGRESS.md |
 | 2026-12-19 | **A real, previously-unexercised native-codegen bug found while implementing payload enums, not introduced by them:** the generic `load`/`store` ops called `load_into` unconditionally with no float check, so a `float64` field's own construction crashed feeding a raw Python `float` into the integer-only `mov_imm64`. Fixed by splitting `load`/`store` on the value's own type in `codegen.py` (shared by both tiers), reusing the *already-generic* (despite its name) `movs_load_rbp`/`movs_store_rbp` ops with an arbitrary base register -- no new encoder function needed. Never caught before because every prior float value came straight from a parameter or an arithmetic result (checkpoint 14's own scope), never a generic memory load/store through an arbitrary address | codegen.py |
+| 2026-12-19 | `sizeof`/`alignof`/`offsetof` (checkpoint 24) were picked over generic structs and closures specifically *because* both of those were just confirmed to need a real design pass (`sema.py` surgery; function values + indirect calls) -- this one is the opposite case, genuinely trivial once checked: `sema.py`'s own `_check_call` already states these are "usable anywhere, not only inside a `const`", so lowering them is reading an already-proven compile-time constant back out via `layout.py`, never new runtime behavior | sema.py, layout.py, lower.py |
+| 2026-12-19 | Closures (non-capturing anonymous functions) are confirmed blocked on the same two missing pieces a function-pointer *value* would need regardless of where it came from -- `load_into` rejecting `ir.Global`, and `_emit_call` never consulting a runtime callee -- so this is really "first-class function values" as a prerequisite, not a closure-specific gap; fixing it would also unlock passing an ordinary named function by value, not just an anonymous one | lower.py, codegen.py |
 
 ## Bugs found and fixed while writing M5 (kept here as a record, not in code comments, per RULE §9)
 - **`regalloc.py`'s two register pools silently shared physical registers without the allocator knowing
