@@ -1,6 +1,6 @@
 # AXP — Progress
 
-Last updated: 2026-12-19 (self-host pivot, M6 checkpoint 21: fixed-size arrays merged, CI green on main)
+Last updated: 2026-12-19 (self-host pivot, M6 checkpoint 22: slices merged, CI green on main)
 
 ## Current status
 - **Pivot (2026-12-19):** the path to M9 self-host (`axpc2 == axpc3`) only needs a correct M5 and "M6's
@@ -1373,7 +1373,7 @@ checkpoint 21's own completed `gep` dynamic-indexing machinery already lives.
       same "small aggregate, N eightbytes" ABI classification checkpoint 17's struct-by-value params
       already use, generalized to recognize a slice's fixed 2-eightbyte shape too, not attempted here);
       bounds checking (still none at all, same carried-forward note as checkpoint 21)
-- [ ] CI green on `main` for this checkpoint (not yet pushed/merged)
+- [x] CI green on `main` for this checkpoint (merge commit `e5f3796`)
 
 ## Next steps
 1. ~~Push `m5/isel-regalloc`, confirm CI is green, merge to `main`.~~ Done (merge commit `b51ee92`, CI
@@ -1427,8 +1427,8 @@ checkpoint 21's own completed `gep` dynamic-indexing machinery already lives.
     form) may turn out not to need this at all -- see the open question's own note.
 21. ~~M6 checkpoint 21: fixed-size arrays (`[N]T`) and runtime indexing.~~ Done (merge commit `a9425b1`,
     CI green on `main`).
-22. ~~M6 checkpoint 22: slices (`[]T`) -- `alloc_slice<T>`, `.len`, indexing.~~ Lowering done and
-    fixture green locally (interpreter, both codegen tiers, full suite); not yet pushed/merged.
+22. ~~M6 checkpoint 22: slices (`[]T`) -- `alloc_slice<T>`, `.len`, indexing.~~ Done (merge commit
+    `e5f3796`, CI green on `main`).
 23. Next, in the order decided with the project owner: generic structs/methods (checkpoint 20's own
     carry-forward) and payload (tagged-union) enums (checkpoint 19's own carry-forward). Closures after
     that. Slicing syntax (`arr[a..b]`) and a slice-typed parameter/return (both checkpoint 22's own
