@@ -1,6 +1,6 @@
 # AXP — Progress
 
-Last updated: 2026-12-19 (self-host pivot, M6 checkpoint 18: errdefer merged, CI green on main)
+Last updated: 2026-12-19 (self-host pivot, M6 checkpoint 19: integer enums + match/is merged, CI green on main)
 
 ## Current status
 - **Pivot (2026-12-19):** the path to M9 self-host (`axpc2 == axpc3`) only needs a correct M5 and "M6's
@@ -1237,7 +1237,7 @@ already short-circuits it to a bare `repr_type`-sized value with no tag/payload 
       integer enum used in a signed-sensitive op (`<`/`>`/`/`) -- `_is_unsigned`'s own `isinstance(...,
       t.Primitive)` check does not see through an `Enum`, equality/`match`/`is` are unaffected since they
       never consult signedness, but this stays a latent gap for anything that would need it later
-- [ ] CI green on `main` for this checkpoint (not yet pushed/merged)
+- [x] CI green on `main` for this checkpoint (merge commit `d07446a`)
 
 ## Next steps
 1. ~~Push `m5/isel-regalloc`, confirm CI is green, merge to `main`.~~ Done (merge commit `b51ee92`, CI
@@ -1277,8 +1277,8 @@ already short-circuits it to a bare `repr_type`-sized value with no tag/payload 
     `099fcb1`, CI green on `main`).
 17. ~~M6 checkpoint 18: `errdefer` (and the `try`-cleanup bug fix).~~ Done (merge commit `b817b82`, CI
     green on `main`).
-18. M6 checkpoint 19: integer enums + `match`/`is`, lowering done and fixture green locally (interpreter,
-    both codegen tiers, full suite); not yet pushed/merged.
+18. ~~M6 checkpoint 19: integer enums + `match`/`is`.~~ Done (merge commit `d07446a`, CI green on
+    `main`).
 19. **`using` confirmed blocked, not just carried forward:** memory.md §26 specs `Allocator`/`Arena` as
     real *interfaces* (`alloc($size, $align): *void`, `free`, `reset`/`release`), so `using $alloc { }`
     needs real interface dispatch to exist first -- exactly the item checkpoint 17 already deferred as
