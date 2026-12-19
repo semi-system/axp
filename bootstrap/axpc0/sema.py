@@ -119,6 +119,11 @@ class Program:
         self.statics = {}      # name -> (ast_node, resolved_type, value_or_None)
         self.use_aliases = {}  # alias -> target qualified name (best-effort, see module docstring)
         self._pending_error_unions = []  # [(ErrorUnion, span)] -- size<=8 checked after layout
+        self._struct_specializations = {}  # (qualified_name, type-arg reprs) -> concrete Struct
+        # (M9 self-host checkpoint, generic structs): one lowered-by-name
+        # instance per distinct (struct, concrete type args) combination,
+        # built on first use by `_specialize_struct` -- the same on-demand
+        # style `lower.py`'s own generic-function monomorphization uses.
 
 
 class Sema:
@@ -339,7 +344,23 @@ class Sema:
                 return t.Array(t.BYTE, None)
         p = self.program
         if name in p.structs:
-            return p.structs[name]
+            struct = p.structs[name]
+            if struct.generics:
+                # `Box<int32>` (M9 self-host checkpoint, generic
+                # structs): previously returned the *bare* generic
+                # struct unconditionally, silently ignoring
+                # `path.type_args` entirely -- the real gap this
+                # checkpoint fixes.
+                if len(path.type_args) != len(struct.generics):
+                    self.diags.error(WRONG_GENERIC_ARG_COUNT, _span_of(path),
+                                      "'{}' takes {} type argument(s), found {}".format(
+                                          name, len(struct.generics), len(path.type_args)))
+                    return struct
+                type_args = [self._resolve_type(a, generics) for a in path.type_args]
+                for g, concrete in zip(struct.generics, type_args):
+                    self._check_bound_satisfied(concrete, g.bounds, path)
+                return _specialize_struct(self.program, struct, type_args)
+            return struct
         if name in p.enums:
             return p.enums[name]
         if name in p.interfaces:
@@ -1185,6 +1206,25 @@ class Sema:
                 for arg in expr.args:
                     self._check_expr(arg.value, scope, ctx)
                 return type_args[0]
+            struct = self.program.structs.get(name)
+            if struct is not None and struct.generics:
+                # `Box<int32>(5)` (M9 self-host checkpoint, generic
+                # structs): a constructor call parses the same way any
+                # other `f<T>(args)` does, so this is a `GenericCallExpr`
+                # too, not a plain `CallExpr` -- previously fell all
+                # the way through to "unknown generic function".
+                if len(type_args) != len(struct.generics):
+                    self.diags.error(WRONG_GENERIC_ARG_COUNT, _span_of(expr),
+                                      "'{}' takes {} type argument(s), found {}".format(
+                                          name, len(struct.generics), len(type_args)))
+                    for arg in expr.args:
+                        self._check_expr(arg.value, scope, ctx)
+                    return t.ErrorType("bad generic call")
+                for g, concrete in zip(struct.generics, type_args):
+                    self._check_bound_satisfied(concrete, g.bounds, expr)
+                concrete_struct = _specialize_struct(self.program, struct, type_args)
+                self._check_struct_ctor_args(concrete_struct, expr, scope, ctx)
+                return concrete_struct
             fn = self.program.functions.get(name)
             if isinstance(fn, t.Method):
                 if len(type_args) != len(fn.generics):
@@ -1442,6 +1482,51 @@ def _substitute(ty, subst):
     if isinstance(ty, t.ErrorUnion):
         return t.ErrorUnion(_substitute(ty.ok, subst), _substitute(ty.err, subst))
     return ty
+
+
+def _mangle_type_for_name(ty):
+    """A deterministic, symbol-safe name component for a concrete type
+    argument (M9 self-host checkpoint, generic structs) -- mirrors
+    `lower.py`'s own `_mangle_type` (reimplemented here, not imported,
+    for the same "no cross-dependency" reason every other mirrored
+    helper in this codebase exists)."""
+    if isinstance(ty, t.Primitive):
+        return ty.name
+    if isinstance(ty, t.Pointer):
+        return "ptr_" + _mangle_type_for_name(ty.inner)
+    if isinstance(ty, (t.Struct, t.Enum)):
+        return ty.qualified_name
+    return "T"
+
+
+def _specialize_struct(program, struct, type_args):
+    """Returns the concrete `Struct` for `struct<type_args>` (M9 self-
+    host checkpoint), building and caching it on `program` the first
+    time this exact combination is seen -- every repeated reference to
+    `Box<int32>` (a type annotation, a constructor call, a field
+    access through it) must return the *same* object, since `Struct`
+    is compared and hashed purely by `qualified_name` (module
+    docstring) and `layout.py` memoises a struct's own layout onto the
+    instance itself (`.layout`). Only `fields` are substituted --
+    `bounds`/`is_soa`/`is_packed`/`align_override`/`soa_align` carry
+    over unchanged, since none of AXP-core's own generic-struct use
+    needs a bound or SoA layout to depend on the type argument itself."""
+    key = (struct.qualified_name, tuple(repr(a) for a in type_args))
+    cache = program._struct_specializations
+    if key in cache:
+        return cache[key]
+    subst = dict(zip((g.name for g in struct.generics), type_args))
+    mangled = struct.qualified_name + "__" + "_".join(_mangle_type_for_name(a) for a in type_args)
+    concrete = t.Struct(mangled, struct.ast_node, struct.module)
+    concrete.bounds = struct.bounds
+    concrete.fields = [t.Field(f.name, _substitute(f.type, subst), f.default, f.attributes)
+                        for f in struct.fields]
+    concrete.is_soa = struct.is_soa
+    concrete.is_packed = struct.is_packed
+    concrete.align_override = struct.align_override
+    concrete.soa_align = struct.soa_align
+    cache[key] = concrete
+    return concrete
 
 
 def _pattern_variant_names(pattern):

@@ -55,6 +55,9 @@ Last updated: 2026-12-19 (self-host pivot, M6 checkpoint 24: sizeof/alignof/offs
   24. `sizeof`/`alignof`/`offsetof` -- always a compile-time constant, read straight from `layout.py`.
       Generic structs and closures both confirmed to need real new infrastructure beyond `lower.py`
       (`sema.py` surgery for the former, function values + indirect calls for the latter), not guessed at
+  25. generic structs (the project owner's pick between the two) -- the first self-host checkpoint since
+      16 that needed `sema.py` itself, not just `lower.py`: its own type resolver ignored a generic
+      struct's type arguments entirely until now
   See the M6 checklist below for what's next. The transcendental `std.math`
   functions, vDSO and the formal benchmark are carried forward, deprioritized by the pivot above.
 - **Target:** x86_64. The arm64 track is not started; it waits for x86_64 M9.
@@ -1460,6 +1463,47 @@ read the value back out at all, and it did not.
       generic structs already have
 - [x] CI green on `main` for this checkpoint (merge commit `efd3f52`)
 
+### M6, checkpoint 25: generic structs (self-host pivot, step 9; project owner's pick)
+PLAN §4.4b / AXP-core, checkpoint 20's own carry-forward. Asked the project owner how to prioritize
+given two remaining self-host items both needed a real design pass (generic structs: `sema.py` surgery;
+closures: new function-value/indirect-call infrastructure) -- generic structs was the pick, as the more
+contained change and the one more likely to see heavy use in a self-hosted compiler's own AST/container
+types.
+- [x] **The actual fix, in `sema.py` (not `lower.py` -- the first self-host checkpoint since 16 that
+      needed to touch it):** `_resolve_type_path` previously returned the *bare* generic struct for
+      `Box<int32>`, silently ignoring `path.type_args` entirely, confirmed by reading it in the
+      previous checkpoint. Now builds (or, on a repeat reference, returns the cached) a field-
+      substituted concrete `Struct` via the new `_specialize_struct` -- the same on-demand,
+      cache-by-`(name, type-arg reprs)` style `lower.py`'s own generic-*function* monomorphization
+      (checkpoint 20) already uses, now mirrored for structs. Bound-checking reuses the existing
+      `_check_bound_satisfied` unchanged
+- [x] `_check_generic_call` gains a struct branch (`Box<int32>(5)`, which parses as a `GenericCallExpr`
+      the same way any other `f<T>(args)` does -- previously fell all the way through to "unknown
+      generic function", since the dispatch only ever checked `self.program.functions`) -- reuses the
+      existing `_check_struct_ctor_args` unchanged, since it only ever needed `struct.fields`/
+      `.qualified_name`, both already correctly substituted on the concrete struct
+- [x] `program._struct_specializations`: one small, new cache dict on `Program`, shared by both
+      `sema.py` (which builds it) and `lower.py` (which only ever *looks it up*, by the exact same
+      `(qualified_name, type-arg reprs)` key, never rebuilding a specialization itself) -- `lower.py`
+      stays with zero dependency on any `sema.py` function, the same design rule every other mirrored
+      helper in this file already follows
+- [x] `lower.py`: `_resolve_ast_type`'s own `TypePath` branch and `_lower_decl`'s new `GenericCallExpr`
+      construction branch both just read the shared cache. Everything downstream of that -- field
+      read/write (`_resolve_base`'s existing `FieldExpr` branch), the by-value struct-parameter/
+      -argument expansion (checkpoint 23's own generalization) -- needed zero further changes, since a
+      concrete specialized struct is, to every one of those, indistinguishable from an ordinary
+      (non-generic) struct
+- [x] `tests/run/generic_struct.axp` (exit 142): `Box<int32>` and `Box<int64>` as two *distinct*
+      concrete instantiations of the same generic struct, each constructed and field-read. Checked via
+      the interpreter, both codegen tiers, and the full suite (39/39 fixtures, all four
+      `--regalloc-limit` values)
+- [ ] **Carry-forwards:** generic *methods* on a generic struct (`_specialize_struct` only ever
+      substitutes `fields`; `concrete.methods` stays empty, by design, for this checkpoint); a generic
+      struct constructor used as a general expression rather than only via `let`/`var` (the same pre-
+      existing scoping limit an ordinary, non-generic struct constructor already has); type-argument
+      *inference* (still none anywhere in this file, matching checkpoint 20's own free-function scope)
+- [ ] CI green on `main` for this checkpoint (not yet pushed/merged)
+
 ## Next steps
 1. ~~Push `m5/isel-regalloc`, confirm CI is green, merge to `main`.~~ Done (merge commit `b51ee92`, CI
    green on `main`).
@@ -1526,18 +1570,20 @@ read the value back out at all, and it did not.
     `main`).
 25. ~~M6 checkpoint 24: `sizeof`/`alignof`/`offsetof`.~~ Done (merge commit `efd3f52`, CI green on
     `main`).
-26. **Two items now confirmed to need a real design pass before implementation, not a guess:**
-    generic structs/methods (`sema.py`'s own `_resolve_type_path` ignores a generic struct's type
-    arguments entirely, confirmed by reading it) and closures used as anything beyond an immediately-
-    invoked literal (needs function values -- `load_into` explicitly rejects `ir.Global` today -- and
-    indirect calls -- `_emit_call` only ever resolves a compile-time-known symbol name, confirmed by
-    reading both). Next for the project owner to weigh in on priority/design before either is attempted.
-27. Meanwhile, smaller well-scoped AXP-core gaps that don't need a design pass: slicing syntax
-    (`arr[a..b]`) and a slice-typed parameter/return (both checkpoint 22's own carry-forwards), a
-    nested/literal sub-pattern inside a field-binding `CtorPattern` and `is` with a field-binding
-    pattern (both checkpoint 23's own carry-forwards), `try` inside a `defer`/`errdefer` body
-    (checkpoint 18's own carry-forward -- syntax.md §6.7 makes it an error, not diagnosed yet), auto-
-    incrementing enum variants with no explicit `= N` (checkpoint 19's own carry-forward), bounds
+26. **Asked the project owner how to prioritize between the two items that needed a real design pass;
+    chose generic structs/methods.** ~~M6 checkpoint 25: generic structs (fields, not methods yet).~~
+    Lowering done and fixture green locally (interpreter, both codegen tiers, full suite); not yet
+    pushed/merged.
+27. Next: closures used as anything beyond an immediately-invoked literal (still needs its own design
+    pass -- function values, since `load_into` explicitly rejects `ir.Global` today, and indirect
+    calls, since `_emit_call` only ever resolves a compile-time-known symbol name, confirmed by reading
+    both), and generic *methods* on a generic struct (checkpoint 25's own carry-forward -- only fields
+    are substituted so far). Meanwhile, smaller well-scoped AXP-core gaps that don't need a design
+    pass: slicing syntax (`arr[a..b]`) and a slice-typed parameter/return (both checkpoint 22's own
+    carry-forwards), a nested/literal sub-pattern inside a field-binding `CtorPattern` and `is` with a
+    field-binding pattern (both checkpoint 23's own carry-forwards), `try` inside a `defer`/`errdefer`
+    body (checkpoint 18's own carry-forward -- syntax.md §6.7 makes it an error, not diagnosed yet),
+    auto-incrementing enum variants with no explicit `= N` (checkpoint 19's own carry-forward), bounds
     checking on array/slice indexing (checkpoint 21's own carry-forward), the transcendental `std.math`
     functions, vDSO `clock_gettime`, and the formal `10^8`-allocation benchmark all stay carried
     forward until self-host lands.
@@ -1672,6 +1718,9 @@ read the value back out at all, and it did not.
 | 2026-12-19 | **A real, previously-unexercised native-codegen bug found while implementing payload enums, not introduced by them:** the generic `load`/`store` ops called `load_into` unconditionally with no float check, so a `float64` field's own construction crashed feeding a raw Python `float` into the integer-only `mov_imm64`. Fixed by splitting `load`/`store` on the value's own type in `codegen.py` (shared by both tiers), reusing the *already-generic* (despite its name) `movs_load_rbp`/`movs_store_rbp` ops with an arbitrary base register -- no new encoder function needed. Never caught before because every prior float value came straight from a parameter or an arithmetic result (checkpoint 14's own scope), never a generic memory load/store through an arbitrary address | codegen.py |
 | 2026-12-19 | `sizeof`/`alignof`/`offsetof` (checkpoint 24) were picked over generic structs and closures specifically *because* both of those were just confirmed to need a real design pass (`sema.py` surgery; function values + indirect calls) -- this one is the opposite case, genuinely trivial once checked: `sema.py`'s own `_check_call` already states these are "usable anywhere, not only inside a `const`", so lowering them is reading an already-proven compile-time constant back out via `layout.py`, never new runtime behavior | sema.py, layout.py, lower.py |
 | 2026-12-19 | Closures (non-capturing anonymous functions) are confirmed blocked on the same two missing pieces a function-pointer *value* would need regardless of where it came from -- `load_into` rejecting `ir.Global`, and `_emit_call` never consulting a runtime callee -- so this is really "first-class function values" as a prerequisite, not a closure-specific gap; fixing it would also unlock passing an ordinary named function by value, not just an anonymous one | lower.py, codegen.py |
+| 2026-12-19 | Asked the project owner to choose between generic structs and closures (both needed a design pass, not a guess) rather than picking unilaterally, given both changes reach outside `lower.py` into shared infrastructure (`sema.py`'s type resolver; the ABI-level call mechanism) where a wrong guess has a wider blast radius than any checkpoint since 17. Generic structs was chosen | PROGRESS.md |
+| 2026-12-19 | `program._struct_specializations` (checkpoint 25) is a cache shared by *reference* between `sema.py` (which builds it during type-checking) and `lower.py` (which only ever reads it) -- not two independent caches kept in sync, and not a `lower.py` reimplementation of `sema.py`'s own `_specialize_struct` -- because by the time `lower.py` runs, every generic-struct instantiation the program could possibly use has already been resolved and cached once during `sema.py`'s own pass 5, making a second build-and-cache in `lower.py` pure duplicated risk for no benefit | sema.py, lower.py |
+| 2026-12-19 | `_specialize_struct` (checkpoint 25) substitutes only a generic struct's `fields`, leaving `concrete.methods` empty even when the generic template has some -- generic *methods* on a generic struct are carried forward as their own, separate piece, not attempted speculatively alongside the fields-only case this checkpoint's own fixture actually needed | sema.py |
 
 ## Bugs found and fixed while writing M5 (kept here as a record, not in code comments, per RULE §9)
 - **`regalloc.py`'s two register pools silently shared physical registers without the allocator knowing
