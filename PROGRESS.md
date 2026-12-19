@@ -43,7 +43,10 @@ Last updated: 2026-12-19 (self-host pivot, M6 checkpoint 19: integer enums + mat
       way: `try`'s own error-propagation path never ran any cleanup at all, not just `errdefer`
   19. integer enums (fieldless, explicit `repr_type`) + `match`/`is` over them -- payload (tagged-union)
       enums stay carried forward, a much larger piece of their own
-  See the M6 checklist below for what's next (interfaces, generics codegen, slices, payload enums). The
+  20. generics in codegen -- real monomorphization of generic free functions, on demand from
+      `GenericCallExpr` call sites. This also *is* interface-bound dispatch in full: syntax.md's own
+      "dispatch is static only, no implicit vtable" means there was never a separate mechanism to build
+  See the M6 checklist below for what's next (generic structs/methods, slices, payload enums). The
   transcendental `std.math`
   functions, vDSO and the formal benchmark are carried forward, deprioritized by the pivot above.
 - **Target:** x86_64. The arm64 track is not started; it waits for x86_64 M9.
@@ -1239,6 +1242,58 @@ already short-circuits it to a bare `repr_type`-sized value with no tag/payload 
       never consult signedness, but this stays a latent gap for anything that would need it later
 - [x] CI green on `main` for this checkpoint (merge commit `d07446a`)
 
+### M6, checkpoint 20: generics in codegen -- real monomorphization (self-host pivot, step 4)
+PLAN §4.4b / AXP-core, and a correction to the originally-planned step order: the "interfaces" item
+after struct methods turned out to have no separate implementation of its own at all. syntax.md is
+explicit: **"Dispatch is static only. Interfaces are used as generic bounds (`<T: Shape>`), and there
+is no implicit vtable."** So "interface dispatch" is not a mechanism to build -- it is simply what
+*monomorphization* already does automatically, once a generic's type parameter is substituted with a
+concrete struct. `sema.py`'s own "Monomorphize" pass (pass 6) is -- by its own module docstring --
+"bound-satisfaction checking... full instantiation is a later milestone's concern", so this checkpoint
+is that later milestone's first real piece: on-demand specialization triggered from `lower.py` itself,
+not a separate compiler pass.
+- [x] Scoped to generic *free functions* only, called via the explicit `f<T1, T2>(args)` syntax
+      (`ast.GenericCallExpr`, matching exactly what `sema.py`'s own `_check_generic_call` already
+      requires -- there is no type-argument inference from call-site argument types in M9). Generic
+      structs and generic methods stay carried forward, same as checkpoint 17/19's own carry-forwards
+- [x] `Lower` gains a module-wide `self._specialized` cache (`(fn_name, concrete-type-reprs) -> bare IR
+      name`) and a `self.module` reference, set once at the top of `lower_module`; `FnLower` gains an
+      `outer` back-reference to it (one constructor site to update) so a `GenericCallExpr` encountered
+      while lowering any function's body can trigger a new specialization and append it to the module
+      directly, with no separate pre-pass over call sites first -- the same "lower on first use" style
+      this file already uses for everything else
+- [x] `_substitute_type`/`_mangle_type` (module-level helpers): the former mirrors `sema.py`'s own
+      private `_substitute` exactly (reimplemented, not imported, since `lower.py` otherwise has zero
+      dependency on `sema.py`); the latter builds a symbol-safe mangled name component per concrete type
+      argument, scoped to exactly what a generic parameter can resolve to and still lower (scalar,
+      pointer, integer enum, or struct)
+- [x] `_specialize_generic_function(fn, type_args)`: builds a *substituted* `t.Method` (concrete
+      `params`/`return_type`, `generics=[]`) and lowers it through the exact same
+      `_lower_function_with_params` every other function already goes through -- nothing inside
+      `FnLower` needed to change at all, because once the parameters are concrete, the body's own
+      expressions never need to know they came from a generic in the first place (no AST-level
+      substitution anywhere in the body). `$v.sum()` on a by-value struct parameter already resolves
+      through the existing `_resolve_base`/struct-method-call path (checkpoint 17) with zero new code
+- [x] `_lower_generic_call`: resolves the callee, specializes it, then defers to the ordinary
+      `_lower_direct_call_for` -- a `GenericCallExpr` has the same `.args` shape `_prepare_call_for`
+      already reads, so a monomorphized call is, from that point on, indistinguishable from an ordinary
+      direct call
+- [x] `tests/run/generics.axp` (exit 113): `identity<int32>` called twice (proving the specialization
+      cache -- one lowered body, reused, not two copies) and `total<T: Summable>($v: T)` called with a
+      concrete struct that satisfies the bound only structurally (no explicit `Pair: Summable` bound
+      needed by `sema.py`'s own rule, though this fixture declares it anyway for clarity) -- proving
+      generic-bound method dispatch needs no interface-specific lowering code at all. Checked via the
+      interpreter, both codegen tiers, and the full suite (34/34 fixtures, all four `--regalloc-limit`
+      values)
+- [ ] **Carry-forwards:** generic structs (`struct Box<T> { $v: T; }`) and generic methods; type-argument
+      *inference* from call-site argument types (no `f<T>(...)` spelled out); a generic function body
+      that references its own type parameter via an `as T` cast or a `T(...)` constructor call (needs
+      AST-level substitution inside the body, not just at the parameter/return-type boundary -- this
+      checkpoint's fixture avoids both on purpose); a monomorphized function whose substituted return
+      type is a struct (struct-by-value return is checkpoint 17's own pre-existing carried-forward gap,
+      inherited here unchanged, not reintroduced)
+- [ ] CI green on `main` for this checkpoint (not yet pushed/merged)
+
 ## Next steps
 1. ~~Push `m5/isel-regalloc`, confirm CI is green, merge to `main`.~~ Done (merge commit `b51ee92`, CI
    green on `main`).
@@ -1279,18 +1334,24 @@ already short-circuits it to a bare `repr_type`-sized value with no tag/payload 
     green on `main`).
 18. ~~M6 checkpoint 19: integer enums + `match`/`is`.~~ Done (merge commit `d07446a`, CI green on
     `main`).
-19. **`using` confirmed blocked, not just carried forward:** memory.md §26 specs `Allocator`/`Arena` as
-    real *interfaces* (`alloc($size, $align): *void`, `free`, `reset`/`release`), so `using $alloc { }`
-    needs real interface dispatch to exist first -- exactly the item checkpoint 17 already deferred as
-    "its own, larger self-host-blocking item". It cannot be done out of the order below.
-20. Next, in the order decided with the project owner: interfaces (real dispatch, not just the clear-
-    error rejection checkpoint 17 added), then generics in codegen (monomorphization currently only
-    bound-checks, per the M2 note), then arrays/slices, then `using` (now unblocked by interfaces) and
-    payload (tagged-union) enums. Closures after that. `try` inside a `defer`/`errdefer` body
-    (checkpoint 18's own carry-forward -- syntax.md §6.7 makes it an error, not diagnosed yet),
-    auto-incrementing enum variants with no explicit `= N` (checkpoint 19's own carry-forward), the
-    transcendental `std.math` functions, vDSO `clock_gettime`, and the formal `10^8`-allocation
-    benchmark all stay carried forward until self-host lands.
+19. ~~M6 checkpoint 20: generics in codegen (real monomorphization).~~ Done, and it turned out to *be*
+    "interfaces" in full -- lowering done and fixture green locally (interpreter, both codegen tiers,
+    full suite); not yet pushed/merged.
+20. **`using $alloc { }` re-examined, now a genuine open design question, not just a missing feature --
+    see "Open questions" below.** The earlier framing ("blocked on interface dispatch") assumed
+    `*Allocator` needs a vtable; checkpoint 20 confirmed syntax.md's "dispatch is static only, no
+    implicit vtable" instead, which raises a real question memory.md's own `$alloc: *Allocator;`
+    example does not answer: how is a *runtime-swappable* allocator field dispatched at all without one?
+    Not attempted speculatively -- flagged for the project owner instead of guessing at unspecified
+    mechanics. `using temp $arena { }` (the one PLAN §7 actually lists for M9, not the general-allocator
+    form) may turn out not to need this at all -- see the open question's own note.
+21. Next, in the order decided with the project owner, skipping the now-resolved "interfaces" item:
+    arrays/slices, then generic structs/methods (this checkpoint's own carry-forward) and payload
+    (tagged-union) enums. Closures after that. `try` inside a `defer`/`errdefer` body (checkpoint 18's
+    own carry-forward -- syntax.md §6.7 makes it an error, not diagnosed yet), auto-incrementing enum
+    variants with no explicit `= N` (checkpoint 19's own carry-forward), the transcendental `std.math`
+    functions, vDSO `clock_gettime`, and the formal `10^8`-allocation benchmark all stay carried forward
+    until self-host lands.
 
 ## Environment notes
 - **Development machine:** Windows 10 IoT Enterprise LTSC 2021.
@@ -1409,6 +1470,9 @@ already short-circuits it to a bare `repr_type`-sized value with no tag/payload 
 | 2026-12-19 | Checkpoint 19 scopes `match`/`is` (and enums generally) to a fieldless *integer* enum only -- the same risk-ordering `std.math` already used (simple, zero-ambiguity instructions before a genuinely larger piece) -- because a payload (tagged-union) enum needs real tag+payload construction and match-arm field binding, while an integer enum needs none of that at all: `layout.py`'s own `_enum_layout` already short-circuits it to a bare `repr_type`-sized value | layout.py, lower.py, PLAN §4.4b |
 | 2026-12-19 | `ir_scalar_type` treating an integer enum as its own `repr_type`'s scalar IR type (checkpoint 19) was chosen over adding enum-specific branches throughout `lower.py` -- every existing scalar-typed code path (parameters, locals, `addr_taken`, comparisons) then handles an integer enum for free, with zero new dispatch needed anywhere outside the handful of genuinely new constructs (`EnumName.Variant` as a value, `match`, `is`) | lower.py |
 | 2026-12-19 | `using` is confirmed *blocked on interface dispatch*, not just lower-priority -- memory.md §26 specs `Allocator`/`Arena` as real interfaces, so it cannot be attempted before checkpoint 17's own deferred "larger self-host-blocking item" (real interface dispatch) exists; the "Next steps" ordering was updated to put interfaces ahead of it for this reason, not just by the project owner's original list order | memory.md §26, PROGRESS.md |
+| 2026-12-19 | **Correction, same day:** "interface dispatch" is not a separate mechanism to build at all -- syntax.md is explicit that "dispatch is static only ... no implicit vtable"; an interface is purely a generic bound, resolved entirely by monomorphization. Checkpoint 20 (generics in codegen) therefore *is* checkpoint 17's own deferred item, not a prerequisite for it; the originally-planned "interfaces" step was dropped from the order, not just reordered | syntax.md, lower.py, PROGRESS.md |
+| 2026-12-19 | Generics-in-codegen (checkpoint 20) is scoped to free functions called via explicit `f<T>(...)` only -- no type-argument inference from call-site argument types (matching `sema.py`'s own `_check_generic_call`, which already requires the same), and no generic structs/methods -- because a generic function body needs zero AST-level changes once its parameters are substituted to concrete types (every expression inside it already works purely off concrete IR types, never a static type of its own), while a generic *struct* needs its own layout computed per instantiation, a materially different and larger problem | lower.py |
+| 2026-12-19 | `using $alloc { }`'s real blocker turned out to be an unresolved spec ambiguity (how a runtime-swappable `*Allocator` field dispatches at all under "no implicit vtable"), not a missing-feature gap lower.py could close on its own -- flagged as an open question for the project owner rather than guessing at unspecified mechanics and baking a wrong design into the lowering code | PROGRESS.md's own "Open questions" |
 
 ## Bugs found and fixed while writing M5 (kept here as a record, not in code comments, per RULE §9)
 - **`regalloc.py`'s two register pools silently shared physical registers without the allocator knowing
@@ -1574,3 +1638,16 @@ already short-circuits it to a bare `repr_type`-sized value with no tag/payload 
 - **AMX hardware for the M13 GEMM gate:** not available. AMX gates stay SKIPPED until one exists.
 - **Registering the laptop as `bench-x86_64`:** needs WSL2 Ubuntu 22.04 installed (admin rights), Docker inside WSL, and the GitHub runner set up there. Due before M8.
 - **clang 18 vs newer LLVM in rustc/zig:** the Ubuntu 24.04 clang is older than the LLVM inside Rust 1.100 and Zig 0.17. If this skews C results, switch to a pinned apt.llvm.org clang (recorded as a decision).
+- **How is a runtime-swappable `*Allocator`/`*Arena` field dispatched at all, given "no implicit vtable"
+  (2026-12-19, found during M6 checkpoint 20)?** syntax.md is explicit that interface dispatch is static
+  only, resolved by monomorphization -- but memory.md §2's own `Context` example declares `$alloc:
+  *Allocator;` as an ordinary struct field, and `using $alloc { }` (syntax.md §6.7) reads as swapping
+  *which concrete allocator* is active at runtime, for code that was already compiled once. Those two
+  specs do not obviously reconcile: a field whose static type is `*Allocator` has nothing to dispatch
+  through without some vtable-like mechanism, implicit or not. Two guesses, neither attempted
+  speculatively: (a) `Context` itself is meant to be generic (`Context<A: Allocator>`), and nothing is
+  actually swapped at runtime, only selected at compile time per instantiation; or (b) `using temp
+  $arena { }` (the one form PLAN §7 actually lists as needed for M9, not the general-allocator form)
+  only ever needs to swap a bump-cursor *value* between pre-existing arena objects -- much like r14
+  already works -- never a method call through the field itself, so it may not need this resolved at
+  all for self-host specifically. Needs the project owner's call, not a guess baked into `lower.py`.
