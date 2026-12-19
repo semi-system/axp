@@ -48,8 +48,10 @@ Last updated: 2026-12-19 (self-host pivot, M6 checkpoint 21: fixed-size arrays m
       "dispatch is static only, no implicit vtable" means there was never a separate mechanism to build
   21. fixed-size arrays (`[N]T`) and runtime indexing -- completing `gep`'s own documented-but-never-
       implemented dynamic-offset form along the way (ir.md §5). Slices (`[]T`) stay carried forward
-  See the M6 checklist below for what's next (slices, generic structs/methods, payload enums). The
-  transcendental `std.math`
+  22. slices (`[]T`) -- `alloc_slice<T>($n)`, `.len`, and indexing, reusing checkpoint 21's address-
+      backed-local and dynamic-`gep` machinery almost unchanged
+  See the M6 checklist below for what's next (generic structs/methods, payload enums, slice parameters/
+  returns). The transcendental `std.math`
   functions, vDSO and the formal benchmark are carried forward, deprioritized by the pivot above.
 - **Target:** x86_64. The arm64 track is not started; it waits for x86_64 M9.
 - **Branch:** `main` (`m5/isel-regalloc` merged `--no-ff`, CI green); this round is on `m6/runtime`.
@@ -1339,6 +1341,40 @@ carried forward as its own, larger piece, the same risk-ordering every checkpoin
       today -- debug-mode bounds checks are a `std`-level concern for later, same as `@error_of`)
 - [x] CI green on `main` for this checkpoint (merge commit `a9425b1`)
 
+### M6, checkpoint 22: slices ('[]T') (self-host pivot, step 6)
+PLAN §4.4b / AXP-core, memory.md §1. The checkpoint 21 carry-forward: a slice is a 16-byte `{ptr, len}`
+*value* (`layout.py`'s own spec, unchanged), but it turns out to need almost nothing new once it is
+address-backed in `self.mem` exactly like a fixed array or struct local already is -- the same place
+checkpoint 21's own completed `gep` dynamic-indexing machinery already lives.
+- [x] `alloc_slice<T>($n)` (memory.md §1's own named example): intercepted in `_lower_decl` as a
+      `GenericCallExpr` whose callee is literally `alloc_slice` -- heap-allocates `n * size_of(T)` bytes
+      via the one native `heap_alloc` helper `alloc`/`free` already go through (`ctx.alloc` is still not
+      a real, swappable value, carried forward with `using`), then stores `{data_ptr, n}` into a fresh
+      16-byte `alloca`. Needs an explicit `[]T` annotation, the same "no element-type inference" rule
+      checkpoint 21's array literal already established
+- [x] `.len`: intercepted in `lower_expr` *before* the generic `FieldExpr` dispatch (which only ever
+      expects a `t.Struct` base) -- a fixed array's `.len` is a plain `ir.Const` (the size is already
+      known at lowering time, no runtime storage at all, the same treatment `sizeof` gets); a slice's
+      `.len` is an ordinary `load` from its own second word. Falls through to the generic struct-field
+      path untouched if the receiver is not actually an `Array` (a struct literally named `$len` a
+      field is still found correctly, just resolves its own base address twice, harmlessly)
+- [x] `_resolve_index` needed exactly one new line: `_resolve_base(expr.receiver)` already returns the
+      *same* `(addr, Array)` shape for both a fixed array and a slice, so the only difference is one
+      extra `load` to fetch the slice's own data pointer before the identical dynamic-`gep` address
+      computation checkpoint 21 already built runs unchanged. Reading, writing, `+=` and `&$s[i]` all
+      still need zero further code, same as checkpoint 21's own "resolve once" design
+- [x] `tests/run/slices.axp` (exit 103): `alloc_slice<int32>(4)`, written and read back through a
+      runtime index, `.len` read on both the slice and (separately) a fixed array in the same function.
+      Checked via the interpreter, both codegen tiers, and the full suite (36/36 fixtures, all four
+      `--regalloc-limit` values)
+- [ ] **Carry-forwards:** a slice of structs (same restriction checkpoint 21 already has for arrays);
+      slicing syntax (`arr[a..b]`, producing a sub-slice); a slice-typed function parameter or return
+      value (today a slice only ever exists as a `let`/`var` local -- passing/returning it needs the
+      same "small aggregate, N eightbytes" ABI classification checkpoint 17's struct-by-value params
+      already use, generalized to recognize a slice's fixed 2-eightbyte shape too, not attempted here);
+      bounds checking (still none at all, same carried-forward note as checkpoint 21)
+- [ ] CI green on `main` for this checkpoint (not yet pushed/merged)
+
 ## Next steps
 1. ~~Push `m5/isel-regalloc`, confirm CI is green, merge to `main`.~~ Done (merge commit `b51ee92`, CI
    green on `main`).
@@ -1391,14 +1427,16 @@ carried forward as its own, larger piece, the same risk-ordering every checkpoin
     form) may turn out not to need this at all -- see the open question's own note.
 21. ~~M6 checkpoint 21: fixed-size arrays (`[N]T`) and runtime indexing.~~ Done (merge commit `a9425b1`,
     CI green on `main`).
-22. Next, in the order decided with the project owner: slices (`[]T`, this checkpoint's own carry-
-    forward -- `.len`, `alloc_slice<T>`, slicing syntax), then generic structs/methods (checkpoint 20's
-    own carry-forward) and payload (tagged-union) enums (checkpoint 19's own carry-forward). Closures
-    after that. `try` inside a `defer`/`errdefer` body (checkpoint 18's own carry-forward -- syntax.md
-    §6.7 makes it an error, not diagnosed yet), auto-incrementing enum variants with no explicit `= N`
-    (checkpoint 19's own carry-forward), bounds checking on array/slice indexing (checkpoint 21's own
-    carry-forward), the transcendental `std.math` functions, vDSO `clock_gettime`, and the formal
-    `10^8`-allocation benchmark all stay carried forward until self-host lands.
+22. ~~M6 checkpoint 22: slices (`[]T`) -- `alloc_slice<T>`, `.len`, indexing.~~ Lowering done and
+    fixture green locally (interpreter, both codegen tiers, full suite); not yet pushed/merged.
+23. Next, in the order decided with the project owner: generic structs/methods (checkpoint 20's own
+    carry-forward) and payload (tagged-union) enums (checkpoint 19's own carry-forward). Closures after
+    that. Slicing syntax (`arr[a..b]`) and a slice-typed parameter/return (both checkpoint 22's own
+    carry-forwards), `try` inside a `defer`/`errdefer` body (checkpoint 18's own carry-forward --
+    syntax.md §6.7 makes it an error, not diagnosed yet), auto-incrementing enum variants with no
+    explicit `= N` (checkpoint 19's own carry-forward), bounds checking on array/slice indexing
+    (checkpoint 21's own carry-forward), the transcendental `std.math` functions, vDSO `clock_gettime`,
+    and the formal `10^8`-allocation benchmark all stay carried forward until self-host lands.
 
 ## Environment notes
 - **Development machine:** Windows 10 IoT Enterprise LTSC 2021.
@@ -1523,6 +1561,8 @@ carried forward as its own, larger piece, the same risk-ordering every checkpoin
 | 2026-12-19 | Checkpoint 21 scopes arrays to `[N]T` only, deferring `[]T` -- a slice is a 16-byte `{ptr, len}` *value* (`layout.py`'s own spec), a materially different representation from a single contiguous object, not just a smaller version of the same feature; this is the same risk-ordering every checkpoint since 17 has used (ship the simpler, zero-ambiguity shape first) | layout.py, lower.py |
 | 2026-12-19 | `gep`'s dynamic-offset operand (ir.md §5's own documented `gep base, index, scale, offset`) was completed rather than inventing a separate address-computation op for array indexing -- it was already specified, just never implemented since nothing needed a runtime offset before; `index * elem_size` is computed as an ordinary `i64` multiply first, so the completed op never needed a `scale` attribute of its own, only one more already-scaled operand | ir.md §5, lower.py, interp.py, codegen.py |
 | 2026-12-19 | An array/slice bounds-checking op (`gep`'s dynamic form has none at all right now) is carried forward rather than added speculatively alongside indexing itself -- debug-mode bounds checks are a `std`-level policy decision (which checks run in which build mode, what a failure does) the same way `@error_of`'s error-set embedding is, not something to default-guess while just making indexing work at all | PROGRESS.md |
+| 2026-12-19 | Checkpoint 22 (slices) needed almost no new lowering machinery because `_resolve_base`/`_resolve_index` already return the identical `(addr, t.Array)` shape for both a fixed array and a slice -- the slice carry-forward from checkpoint 21 turned out to be "one extra `load` for the data pointer," not a parallel implementation, confirming the "address-backed local, like a struct" design choice generalizes cleanly | lower.py |
+| 2026-12-19 | A slice-typed function parameter/return is carried forward from checkpoint 22, not attempted alongside construction -- it needs the same "small aggregate, N eightbytes" ABI classification checkpoint 17's struct-by-value parameters already use, generalized to also recognize a slice's fixed 2-eightbyte shape, a distinct piece of work from "a slice exists as a local variable at all" | lower.py |
 
 ## Bugs found and fixed while writing M5 (kept here as a record, not in code comments, per RULE §9)
 - **`regalloc.py`'s two register pools silently shared physical registers without the allocator knowing

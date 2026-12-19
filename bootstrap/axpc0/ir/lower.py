@@ -890,6 +890,35 @@ class FnLower:
             self.mem[name] = (addr, declared)
             return
 
+        if (isinstance(value_expr, ast.GenericCallExpr) and isinstance(value_expr.callee, ast.PathExpr)
+                and value_expr.callee.segments == ["alloc_slice"]):
+            # `alloc_slice<T>($n)` (memory.md §1, M9 self-host
+            # checkpoint): the slice itself is a 16-byte `{ptr, len}`
+            # pair, address-backed in `self.mem` exactly like a fixed
+            # array or struct local already is -- `data_ptr` is a
+            # fresh `heap_alloc` (the same single native allocator
+            # `alloc`/`free` already go through; `ctx.alloc` is not a
+            # real, swappable value yet, carried forward with `using`).
+            if not isinstance(declared, t.Array) or not declared.is_slice:
+                raise LowerError(
+                    "'alloc_slice<T>($n)' needs an explicit slice type annotation in M9 "
+                    "('let ${}: []T = alloc_slice<T>($n);')".format(name))
+            elem_ty = declared.inner
+            elem_kind = self.field_kind(elem_ty)
+            if isinstance(elem_kind, t.Struct):
+                raise LowerError("a slice of structs is not lowered in M9 (scalar/pointer/enum "
+                                  "elements only)")
+            elem_size = layout.size_of(elem_ty)
+            n_val = self.lower_expr(value_expr.args[0].value, "i64")
+            data_size = b.emit("mul", "i64", [n_val, ir.Const("i64", elem_size)])
+            data_ptr = b.emit("heap_alloc", "ptr", [data_size])
+            slice_addr = b.alloca(16, 8)
+            b.emit("store", None, [slice_addr, data_ptr], {"align": 8})
+            len_addr = b.emit("gep", "ptr", [slice_addr], {"offset": 8})
+            b.emit("store", None, [len_addr, n_val], {"align": 8})
+            self.mem[name] = (slice_addr, declared)
+            return
+
         if isinstance(value_expr, ast.UnaryExpr) and value_expr.op == "&":
             addr, kind = self._resolve_base(value_expr.operand)
             self.ptr_pointee[name] = kind
@@ -1154,31 +1183,32 @@ class FnLower:
         raise LowerError("unsupported address expression in M3: {}".format(type(expr).__name__))
 
     def _resolve_index(self, expr):
-        """`$a[i]`'s own address (M9 self-host checkpoint), scoped to a
-        fixed-size array base (`[N]T`) only -- a slice (`[]T`) is a
-        16-byte `{ptr, len}` *value*, not a single contiguous object
-        this file's `self.mem`/`ptr_pointee` machinery already
-        addresses the same way, and is carried forward separately.
-        `i` is a runtime value, so this can never use `gep`'s own
-        compile-time-constant `offset` attribute alone (every other
-        address computation in this file always indexes by a fixed
-        field/eightbyte offset known at lowering time) -- `gep` is
-        completed here to take its documented second form (ir.md §5:
-        "gep base, index, scale, offset"), a dynamic byte-offset
-        *operand* added to `base` alongside the constant `offset`
-        attribute, previously declared but never implemented since
-        nothing needed it before array indexing. `index * elem_size`
-        is computed as an ordinary `i64` multiply first (reusing the
-        already-proven arithmetic lowering) rather than teaching `gep`
-        itself a `scale` attribute, so the completed op only ever needs
-        to add one more already-scaled operand to the base address."""
+        """`$a[i]`/`$s[i]`'s own address (M9 self-host checkpoint):
+        `_resolve_base(expr.receiver)` already returns the *same* thing
+        for both a fixed array (`[N]T`, `self.mem`'s address holds the
+        elements directly) and a slice (`[]T`, checkpoint 22 -- the
+        address holds the `{ptr, len}` pair itself, not the elements);
+        the only difference is one extra `load` to fetch the slice's
+        own data pointer first. `i` is a runtime value, so this can
+        never use `gep`'s own compile-time-constant `offset` attribute
+        alone (every other address computation in this file always
+        indexes by a fixed field/eightbyte offset known at lowering
+        time) -- `gep` is completed here to take its documented second
+        form (ir.md §5: "gep base, index, scale, offset"), a dynamic
+        byte-offset *operand* added to `base` alongside the constant
+        `offset` attribute, previously declared but never implemented
+        since nothing needed it before array indexing. `index *
+        elem_size` is computed as an ordinary `i64` multiply first
+        (reusing the already-proven arithmetic lowering) rather than
+        teaching `gep` itself a `scale` attribute, so the completed op
+        only ever needs to add one more already-scaled operand to the
+        base address."""
         base_addr, base_kind = self._resolve_base(expr.receiver)
-        if not isinstance(base_kind, t.Array) or base_kind.is_slice:
-            raise LowerError(
-                "'[...]' indexing is only lowered over a fixed-size array ('[N]T') base in M9 -- a "
-                "slice ('[]T') needs its own '{ptr, len}' representation, carried forward separately")
+        if not isinstance(base_kind, t.Array):
+            raise LowerError("'[...]' indexing is only lowered over an array/slice base in M9")
         elem_ty = base_kind.inner
         elem_size = layout.size_of(elem_ty)
+        data_ptr = self.b.emit("load", "ptr", [base_addr], {"align": 8}) if base_kind.is_slice else base_addr
         # A named index variable's own declared width always wins over
         # "i64" here (`_lower_varref` ignores `expected` for a named
         # variable, same as every other read in this file) -- widened
@@ -1188,7 +1218,7 @@ class FnLower:
         if index_val.ty != "i64":
             index_val = self._convert(index_val, "i64", False)
         byte_off = self.b.emit("mul", "i64", [index_val, ir.Const("i64", elem_size)])
-        elem_addr = self.b.emit("gep", "ptr", [base_addr, byte_off], {"offset": 0})
+        elem_addr = self.b.emit("gep", "ptr", [data_ptr, byte_off], {"offset": 0})
         return elem_addr, self.field_kind(elem_ty)
 
     # ---------------------------------------------------- expressions --
@@ -1219,6 +1249,20 @@ class FnLower:
             return ir.Const(ir_ty, value)
         if isinstance(expr, ast.PathExpr) and len(expr.segments) == 2 and expr.segments[0] in self.program.enums:
             return self._lower_enum_value(expr.segments[0], expr.segments[1])
+        if isinstance(expr, ast.FieldExpr) and expr.name == "len":
+            # `$a.len`/`$s.len` (M9 self-host checkpoint): a fixed-size
+            # array's length is a compile-time constant (no runtime
+            # storage at all, same as `sizeof`); a slice's is the
+            # second word of its own `{ptr, len}` pair. Checked before
+            # the generic `FieldExpr` dispatch below, since
+            # `_resolve_base`'s own `FieldExpr` branch only ever
+            # expects a `t.Struct` base.
+            _recv_addr, recv_kind = self._resolve_base(expr.receiver)
+            if isinstance(recv_kind, t.Array):
+                if recv_kind.is_slice:
+                    len_addr = b.emit("gep", "ptr", [_recv_addr], {"offset": 8})
+                    return b.emit("load", "i64", [len_addr], {"align": 8})
+                return ir.Const("i64", recv_kind.size)
         if isinstance(expr, (ast.FieldExpr, ast.IndexExpr)):
             addr, kind = self._resolve_base(expr)
             if isinstance(kind, t.Struct):
