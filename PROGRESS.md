@@ -1,6 +1,6 @@
 # AXP — Progress
 
-Last updated: 2026-12-19 (self-host pivot, M6 checkpoint 26: generic struct methods merged, CI green on main)
+Last updated: 2026-12-19 (self-host pivot, M6 checkpoint 27: closures merged, CI green on main)
 
 ## Current status
 - **Pivot (2026-12-19):** the path to M9 self-host (`axpc2 == axpc3`) only needs a correct M5 and "M6's
@@ -1622,7 +1622,7 @@ entire gap was in `lower.py`/`codegen.py`, which had never produced or consumed 
       exist before today -- but memory.md §2 declares them as real `interface`s, not structs, so doing
       this would be a spec deviation, not an implementation of what is already written down. Still the
       project owner's call, not attempted
-- [ ] CI green on `main` for this checkpoint (not yet pushed/merged)
+- [x] CI green on `main` for this checkpoint (merge commit `336f55b`)
 
 ## Next steps
 1. ~~Push `m5/isel-regalloc`, confirm CI is green, merge to `main`.~~ Done (merge commit `b51ee92`, CI
@@ -1694,9 +1694,8 @@ entire gap was in `lower.py`/`codegen.py`, which had never produced or consumed 
     chose generic structs/methods.** ~~M6 checkpoint 25: generic structs (fields, not methods yet).~~
     Done (merge commit `4667009`, CI green on `main`).
 27. ~~M6 checkpoint 26: generic struct methods.~~ Done (merge commit `bf0c82f`, CI green on `main`).
-28. ~~M6 checkpoint 27: closures (function values + indirect calls).~~ Lowering done and fixture green
-    locally (interpreter, both codegen tiers, full suite, plus an `objdump` hand-check given the
-    regalloc bug this one surfaced); not yet pushed/merged.
+28. ~~M6 checkpoint 27: closures (function values + indirect calls).~~ Done (merge commit `336f55b`,
+    CI green on `main`).
 29. **Every self-host AXP-core item from the project owner's original priority list is now either done
     or carried forward as a well-scoped, specific gap (no more items needing their own design pass).**
     Next, in no particular decided order: a captured closure (still correctly rejected, PLAN §5's own
