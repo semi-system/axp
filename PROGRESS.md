@@ -65,6 +65,9 @@ Last updated: 2026-12-19 (self-host pivot, M6 checkpoint 27: closures merged, CI
       (`call.indirect`, `call rax`), the project owner's explicit go-ahead. Found and fixed a real
       register-allocator bug along the way (a value left live in a caller-saved register across an
       indirect call, since the allocator did not yet know that op clobbers them)
+  28. a missing integer-enum value is now a clear diagnostic, not a silent gap -- re-examined against
+      the spec first: no document anywhere actually specifies an auto-increment rule, so this checkpoint
+      diagnoses it instead of guessing at unwritten behavior
   See the M6 checklist below for what's next. The transcendental `std.math`
   functions, vDSO and the formal benchmark are carried forward, deprioritized by the pivot above.
 - **Target:** x86_64. The arm64 track is not started; it waits for x86_64 M9.
@@ -1624,6 +1627,37 @@ entire gap was in `lower.py`/`codegen.py`, which had never produced or consumed 
       project owner's call, not attempted
 - [x] CI green on `main` for this checkpoint (merge commit `336f55b`)
 
+### M6, checkpoint 28: a missing integer-enum value is now a clear diagnostic (self-host pivot, step 12)
+Checkpoint 19's own carry-forward, re-examined rather than implemented on the original assumption.
+**That checkpoint's own carried-forward note called this "auto-incrementing enum variants" -- checked
+against the spec before writing any code, and that framing turned out to be wrong.** syntax.md §4.3's
+own grammar makes an integer-enum variant's `= expr` optional syntactically (`variant = ident [ "(" ...
+")" ] [ "=" expr ]`), but neither it nor any other spec document (`types.md`, `PLAN.md`, searched, not
+assumed) ever states an auto-increment rule for the omitted case. Silently defaulting to one would have
+been inventing behavior the spec never wrote down, not implementing something that was already there --
+exactly the mistake the project owner's own note about not adding `arr[a..b]` beyond spec was warning
+against, just for a different feature.
+- [x] `sema.py`'s enum-building pass (pass 2 "Resolve") now diagnoses a missing `= N` directly
+      (`MISSING_ENUM_VALUE`, `E0441`) instead of silently letting `EnumVariant.value` stay `None` --
+      previously, a program with this gap passed type-checking cleanly and only failed much later, at
+      `lower.py`'s own lowering stage (constructing the variant, or using it in `match`/`is`), with a
+      more confusing error far from the actual mistake. `lower.py`'s own two matching `LowerError`
+      messages (checkpoints 19/23) are now effectively unreachable for any program `sema.py` has
+      already checked, but are kept as a defensive fallback, not removed -- this file is still callable
+      on an AST that never went through `sema.py` at all
+- [x] `tests/sema/type_errors.axp` gained one line (`enum BadCounter: int32 { A = 1, B }`) and
+      `type_errors.expected` was regenerated from the real diagnostic output, not hand-written, to stay
+      exactly in sync with where `MISSING_ENUM_VALUE` actually fires relative to every other diagnostic
+      already in that golden file (pass 2, before the pass-3 `CONTAINMENT_CYCLE` and pass-5 errors it
+      sits between). Full suite: 41/41 `tests/run` fixtures plus this updated `tests/sema` golden case,
+      all green, across all four `--regalloc-limit` values
+- [ ] **Carry-forward, corrected:** whether an omitted integer-enum variant value should ever auto-
+      increment at all is now a genuine open question for the project owner (not something to silently
+      implement) -- if the answer turns out to be "yes, make it auto-increment", this diagnostic is
+      exactly the one place that decision gets reversed, nothing else in `sema.py`/`lower.py` assumes
+      either answer
+- [ ] CI green on `main` for this checkpoint (not yet pushed/merged)
+
 ## Next steps
 1. ~~Push `m5/isel-regalloc`, confirm CI is green, merge to `main`.~~ Done (merge commit `b51ee92`, CI
    green on `main`).
@@ -1698,7 +1732,10 @@ entire gap was in `lower.py`/`codegen.py`, which had never produced or consumed 
     CI green on `main`).
 29. **Every self-host AXP-core item from the project owner's original priority list is now either done
     or carried forward as a well-scoped, specific gap (no more items needing their own design pass).**
-    Next, in no particular decided order: a captured closure (still correctly rejected, PLAN §5's own
+30. ~~M6 checkpoint 28: a missing integer-enum value is now a clear diagnostic.~~ Lowering/sema done
+    and the golden `tests/sema` case regenerated from real output; full suite green locally; not yet
+    pushed/merged.
+31. Next, in no particular decided order: a captured closure (still correctly rejected, PLAN §5's own
     scope); a static generic method called with explicit instantiation (checkpoint 26's own carry-
     forward); calling through a non-`VarRef` function-pointer receiver (checkpoint 27's own carry-
     forward); optional types (`?T`/`??`/`?.` -- re-confirmed zero lowering support, `layout.py` already
@@ -1706,12 +1743,13 @@ entire gap was in `lower.py`/`codegen.py`, which had never produced or consumed 
     checkpoint 22's own carry-forwards -- **do not add `arr[a..b]` beyond what the spec already
     defines**, the project owner's own explicit note); a nested/literal sub-pattern inside a field-
     binding `CtorPattern` and `is` with a field-binding pattern (both checkpoint 23's own carry-
-    forwards); `try` inside a `defer`/`errdefer` body (checkpoint 18's own carry-forward); auto-
-    incrementing enum variants with no explicit `= N` (checkpoint 19's own carry-forward); bounds
-    checking on array/slice indexing (checkpoint 21's own carry-forward). `using { }` stays an open
-    design question (see "Open questions" below, updated this checkpoint), not a missing feature to
-    guess at. The transcendental `std.math` functions, vDSO `clock_gettime`, and the formal
-    `10^8`-allocation benchmark all stay carried forward until self-host lands.
+    forwards); `try` inside a `defer`/`errdefer` body (checkpoint 18's own carry-forward); whether an
+    omitted integer-enum value should ever auto-increment at all (checkpoint 28's own corrected carry-
+    forward -- now a genuine open question, not an assumed default); bounds checking on array/slice
+    indexing (checkpoint 21's own carry-forward). `using { }` stays an open design question (see "Open
+    questions" below), not a missing feature to guess at. The transcendental `std.math` functions,
+    vDSO `clock_gettime`, and the formal `10^8`-allocation benchmark all stay carried forward until
+    self-host lands.
 
 ## Environment notes
 - **Development machine:** Windows 10 IoT Enterprise LTSC 2021.
@@ -1854,6 +1892,8 @@ entire gap was in `lower.py`/`codegen.py`, which had never produced or consumed 
 | 2026-12-19 | `abi_frozen` (checkpoint 27) is applied in one final pass over `mod.functions` at the end of `lower_module`, not as each address-taking reference is discovered mid-lowering -- the target function may not have its own `ir.Function` object built yet at that point (lowering order is `sorted()` by name, not by reference order), so collecting bare names into a pending set and resolving them against the finished module avoids a chicken-and-egg ordering bug entirely, rather than trying to lower functions in dependency order | lower.py |
 | 2026-12-19 | **A real bug in `liveness.py`'s `_CALL_LIKE` set, found by a native-tier-only exit-code mismatch, not by inspection:** the new `"call.indirect"` op was missing from the set of ops that force a live-across value out of the caller-saved register pool, so the real SSA tier (never the naive tier, which never shares registers at all, and never the interpreter, which has no registers) left a value in a caller-saved register straight through an indirect call that then silently clobbered it. Caught specifically because this checkpoint's own fixture, like every one since 17, was cross-checked against both codegen tiers and the interpreter before being called done, not just one | liveness.py |
 | 2026-12-19 | `using { }`'s open question (first raised at checkpoint 20) was re-confirmed, not re-derived from scratch, once closures made a third option available -- a hand-built struct-of-function-pointers "Allocator". Documented as a new fact alongside the existing two guesses rather than treated as a resolution, since memory.md still declares `Allocator`/`Arena` as real interfaces, not structs, making this option a spec deviation like the others | PROGRESS.md |
+| 2026-12-19 | Checkpoint 19's own carry-forward note called the missing-integer-enum-value gap "auto-incrementing enum variants" -- an assumption, not a verified fact. Checked against syntax.md, types.md and PLAN.md before writing checkpoint 28's fix and found no auto-increment rule anywhere; diagnosing it as a clear error instead of guessing at unwritten behavior, consistent with the project owner's own "don't add syntax beyond spec" instruction for a different feature in this same session | sema.py, PROGRESS.md |
+| 2026-12-19 | `sema.py`'s new `MISSING_ENUM_VALUE` diagnostic (E0441, checkpoint 28) fires during pass 2 ("Resolve"), where the enum's own variants are already being built, rather than being deferred to `lower.py` -- a program with this gap previously passed type-checking cleanly and only failed much later, at the lowering stage, with a more confusing error far from the actual mistake | sema.py |
 
 ## Bugs found and fixed while writing M5 (kept here as a record, not in code comments, per RULE §9)
 - **`regalloc.py`'s two register pools silently shared physical registers without the allocator knowing
@@ -2040,3 +2080,10 @@ entire gap was in `lower.py`/`codegen.py`, which had never produced or consumed 
   nothing about it is implicit). This is not a resolution, only a newly-available option -- memory.md
   §2 declares them as real `interface`s, not structs, so (c) would be a spec deviation, same objection
   (a) and (b) do not have. Still the project owner's call.
+- **Should an integer-enum variant with no explicit `= N` auto-increment from the previous variant's
+  value, or stay a required field (2026-12-19, found during M6 checkpoint 28)?** syntax.md §4.3's own
+  grammar makes `= expr` optional syntactically, but no spec document (`types.md`, `PLAN.md`, checked)
+  ever states what happens when it is omitted. Checkpoint 28 diagnoses the omission as a clear error
+  (`MISSING_ENUM_VALUE`, E0441) rather than guessing at an auto-increment rule that is nowhere written
+  down. If the project owner says auto-increment is the intended behavior, this diagnostic's own
+  `sema.py` call site is exactly the one place that answer gets implemented instead.
