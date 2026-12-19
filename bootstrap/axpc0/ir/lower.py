@@ -194,7 +194,25 @@ def _resolve_ast_type(program, node):
         if name in t.PRIMITIVE_NAMES or name in t.ALIASES:
             return t.primitive(name)
         if name in program.structs:
-            return program.structs[name]
+            struct = program.structs[name]
+            if struct.generics:
+                # `Box<int32>` (M9 self-host checkpoint, generic
+                # structs): `sema.py`'s own pass 5 already resolved
+                # and cached this exact specialization while type-
+                # checking the same `let`/`var` annotation -- looked
+                # up here, never rebuilt, so this file stays with no
+                # dependency on `sema.py` itself (no `_specialize_
+                # struct` reimplementation needed, unlike every other
+                # mirrored helper in this file).
+                type_args = [_resolve_ast_type(program, a) for a in node.type_args]
+                key = (struct.qualified_name, tuple(repr(a) for a in type_args))
+                concrete = program._struct_specializations.get(key)
+                if concrete is None:
+                    raise LowerError(
+                        "'{}<...>' was never specialized by sema.py -- this should not happen for a "
+                        "program that type-checked successfully".format(struct.qualified_name))
+                return concrete
+            return struct
         if name in program.enums:
             return program.enums[name]
     raise LowerError("unsupported type syntax in M3 lowering: {!r}".format(node))
@@ -877,6 +895,34 @@ class FnLower:
                              layout.ensure_struct_layout(struct, None, None).align)
             self._store_struct_ctor(addr, struct, value_expr)
             self.mem[name] = (addr, struct)
+            return
+
+        if (isinstance(value_expr, ast.GenericCallExpr) and isinstance(value_expr.callee, ast.PathExpr)
+                and len(value_expr.callee.segments) == 1
+                and value_expr.callee.segments[0] in self.program.structs
+                and self.program.structs[value_expr.callee.segments[0]].generics):
+            # `Box<int32>(5)` (M9 self-host checkpoint, generic
+            # structs): the concrete, field-substituted struct is
+            # looked up from `sema.py`'s own specialization cache --
+            # already built while type-checking this exact call --
+            # never rebuilt here, same as `_resolve_ast_type`'s own
+            # generic-struct branch just above. Once resolved,
+            # construction is identical to an ordinary struct
+            # constructor (`_store_struct_ctor` only ever needed
+            # `struct.fields`/`.qualified_name`, which the concrete
+            # struct already has correctly substituted).
+            struct = self.program.structs[value_expr.callee.segments[0]]
+            type_args = [_resolve_ast_type(self.program, a) for a in value_expr.type_args]
+            key = (struct.qualified_name, tuple(repr(a) for a in type_args))
+            concrete = self.program._struct_specializations.get(key)
+            if concrete is None:
+                raise LowerError(
+                    "'{}<...>' was never specialized by sema.py -- this should not happen for a "
+                    "program that type-checked successfully".format(struct.qualified_name))
+            addr = b.alloca(layout.ensure_struct_layout(concrete, None, None).size,
+                             layout.ensure_struct_layout(concrete, None, None).align)
+            self._store_struct_ctor(addr, concrete, value_expr)
+            self.mem[name] = (addr, concrete)
             return
 
         if (isinstance(value_expr, ast.CallExpr) and isinstance(value_expr.callee, ast.PathExpr)

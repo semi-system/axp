@@ -1,0 +1,22 @@
+module run.generic_struct;
+
+// M6 (self-host pivot): generic structs (checkpoint 20's own carry-
+// forward). `sema.py`'s own `_resolve_type_path` previously returned
+// the *bare* generic struct for `Box<int32>`, silently ignoring the
+// type arguments entirely -- the real gap, fixed by having it build
+// and cache a field-substituted concrete `Struct` per distinct
+// instantiation (`_specialize_struct`), the same on-demand style
+// `lower.py`'s own generic-function monomorphization (checkpoint 20)
+// already uses. `lower.py` only ever needs to *look up* that same
+// cache, never rebuild it -- construction and field access are then
+// identical to an ordinary (non-generic) struct's, unchanged.
+struct Box<T> {
+    $value: T;
+}
+
+function main(): int32 {
+    let $a: Box<int32> = Box<int32>(42);
+    let $b: Box<int64> = Box<int64>(100);
+    return ($a.value as int32) + ($b.value as int32);
+    // 42 + 100 = 142
+}
