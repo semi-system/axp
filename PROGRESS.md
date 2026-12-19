@@ -1,6 +1,6 @@
 # AXP — Progress
 
-Last updated: 2026-12-19 (self-host pivot, M6 checkpoint 27: closures merged, CI green on main)
+Last updated: 2026-12-19 (self-host pivot, M6 checkpoint 28: missing-enum-value diagnostic merged, CI green on main)
 
 ## Current status
 - **Pivot (2026-12-19):** the path to M9 self-host (`axpc2 == axpc3`) only needs a correct M5 and "M6's
@@ -1656,7 +1656,7 @@ against, just for a different feature.
       implement) -- if the answer turns out to be "yes, make it auto-increment", this diagnostic is
       exactly the one place that decision gets reversed, nothing else in `sema.py`/`lower.py` assumes
       either answer
-- [ ] CI green on `main` for this checkpoint (not yet pushed/merged)
+- [x] CI green on `main` for this checkpoint (merge commit `1b8b4ab`)
 
 ## Next steps
 1. ~~Push `m5/isel-regalloc`, confirm CI is green, merge to `main`.~~ Done (merge commit `b51ee92`, CI
@@ -1732,9 +1732,8 @@ against, just for a different feature.
     CI green on `main`).
 29. **Every self-host AXP-core item from the project owner's original priority list is now either done
     or carried forward as a well-scoped, specific gap (no more items needing their own design pass).**
-30. ~~M6 checkpoint 28: a missing integer-enum value is now a clear diagnostic.~~ Lowering/sema done
-    and the golden `tests/sema` case regenerated from real output; full suite green locally; not yet
-    pushed/merged.
+30. ~~M6 checkpoint 28: a missing integer-enum value is now a clear diagnostic.~~ Done (merge commit
+    `1b8b4ab`, CI green on `main`).
 31. Next, in no particular decided order: a captured closure (still correctly rejected, PLAN §5's own
     scope); a static generic method called with explicit instantiation (checkpoint 26's own carry-
     forward); calling through a non-`VarRef` function-pointer receiver (checkpoint 27's own carry-
