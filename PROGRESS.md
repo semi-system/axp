@@ -1,6 +1,6 @@
 # AXP — Progress
 
-Last updated: 2026-12-19 (self-host pivot, M6 checkpoint 24: sizeof/alignof/offsetof merged, CI green on main)
+Last updated: 2026-12-19 (self-host pivot, M6 checkpoint 25: generic structs merged, CI green on main)
 
 ## Current status
 - **Pivot (2026-12-19):** the path to M9 self-host (`axpc2 == axpc3`) only needs a correct M5 and "M6's
@@ -1502,7 +1502,7 @@ types.
       struct constructor used as a general expression rather than only via `let`/`var` (the same pre-
       existing scoping limit an ordinary, non-generic struct constructor already has); type-argument
       *inference* (still none anywhere in this file, matching checkpoint 20's own free-function scope)
-- [ ] CI green on `main` for this checkpoint (not yet pushed/merged)
+- [x] CI green on `main` for this checkpoint (merge commit `4667009`)
 
 ## Next steps
 1. ~~Push `m5/isel-regalloc`, confirm CI is green, merge to `main`.~~ Done (merge commit `b51ee92`, CI
@@ -1572,8 +1572,7 @@ types.
     `main`).
 26. **Asked the project owner how to prioritize between the two items that needed a real design pass;
     chose generic structs/methods.** ~~M6 checkpoint 25: generic structs (fields, not methods yet).~~
-    Lowering done and fixture green locally (interpreter, both codegen tiers, full suite); not yet
-    pushed/merged.
+    Done (merge commit `4667009`, CI green on `main`).
 27. Next: closures used as anything beyond an immediately-invoked literal (still needs its own design
     pass -- function values, since `load_into` explicitly rejects `ir.Global` today, and indirect
     calls, since `_emit_call` only ever resolves a compile-time-known symbol name, confirmed by reading
