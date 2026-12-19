@@ -1,6 +1,6 @@
 # AXP — Progress
 
-Last updated: 2026-12-19 (self-host pivot, M6 checkpoint 20: generics in codegen merged, CI green on main)
+Last updated: 2026-12-19 (self-host pivot, M6 checkpoint 21: fixed-size arrays merged, CI green on main)
 
 ## Current status
 - **Pivot (2026-12-19):** the path to M9 self-host (`axpc2 == axpc3`) only needs a correct M5 and "M6's
@@ -1337,7 +1337,7 @@ carried forward as its own, larger piece, the same risk-ordering every checkpoin
       same struct-GEP-then-recurse logic `_resolve_base`'s own `FieldExpr` branch already has for a
       struct field, just keyed by a computed rather than a fixed offset); bounds checking (none at all
       today -- debug-mode bounds checks are a `std`-level concern for later, same as `@error_of`)
-- [ ] CI green on `main` for this checkpoint (not yet pushed/merged)
+- [x] CI green on `main` for this checkpoint (merge commit `a9425b1`)
 
 ## Next steps
 1. ~~Push `m5/isel-regalloc`, confirm CI is green, merge to `main`.~~ Done (merge commit `b51ee92`, CI
@@ -1389,9 +1389,8 @@ carried forward as its own, larger piece, the same risk-ordering every checkpoin
     Not attempted speculatively -- flagged for the project owner instead of guessing at unspecified
     mechanics. `using temp $arena { }` (the one PLAN §7 actually lists for M9, not the general-allocator
     form) may turn out not to need this at all -- see the open question's own note.
-21. ~~M6 checkpoint 21: fixed-size arrays (`[N]T`) and runtime indexing.~~ Lowering done and fixture
-    green locally (interpreter, both codegen tiers, full suite, plus an `objdump` hand-check since this
-    one touches raw address arithmetic); not yet pushed/merged.
+21. ~~M6 checkpoint 21: fixed-size arrays (`[N]T`) and runtime indexing.~~ Done (merge commit `a9425b1`,
+    CI green on `main`).
 22. Next, in the order decided with the project owner: slices (`[]T`, this checkpoint's own carry-
     forward -- `.len`, `alloc_slice<T>`, slicing syntax), then generic structs/methods (checkpoint 20's
     own carry-forward) and payload (tagged-union) enums (checkpoint 19's own carry-forward). Closures
