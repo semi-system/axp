@@ -1,6 +1,6 @@
 # AXP — Progress
 
-Last updated: 2026-12-19 (self-host pivot, M6 checkpoint 30: optional pointers merged, CI green on main)
+Last updated: 2026-12-19 (self-host pivot, M6 checkpoint 31: enum auto-increment merged, CI green on main; starting compiler/ next)
 
 ## Current status
 - **Pivot (2026-12-19):** the path to M9 self-host (`axpc2 == axpc3`) only needs a correct M5 and "M6's
@@ -1740,7 +1740,7 @@ omitted `= N` is `0`; each later omitted one continues from the previous variant
       every variant omitted (`0, 1, 2`) and one mixing explicit resets with omitted continuations
       (`10, 11, 100, 101`). Checked via the interpreter, both codegen tiers, and the full suite (43/43
       fixtures, all four `--regalloc-limit` values)
-- [ ] CI green on `main` for this checkpoint (not yet pushed/merged)
+- [x] CI green on `main` for this checkpoint (merge commit `3f3315e`)
 
 ## Next steps
 1. ~~Push `m5/isel-regalloc`, confirm CI is green, merge to `main`.~~ Done (merge commit `b51ee92`, CI
@@ -1831,8 +1831,8 @@ omitted `= N` is `0`; each later omitted one continues from the previous variant
     larger feature (inference does not exist anywhere in this file for *any* generic call, free-
     function or struct), not a small carry-forward fix. Not attempted.
 33. ~~M6 checkpoint 30: optional pointers (`?*T`).~~ Done (merge commit `0c1c47c`, CI green on `main`).
-34. ~~M6 checkpoint 31: integer-enum auto-increment.~~ Lowering/sema done and fixture green locally
-    (interpreter, both codegen tiers, full suite); not yet pushed/merged.
+34. ~~M6 checkpoint 31: integer-enum auto-increment.~~ Done (merge commit `3f3315e`, CI green on
+    `main`).
 35. **Decided with the project owner: start `compiler/`, beginning with the lexer -- the actual M9
     self-host milestone, not further `axpc0` feature work.** `axpc0`'s own AXP-core coverage is judged
     sufficient to begin; the remaining small carry-forwards (calling through a non-`VarRef` function-
