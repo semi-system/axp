@@ -16,6 +16,11 @@ function describe($s: Shape2): string {
 
 function open(): int|Big { return 1; }
 
+function with_bad_defer(): int|Big {
+    defer { let $x = try open(); }
+    return 2;
+}
+
 function add($a: int, $b: int): int { return $a + $b; }
 
 function main(): int32 {

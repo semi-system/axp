@@ -68,6 +68,8 @@ Last updated: 2026-12-19 (self-host pivot, M6 checkpoint 28: missing-enum-value 
   28. a missing integer-enum value is now a clear diagnostic, not a silent gap -- re-examined against
       the spec first: no document anywhere actually specifies an auto-increment rule, so this checkpoint
       diagnoses it instead of guessing at unwritten behavior
+  29. `try` inside a `defer`/`errdefer` body is now a clear diagnostic -- syntax.md §6.7 already says
+      this is an error, unambiguously, so this one was simply unimplemented, not a spec question
   See the M6 checklist below for what's next. The transcendental `std.math`
   functions, vDSO and the formal benchmark are carried forward, deprioritized by the pivot above.
 - **Target:** x86_64. The arm64 track is not started; it waits for x86_64 M9.
@@ -1658,6 +1660,27 @@ against, just for a different feature.
       either answer
 - [x] CI green on `main` for this checkpoint (merge commit `1b8b4ab`)
 
+### M6, checkpoint 29: `try` inside `defer`/`errdefer` is now a clear diagnostic (self-host pivot, step 13)
+Checkpoint 18's own carry-forward. Unlike checkpoint 28's auto-increment question, syntax.md §6.7 is
+completely unambiguous here: "`try` is an error inside a `defer`/`errdefer` body" -- a real spec rule,
+not an assumption, so this one was simply unimplemented, not previously mischaracterized.
+- [x] `FnContext` gains `in_defer_depth` (a counter, not a boolean, so nested `defer`-inside-`defer`
+      stays correct) incremented/decremented around `_check_stmt`'s own `DeferStmt` handling, the same
+      style `ctx.loop_labels` already uses for `break`/`continue` validity. `_check_expr`'s `TryExpr`
+      branch checks it first and reports `TRY_IN_DEFER` (`E0442`) before continuing to check the `try`'s
+      own operand normally -- the diagnostic does not replace the rest of `try`'s own checking, just
+      adds to it, so a `try` that is both inside a `defer` *and* otherwise malformed still gets both
+      diagnostics, not just one
+- [x] `tests/sema/type_errors.axp` gained a `with_bad_defer(): int|Big` function with a `try` inside its
+      own `defer { }`; `type_errors.expected` regenerated from the real output, which also surfaced (not
+      a bug, an expected consequence of reusing the same oversized `Big` error type a second time) one
+      more `E0404` for `with_bad_defer`'s own return type. Full suite green locally across all four
+      `--regalloc-limit` values
+- [ ] **No carry-forward left for this one** -- the diagnostic covers both `defer` and `errdefer`
+      bodies, at any nesting depth, and both a block-bodied and an expression-bodied one (`_check_stmt`'s
+      existing `DeferStmt` branch already dispatches to both shapes through the same wrapped call)
+- [ ] CI green on `main` for this checkpoint (not yet pushed/merged)
+
 ## Next steps
 1. ~~Push `m5/isel-regalloc`, confirm CI is green, merge to `main`.~~ Done (merge commit `b51ee92`, CI
    green on `main`).
@@ -1734,7 +1757,9 @@ against, just for a different feature.
     or carried forward as a well-scoped, specific gap (no more items needing their own design pass).**
 30. ~~M6 checkpoint 28: a missing integer-enum value is now a clear diagnostic.~~ Done (merge commit
     `1b8b4ab`, CI green on `main`).
-31. Next, in no particular decided order: a captured closure (still correctly rejected, PLAN §5's own
+31. ~~M6 checkpoint 29: `try` inside `defer`/`errdefer` is now a clear diagnostic.~~ Done locally
+    (full suite green across all four `--regalloc-limit` values); not yet pushed/merged.
+32. Next, in no particular decided order: a captured closure (still correctly rejected, PLAN §5's own
     scope); a static generic method called with explicit instantiation (checkpoint 26's own carry-
     forward); calling through a non-`VarRef` function-pointer receiver (checkpoint 27's own carry-
     forward); optional types (`?T`/`??`/`?.` -- re-confirmed zero lowering support, `layout.py` already
@@ -1742,13 +1767,12 @@ against, just for a different feature.
     checkpoint 22's own carry-forwards -- **do not add `arr[a..b]` beyond what the spec already
     defines**, the project owner's own explicit note); a nested/literal sub-pattern inside a field-
     binding `CtorPattern` and `is` with a field-binding pattern (both checkpoint 23's own carry-
-    forwards); `try` inside a `defer`/`errdefer` body (checkpoint 18's own carry-forward); whether an
-    omitted integer-enum value should ever auto-increment at all (checkpoint 28's own corrected carry-
-    forward -- now a genuine open question, not an assumed default); bounds checking on array/slice
-    indexing (checkpoint 21's own carry-forward). `using { }` stays an open design question (see "Open
-    questions" below), not a missing feature to guess at. The transcendental `std.math` functions,
-    vDSO `clock_gettime`, and the formal `10^8`-allocation benchmark all stay carried forward until
-    self-host lands.
+    forwards); whether an omitted integer-enum value should ever auto-increment at all (checkpoint 28's
+    own corrected carry-forward -- now a genuine open question, not an assumed default); bounds
+    checking on array/slice indexing (checkpoint 21's own carry-forward). `using { }` stays an open
+    design question (see "Open questions" below), not a missing feature to guess at. The transcendental
+    `std.math` functions, vDSO `clock_gettime`, and the formal `10^8`-allocation benchmark all stay
+    carried forward until self-host lands.
 
 ## Environment notes
 - **Development machine:** Windows 10 IoT Enterprise LTSC 2021.
@@ -1893,6 +1917,8 @@ against, just for a different feature.
 | 2026-12-19 | `using { }`'s open question (first raised at checkpoint 20) was re-confirmed, not re-derived from scratch, once closures made a third option available -- a hand-built struct-of-function-pointers "Allocator". Documented as a new fact alongside the existing two guesses rather than treated as a resolution, since memory.md still declares `Allocator`/`Arena` as real interfaces, not structs, making this option a spec deviation like the others | PROGRESS.md |
 | 2026-12-19 | Checkpoint 19's own carry-forward note called the missing-integer-enum-value gap "auto-incrementing enum variants" -- an assumption, not a verified fact. Checked against syntax.md, types.md and PLAN.md before writing checkpoint 28's fix and found no auto-increment rule anywhere; diagnosing it as a clear error instead of guessing at unwritten behavior, consistent with the project owner's own "don't add syntax beyond spec" instruction for a different feature in this same session | sema.py, PROGRESS.md |
 | 2026-12-19 | `sema.py`'s new `MISSING_ENUM_VALUE` diagnostic (E0441, checkpoint 28) fires during pass 2 ("Resolve"), where the enum's own variants are already being built, rather than being deferred to `lower.py` -- a program with this gap previously passed type-checking cleanly and only failed much later, at the lowering stage, with a more confusing error far from the actual mistake | sema.py |
+| 2026-12-19 | `ctx.in_defer_depth` (checkpoint 29) is a counter, not a boolean -- `defer { defer { ... } }` is legal syntax even though it is unusual, and a counter correctly un-sets the "inside a defer" state only once every nesting level has exited, the same reasoning `ctx.loop_labels` already being a stack (not a single flag) reflects for `break`/`continue` | sema.py |
+| 2026-12-19 | Checkpoint 29's own diagnostic was picked right after checkpoint 28 specifically because syntax.md §6.7 states the `try`-inside-`defer` rule unambiguously, unlike the enum auto-increment question checkpoint 28 just found was *not* actually specified anywhere -- the two carry-forwards look similar ("add a diagnostic for a carried-forward gap") but have an opposite epistemic status, worth telling apart rather than treating every "add a diagnostic" carry-forward the same way | PROGRESS.md |
 
 ## Bugs found and fixed while writing M5 (kept here as a record, not in code comments, per RULE §9)
 - **`regalloc.py`'s two register pools silently shared physical registers without the allocator knowing
