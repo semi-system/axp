@@ -1,0 +1,38 @@
+module run.generics;
+
+// M6 (self-host pivot): generics in codegen -- real monomorphization,
+// not just sema.py's own bound-satisfaction checking (PROGRESS.md's
+// M2 note). syntax.md is explicit that "dispatch is static only ...
+// there is no implicit vtable": an interface is purely a generic
+// bound, so once a generic function's `T` is substituted with a
+// concrete struct, `$v.sum()` inside its body is already an ordinary
+// struct-method call (checkpoint 17) -- there is no separate
+// "interface dispatch" mechanism to build at all.
+interface Summable {
+    function sum(): int32;
+}
+
+struct Pair: Summable {
+    $a: int32;
+    $b: int32;
+
+    function sum(): int32 {
+        return $self.a + $self.b;
+    }
+}
+
+function identity<T>($x: T): T {
+    return $x;
+}
+
+function total<T: Summable>($v: T): int32 {
+    return $v.sum();
+}
+
+function main(): int32 {
+    let $a = identity<int32>(7);         // 7
+    let $b = identity<int32>(100);       // 100 -- same specialization as $a, lowered once and reused
+    let $v = Pair(1, 5);
+    let $c = total<Pair>($v);            // 6 -- generic-bound method dispatch via monomorphization alone
+    return $a + $b + $c;                 // 113
+}

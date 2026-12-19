@@ -113,6 +113,45 @@ def _align_of_ir(ir_ty):
     return {"i8": 1, "i16": 2, "i32": 4, "i64": 8, "f32": 4, "f64": 8, "ptr": 8}[ir_ty]
 
 
+def _substitute_type(ty, subst):
+    """A generic type variable's concrete binding, recursively through
+    a pointer/array/optional/error-union (M9 self-host checkpoint,
+    monomorphization) -- the same substitution `sema.py`'s own private
+    `_substitute` already performs for bound-checking a call site;
+    reimplemented here (not imported) since lower.py otherwise has no
+    dependency on sema.py at all, and the logic is a handful of lines."""
+    if isinstance(ty, t.TypeVar):
+        return subst.get(ty.name, ty)
+    if isinstance(ty, t.Pointer):
+        return t.Pointer(_substitute_type(ty.inner, subst), ty.volatile)
+    if isinstance(ty, t.Array):
+        return t.Array(_substitute_type(ty.inner, subst), ty.size)
+    if isinstance(ty, t.Optional):
+        return t.Optional(_substitute_type(ty.inner, subst))
+    if isinstance(ty, t.ErrorUnion):
+        return t.ErrorUnion(_substitute_type(ty.ok, subst), _substitute_type(ty.err, subst))
+    return ty
+
+
+def _mangle_type(ty):
+    """A bare-IR-symbol-safe spelling of a concrete type argument (M9
+    self-host checkpoint), used to build a monomorphized function's
+    mangled name -- scoped to exactly the type shapes a generic
+    function's own parameter/return type can resolve to once
+    substituted and still be lowered (scalars, pointers, an integer
+    enum, or a small by-value struct; `ir_scalar_type`/
+    `_lower_function_with_params` reject anything else on their own,
+    same as for an ordinary non-generic function)."""
+    if isinstance(ty, t.Primitive):
+        return ty.name
+    if isinstance(ty, t.Pointer):
+        return "ptr_" + _mangle_type(ty.inner)
+    if isinstance(ty, (t.Struct, t.Enum)):
+        return ty.qualified_name
+    raise LowerError("generic type argument '{}' is not lowered in M9 (monomorphization is scoped to "
+                      "scalar, pointer, enum and struct type arguments)".format(t.display(ty)))
+
+
 # Same convention `ir/interp.py`'s `_FMT`/`_MASK` already use for a loaded/stored scalar --
 # little-endian, unsigned pack-format with an explicit mask for ints (so a negative Python int
 # encodes as the correct two's-complement bit pattern), signed/float pack-format for floats
@@ -167,9 +206,11 @@ def _address_taken_vars(node):
 class Lower:
     def __init__(self, program):
         self.program = program
+        self._specialized = {}   # (fn_name, concrete-type-reprs) -> bare IR name
 
     def lower_module(self):
         mod = ir.Module()
+        self.module = mod
         for name in sorted(self.program.functions):
             method = self.program.functions[name]
             if method.generics or method.ast_node is None or method.ast_node.body is None:
@@ -197,6 +238,43 @@ class Lower:
         for name in sorted(self.program.statics):
             mod.globals.append(self._lower_static(name, self.program.statics[name]))
         return mod
+
+    def _specialize_generic_function(self, fn, type_args):
+        """Monomorphizes `fn` (a generic free function) for `type_args`
+        (M9 self-host checkpoint): the body is lowered exactly once per
+        distinct (name, concrete-type) combination, the first time a
+        `GenericCallExpr` call site needs it -- there is no separate
+        pre-pass over call sites first, the specialization is appended
+        straight into `self.module` as it is discovered, same as every
+        other kind of function here. A generic struct/method bound
+        (`T: Shape`) needs nothing extra once this substitutes `T`
+        with a concrete struct in `concrete_params`: any `$x.method()`
+        on it inside the body already goes through the ordinary struct-
+        method-call path (checkpoint 17) unchanged -- there is no
+        separate "interface dispatch" mechanism in this language at
+        all (syntax.md: "Dispatch is static only ... no implicit
+        vtable"), so monomorphization alone is the whole feature.
+        Returns `(bare_name, concrete_method)`; the caller needs
+        `concrete_method`'s own *substituted* `params` to match the
+        call site's arguments against (`_prepare_call_for`), even on a
+        cache hit, so it is always rebuilt (cheap) rather than cached
+        itself -- only the lowered body is cached."""
+        key = (fn.name, tuple(_mangle_type(a) for a in type_args))
+        already_lowered = key in self._specialized
+        if already_lowered:
+            bare_name = self._specialized[key]
+        else:
+            bare_name = "{}__{}".format(fn.name, "_".join(_mangle_type(a) for a in type_args))
+            self._specialized[key] = bare_name
+        subst = dict(zip((g.name for g in fn.generics), type_args))
+        concrete_params = [t.Field(p.name, _substitute_type(p.type, subst), p.default) for p in fn.params]
+        concrete_method = t.Method(bare_name, fn.is_static, [], concrete_params,
+                                    _substitute_type(fn.return_type, subst), fn.attributes, fn.ast_node)
+        concrete_method.mutates_self = False
+        if not already_lowered:
+            self.module.functions.append(
+                self._lower_function_with_params(bare_name, concrete_method, concrete_params))
+        return bare_name, concrete_method
 
     def _check_lifecycle_attrs(self, name, method, param_irtypes, ret_ir, attrs):
         """`@constructor(prio)`/`@destructor(prio)` (attributes.md §6,
@@ -334,7 +412,7 @@ class Lower:
         entry = b.new_block("entry")
         b.set_block(entry)
 
-        fl = FnLower(self.program, b, ret_ir, err_ir)
+        fl = FnLower(self.program, b, ret_ir, err_ir, outer=self)
         addr_taken = _address_taken_vars(method.ast_node.body)
 
         flat_i = 0
@@ -381,9 +459,11 @@ class Lower:
 
 
 class FnLower:
-    def __init__(self, program, b, return_ir, err_ir=None):
+    def __init__(self, program, b, return_ir, err_ir=None, outer=None):
         self.program = program
         self.b = b
+        self.outer = outer    # the owning `Lower` (M9 self-host checkpoint: generic-call
+                               # monomorphization needs its module-wide specialization cache)
         self.return_ir = return_ir  # the ok arm's ir type when err_ir is set, else the plain return type
         self.err_ir = err_ir        # None unless this function itself returns T|E (ir.md §3, abi.md §3)
         self.mem = {}          # name -> (alloca_addr, kind)   kind: Struct | ir-type-str
@@ -1070,6 +1150,8 @@ class FnLower:
             return self._lower_binary(expr, expected)
         if isinstance(expr, ast.CallExpr):
             return self._lower_call(expr, expected)
+        if isinstance(expr, ast.GenericCallExpr):
+            return self._lower_generic_call(expr, expected)
         if isinstance(expr, ast.TryExpr):
             return self._lower_try(expr)
         if isinstance(expr, ast.CatchExpr):
@@ -1670,3 +1752,25 @@ class FnLower:
             raise LowerError("'{}': return type is not lowered in M5".format(bare_name))
         callee = ir.Global("fn", bare_name)
         return self.b.emit("call", None if ret_ir == "void" else ret_ir, [callee] + args, {"callee": bare_name})
+
+    def _lower_generic_call(self, expr, expected):
+        """`f<T1, T2>(args)` (M9 self-host checkpoint): monomorphizes
+        `f` for the explicit type arguments (there is no inference from
+        argument types in M9, matching what `sema.py`'s own
+        `_check_generic_call` already requires), then calls it exactly
+        like an ordinary direct call -- `_lower_direct_call_for`
+        already takes any `method`/`bare_name` pair generically (see
+        its own use for struct static methods), and `GenericCallExpr`
+        has the same `.args` shape `_prepare_call_for` reads."""
+        if not (isinstance(expr.callee, ast.PathExpr) and len(expr.callee.segments) == 1):
+            raise LowerError("a generic call's callee must be a single free-function name in M9")
+        name = expr.callee.segments[0]
+        fn = self.program.functions.get(name)
+        if fn is None or not isinstance(fn, t.Method) or not fn.generics:
+            raise LowerError("'{}' is not a declared generic function".format(name))
+        type_args = [_resolve_ast_type(self.program, a) for a in expr.type_args]
+        if len(type_args) != len(fn.generics):
+            raise LowerError("'{}' takes {} type argument(s), found {}".format(
+                name, len(fn.generics), len(type_args)))
+        bare_name, concrete_method = self.outer._specialize_generic_function(fn, type_args)
+        return self._lower_direct_call_for(concrete_method, bare_name, expr, expected)
