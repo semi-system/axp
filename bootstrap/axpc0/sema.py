@@ -59,7 +59,10 @@ DUPLICATE_NAME = "E0437"
 BAD_CALL_TARGET = "E0438"
 BOUND_NOT_SATISFIED = "E0439"
 DISCARDED_ERROR_UNION = "E0440"
-MISSING_ENUM_VALUE = "E0441"
+# E0441 (MISSING_ENUM_VALUE) retired 2026-12-19: an omitted integer-
+# enum "= N" now auto-increments (decided with the project owner)
+# instead of being a diagnosed error -- never reused for anything
+# else, so the code is free, not reassigned.
 TRY_IN_DEFER = "E0442"
 
 
@@ -244,29 +247,19 @@ class Sema:
             enum.generics = list(self._make_generic_scope(item.generics).values())
             if item.repr_type is not None:
                 enum.repr_type = self._resolve_type(item.repr_type, {})
+                # Auto-increment (2026-12-19, decided with the project
+                # owner): the first omitted "= N" is 0; each later
+                # omitted one continues from the previous variant's
+                # own value + 1, explicit or not -- an explicit "= N"
+                # always resets the counter to N + 1 for whatever
+                # comes after it, same as C/Rust-style enums.
+                next_value = 0
                 for v in item.variants:
                     if v.value is None:
-                        # syntax.md §4.3's own grammar makes "= expr"
-                        # optional syntactically, but neither it nor
-                        # any other spec document ever states an
-                        # auto-increment rule for the omitted case
-                        # (checked, not assumed) -- silently defaulting
-                        # to one would be inventing behavior the spec
-                        # never wrote down, not implementing it. A
-                        # clear diagnostic here, instead of a confusing
-                        # failure much later at `lower.py`'s own
-                        # lowering stage (constructing the variant, or
-                        # using it in `match`/`is`), is strictly
-                        # better either way this question is
-                        # eventually settled.
-                        self.diags.error(
-                            MISSING_ENUM_VALUE, _span_of(v),
-                            "integer enum variant '{}' has no '= N' value".format(v.name),
-                            "give it an explicit value, e.g. '{} = 0'; auto-increment is not specified "
-                            "anywhere in the spec".format(v.name))
-                        value = None
+                        value = next_value
                     else:
                         value = self._const_eval_int(v.value, {})
+                    next_value = (value + 1) if value is not None else next_value
                     enum.variants.append(t.EnumVariant(v.name, [], value))
             else:
                 seen = set()

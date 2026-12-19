@@ -1,0 +1,30 @@
+module run.enum_autoinc;
+
+// M6 (self-host pivot): integer-enum auto-increment, decided with the
+// project owner (checkpoint 28's own diagnostic -- added because no
+// spec document specified a rule -- retired now that one exists): the
+// first omitted "= N" is 0; each later omitted one continues from the
+// previous variant's own value + 1, explicit or not; an explicit
+// "= N" resets the counter to N + 1 for whatever comes after it.
+enum Color: int32 {
+    Red,
+    Green,
+    Blue,
+}
+
+enum Status: int32 {
+    Ok = 10,
+    Warn,
+    Err = 100,
+    Fatal,
+}
+
+function main(): int32 {
+    let $a = Color.Blue as int32;
+    let $b = Status.Warn as int32;
+    let $c = Status.Fatal as int32;
+    return $a + $b + $c;
+    // Color: Red=0, Green=1, Blue=2
+    // Status: Ok=10, Warn=11, Err=100, Fatal=101
+    // 2 + 11 + 101 = 114
+}
