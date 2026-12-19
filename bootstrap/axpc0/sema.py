@@ -124,6 +124,11 @@ class Program:
         # instance per distinct (struct, concrete type args) combination,
         # built on first use by `_specialize_struct` -- the same on-demand
         # style `lower.py`'s own generic-function monomorphization uses.
+        self._struct_specialization_origin = {}  # concrete.qualified_name -> (generic template, type_args)
+        # A concrete struct's own `.methods` is always empty (only its
+        # `fields` are substituted) -- `lower.py`'s own generic-method
+        # dispatch looks the template + type_args back up here, rather
+        # than `Struct` growing a new field just for this.
 
 
 class Sema:
@@ -1146,7 +1151,7 @@ class Sema:
             if not isinstance(recv_ty, t.ErrorType):
                 self.diags.error(UNKNOWN_METHOD, _span_of(expr), "'{}' has no method '{}'".format(t.display(recv_ty), field.name))
             return t.ErrorType("bad method call")
-        method = struct.methods.get(field.name)
+        method = struct.methods.get(field.name) or _substituted_struct_method(self.program, struct, field.name)
         if method is None:
             for bound in struct.bounds:
                 method = bound.methods.get(field.name)
@@ -1270,7 +1275,7 @@ class Sema:
             field = next((f for f in base.fields if f.name == "$" + expr.name), None)
             if field is not None:
                 return field.type
-            method = base.methods.get(expr.name)
+            method = base.methods.get(expr.name) or _substituted_struct_method(self.program, base, expr.name)
             if method is not None:
                 return t.FunctionPtr(tuple(p.type for p in method.params), method.return_type)
             for bound in base.bounds:
@@ -1526,7 +1531,30 @@ def _specialize_struct(program, struct, type_args):
     concrete.align_override = struct.align_override
     concrete.soa_align = struct.soa_align
     cache[key] = concrete
+    program._struct_specialization_origin[mangled] = (struct, type_args)
     return concrete
+
+
+def _substituted_struct_method(program, struct, method_name):
+    """A concrete generic-struct specialization's own method (M9 self-
+    host checkpoint, generic struct methods -- checkpoint 25's own
+    carry-forward), substituted the same way `_specialize_struct`
+    substitutes fields -- `struct.methods` itself is always empty on
+    one of these, only its fields are. Returns `None` if `struct` is
+    not a specialization at all, or its template has no such method."""
+    origin = program._struct_specialization_origin.get(struct.qualified_name)
+    if origin is None:
+        return None
+    template, type_args = origin
+    method = template.methods.get(method_name)
+    if method is None:
+        return None
+    subst = dict(zip((g.name for g in template.generics), type_args))
+    params = [t.Field(p.name, _substitute(p.type, subst), p.default) for p in method.params]
+    sub_method = t.Method(method.name, method.is_static, [], params,
+                           _substitute(method.return_type, subst), method.attributes, method.ast_node)
+    sub_method.mutates_self = method.mutates_self
+    return sub_method
 
 
 def _pattern_variant_names(pattern):

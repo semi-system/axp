@@ -58,6 +58,9 @@ Last updated: 2026-12-19 (self-host pivot, M6 checkpoint 25: generic structs mer
   25. generic structs (the project owner's pick between the two) -- the first self-host checkpoint since
       16 that needed `sema.py` itself, not just `lower.py`: its own type resolver ignored a generic
       struct's type arguments entirely until now
+  26. generic struct methods -- checkpoint 25's own carry-forward, picked up right away: a method's
+      params/return substituted in both `sema.py` (type-checking) and `lower.py` (lowering), the method
+      body itself needing none at all
   See the M6 checklist below for what's next. The transcendental `std.math`
   functions, vDSO and the formal benchmark are carried forward, deprioritized by the pivot above.
 - **Target:** x86_64. The arm64 track is not started; it waits for x86_64 M9.
@@ -1504,6 +1507,42 @@ types.
       *inference* (still none anywhere in this file, matching checkpoint 20's own free-function scope)
 - [x] CI green on `main` for this checkpoint (merge commit `4667009`)
 
+### M6, checkpoint 26: generic struct methods (self-host pivot, step 10; checkpoint 25's own carry-forward)
+PLAN §4.4b / AXP-core. Checkpoint 25 scoped generic structs to fields only, leaving every concrete
+specialization's own `.methods` empty on purpose; this picks that up, both in `sema.py` (type-checking)
+and `lower.py` (lowering), substituting a method's params/return the same way fields were already
+substituted.
+- [x] `sema.py`: `program._struct_specialization_origin` (new, alongside `_struct_specializations`,
+      populated by the same `_specialize_struct` call) maps a concrete struct's `qualified_name` back
+      to `(template, type_args)` -- not a new field on `Struct` itself, since only `_specialize_struct`
+      and this checkpoint's own lookups ever need it. `_substituted_struct_method` builds a
+      *substituted* `Method` on demand from the template; `_check_method_call`/`_check_field` both try
+      it as a fallback when `struct.methods.get(name)` comes back empty -- without this, `$a.set(99)`'s
+      own argument against `param.type == T` (an unsubstituted `TypeVar`) would check against the wrong
+      type entirely, not just fail to find the method
+- [x] `lower.py`: `Lower._specialize_struct_method(concrete, method_name)` mirrors `_specialize_generic_
+      function`'s own cache-by-key, lower-on-first-use style, but for a struct's method instead of a
+      free function -- looks up the same `(template, type_args)` origin `sema.py` already resolved,
+      substitutes params/return, and lowers through the *existing* `_lower_method`/
+      `_lower_function_with_params` unchanged (static vs. instance, same split checkpoint 17 already
+      has). `_lower_method_call` tries it when `struct.methods.get(field.name)` is empty; `_emit_method_
+      call` (new, factored out of `_lower_method_call`'s own tail) is the one piece both the ordinary
+      and the generic-struct path share from there on
+- [x] The method *body* itself needed zero substitution at all -- `$self.value` inside `Box<T>.get()`
+      already resolves through the concrete struct's own (already-substituted) field, the exact same
+      `_resolve_base`/`FieldExpr` path checkpoint 17's struct methods always used; `$self` itself binds
+      to `*concrete` (a pointer to the *specialized* struct) via `_lower_method`'s existing pointer-
+      parameter mechanism, unchanged
+- [x] `tests/run/generic_method.axp` (exit 99): `Box<int32>.set($v)` (mutating) and `.get()` (reading),
+      both specialized from the same generic template. Checked via the interpreter, both codegen tiers,
+      and the full suite (40/40 fixtures, all four `--regalloc-limit` values)
+- [ ] **Carry-forwards:** a *static* generic method called with explicit instantiation syntax (e.g.
+      `Box<int32>.make(5)` -- `_lower_static_method_call`/`_check_call`'s own struct-static-method path
+      were not touched this checkpoint, only the instance-method path `$x.method()` goes through);
+      everything else generic structs already carried forward unchanged (methods on a generic struct
+      with its own further generic parameters, type-argument inference)
+- [ ] CI green on `main` for this checkpoint (not yet pushed/merged)
+
 ## Next steps
 1. ~~Push `m5/isel-regalloc`, confirm CI is green, merge to `main`.~~ Done (merge commit `b51ee92`, CI
    green on `main`).
@@ -1573,19 +1612,21 @@ types.
 26. **Asked the project owner how to prioritize between the two items that needed a real design pass;
     chose generic structs/methods.** ~~M6 checkpoint 25: generic structs (fields, not methods yet).~~
     Done (merge commit `4667009`, CI green on `main`).
-27. Next: closures used as anything beyond an immediately-invoked literal (still needs its own design
-    pass -- function values, since `load_into` explicitly rejects `ir.Global` today, and indirect
-    calls, since `_emit_call` only ever resolves a compile-time-known symbol name, confirmed by reading
-    both), and generic *methods* on a generic struct (checkpoint 25's own carry-forward -- only fields
-    are substituted so far). Meanwhile, smaller well-scoped AXP-core gaps that don't need a design
-    pass: slicing syntax (`arr[a..b]`) and a slice-typed parameter/return (both checkpoint 22's own
-    carry-forwards), a nested/literal sub-pattern inside a field-binding `CtorPattern` and `is` with a
-    field-binding pattern (both checkpoint 23's own carry-forwards), `try` inside a `defer`/`errdefer`
-    body (checkpoint 18's own carry-forward -- syntax.md §6.7 makes it an error, not diagnosed yet),
-    auto-incrementing enum variants with no explicit `= N` (checkpoint 19's own carry-forward), bounds
-    checking on array/slice indexing (checkpoint 21's own carry-forward), the transcendental `std.math`
-    functions, vDSO `clock_gettime`, and the formal `10^8`-allocation benchmark all stay carried
-    forward until self-host lands.
+27. ~~M6 checkpoint 26: generic struct methods.~~ Lowering done and fixture green locally (interpreter,
+    both codegen tiers, full suite); not yet pushed/merged.
+28. Next: closures used as anything beyond an immediately-invoked literal -- still the one remaining
+    item that needs its own design pass (function values, since `load_into` explicitly rejects
+    `ir.Global` today, and indirect calls, since `_emit_call` only ever resolves a compile-time-known
+    symbol name, confirmed by reading both). Meanwhile, smaller well-scoped AXP-core gaps that don't
+    need a design pass: a static generic method called with explicit instantiation (checkpoint 26's
+    own carry-forward), slicing syntax (`arr[a..b]`) and a slice-typed parameter/return (both
+    checkpoint 22's own carry-forwards), a nested/literal sub-pattern inside a field-binding
+    `CtorPattern` and `is` with a field-binding pattern (both checkpoint 23's own carry-forwards), `try`
+    inside a `defer`/`errdefer` body (checkpoint 18's own carry-forward -- syntax.md §6.7 makes it an
+    error, not diagnosed yet), auto-incrementing enum variants with no explicit `= N` (checkpoint 19's
+    own carry-forward), bounds checking on array/slice indexing (checkpoint 21's own carry-forward),
+    the transcendental `std.math` functions, vDSO `clock_gettime`, and the formal `10^8`-allocation
+    benchmark all stay carried forward until self-host lands.
 
 ## Environment notes
 - **Development machine:** Windows 10 IoT Enterprise LTSC 2021.
@@ -1720,6 +1761,8 @@ types.
 | 2026-12-19 | Asked the project owner to choose between generic structs and closures (both needed a design pass, not a guess) rather than picking unilaterally, given both changes reach outside `lower.py` into shared infrastructure (`sema.py`'s type resolver; the ABI-level call mechanism) where a wrong guess has a wider blast radius than any checkpoint since 17. Generic structs was chosen | PROGRESS.md |
 | 2026-12-19 | `program._struct_specializations` (checkpoint 25) is a cache shared by *reference* between `sema.py` (which builds it during type-checking) and `lower.py` (which only ever reads it) -- not two independent caches kept in sync, and not a `lower.py` reimplementation of `sema.py`'s own `_specialize_struct` -- because by the time `lower.py` runs, every generic-struct instantiation the program could possibly use has already been resolved and cached once during `sema.py`'s own pass 5, making a second build-and-cache in `lower.py` pure duplicated risk for no benefit | sema.py, lower.py |
 | 2026-12-19 | `_specialize_struct` (checkpoint 25) substitutes only a generic struct's `fields`, leaving `concrete.methods` empty even when the generic template has some -- generic *methods* on a generic struct are carried forward as their own, separate piece, not attempted speculatively alongside the fields-only case this checkpoint's own fixture actually needed | sema.py |
+| 2026-12-19 | `program._struct_specialization_origin` (checkpoint 26) is a new dict on `Program`, not a new field on `Struct` itself -- `Struct.__slots__` would need every other place that constructs a plain (non-generic) `Struct` to also supply it, for a lookup only `_specialize_struct`'s own callers (and this checkpoint's method fallback) ever need | sema.py |
+| 2026-12-19 | `sema.py`'s own method-lookup fallback (`_substituted_struct_method`, checkpoint 26) was necessary, not optional, even though `lower.py` has its own parallel `_specialize_struct_method` -- without it, a generic method's *unsubstituted* `param.type` (a bare `TypeVar`) would drive argument type-checking and the call's own result type, silently producing the wrong type for perfectly valid code, not just a missing-method error | sema.py |
 
 ## Bugs found and fixed while writing M5 (kept here as a record, not in code comments, per RULE §9)
 - **`regalloc.py`'s two register pools silently shared physical registers without the allocator knowing

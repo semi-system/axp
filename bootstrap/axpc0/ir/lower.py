@@ -309,6 +309,49 @@ class Lower:
                 self._lower_function_with_params(bare_name, concrete_method, concrete_params))
         return bare_name, concrete_method
 
+    def _specialize_struct_method(self, concrete, method_name):
+        """A method on `concrete`'s own generic template, specialized
+        for the exact type arguments that produced `concrete` (M9
+        self-host checkpoint, generic struct methods -- checkpoint
+        25's own carry-forward). `_specialize_struct` (`sema.py`) only
+        ever substitutes a generic struct's *fields*, leaving every
+        concrete instantiation's own `.methods` empty on purpose; the
+        template + type args that produced it are looked up from
+        `sema.py`'s own `_struct_specialization_origin` (populated at
+        the same time as the field substitution, during type-
+        checking) rather than `Struct` growing a new field just for
+        this. Returns `(bare_name, concrete_method, is_static)`, or
+        `None` if `concrete` is not a specialization at all, or its
+        template has no such method -- the caller then falls back to
+        the ordinary (non-generic) struct-method-call error path."""
+        origin = self.program._struct_specialization_origin.get(concrete.qualified_name)
+        if origin is None:
+            return None
+        template, type_args = origin
+        method = template.methods.get(method_name)
+        if method is None:
+            return None
+        key = ("struct_method", concrete.qualified_name, method_name)
+        already_lowered = key in self._specialized
+        if already_lowered:
+            bare_name = self._specialized[key]
+        else:
+            bare_name = "{}__{}".format(concrete.qualified_name, method_name)
+            self._specialized[key] = bare_name
+        subst = dict(zip((g.name for g in template.generics), type_args))
+        concrete_params = [t.Field(p.name, _substitute_type(p.type, subst), p.default) for p in method.params]
+        concrete_return = _substitute_type(method.return_type, subst)
+        body_method = t.Method(bare_name, method.is_static, [], concrete_params, concrete_return,
+                                method.attributes, method.ast_node)
+        body_method.mutates_self = method.mutates_self
+        if not already_lowered:
+            if method.is_static:
+                lowered = self._lower_function_with_params(bare_name, body_method, concrete_params)
+            else:
+                lowered = self._lower_method(bare_name, concrete, body_method)
+            self.module.functions.append(lowered)
+        return bare_name, body_method, method.is_static
+
     def _check_lifecycle_attrs(self, name, method, param_irtypes, ret_ir, attrs):
         """`@constructor(prio)`/`@destructor(prio)` (attributes.md §6,
         PLAN §4.6's `_start` step 5/7): records the priority directly
@@ -1894,6 +1937,18 @@ class FnLower:
         struct = kind
         method = struct.methods.get(field.name)
         if method is None:
+            # A concrete generic-struct specialization (checkpoint 25)
+            # always has an empty `.methods` -- only its fields are
+            # substituted -- so its own method is specialized on
+            # demand from the generic template instead (checkpoint
+            # 25's own carry-forward, picked up here).
+            found = self.outer._specialize_struct_method(struct, field.name)
+            if found is not None:
+                bare_name, method, is_static = found
+                if is_static:
+                    raise LowerError("'{}' is a static method, not an instance method, on '{}'".format(
+                        field.name, struct.qualified_name))
+                return self._emit_method_call(bare_name, method, recv_addr, expr)
             for bound in struct.bounds:
                 method = bound.methods.get(field.name)
                 if method is not None:
@@ -1906,6 +1961,15 @@ class FnLower:
             raise LowerError("'{}' has no lowered instance method '{}'".format(
                 struct.qualified_name, field.name))
         bare_name = _method_ir_name(struct, field.name)
+        return self._emit_method_call(bare_name, method, recv_addr, expr)
+
+    def _emit_method_call(self, bare_name, method, recv_addr, expr):
+        """Shared tail of `_lower_method_call`'s two instance-method
+        paths (an ordinary struct's own method, and checkpoint 25's
+        generic-struct one specialized on demand) -- both already have
+        `(bare_name, method, recv_addr)` by the time they get here, so
+        the rest (error-union rejection, argument preparation, and
+        the `call` itself) is identical."""
         if isinstance(method.return_type, t.ErrorUnion):
             raise LowerError(
                 "'{}' returns 'T|E' and must be called through 'try'/'catch', not directly".format(bare_name))

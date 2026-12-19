@@ -1,0 +1,32 @@
+module run.generic_method;
+
+// M6 (self-host pivot): generic struct methods -- checkpoint 25's own
+// carry-forward (that checkpoint substituted only a generic struct's
+// fields; a concrete specialization's own `.methods` was always
+// empty). `$b.method(args)` on one is specialized on demand from the
+// generic template (`sema.py`'s own `_struct_specialization_origin`,
+// populated alongside the field substitution): `_substituted_struct_
+// method` for type-checking, `Lower._specialize_struct_method` for
+// lowering, both substituting the method's params/return the same
+// way the fields already were. The method body itself needs no
+// substitution at all -- `$self.value` already resolves through the
+// concrete struct's own (already-substituted) field, the exact same
+// way checkpoint 17's struct methods always have.
+struct Box<T> {
+    $value: T;
+
+    function get(): T {
+        return $self.value;
+    }
+
+    function set($v: T) {
+        $self.value = $v;
+    }
+}
+
+function main(): int32 {
+    var $a: Box<int32> = Box<int32>(10);
+    $a.set(99);
+    let $r = $a.get();
+    return $r;
+}
