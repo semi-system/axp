@@ -5,6 +5,8 @@ struct Cyclic { $self_field: Cyclic; }
 
 enum Shape2 { Circle($r: float), Rect($w: float, $h: float), Empty }
 
+enum BadCounter: int32 { A = 1, B }
+
 function describe($s: Shape2): string {
     return match $s {
         Circle($r) => "circle",

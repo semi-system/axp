@@ -59,6 +59,7 @@ DUPLICATE_NAME = "E0437"
 BAD_CALL_TARGET = "E0438"
 BOUND_NOT_SATISFIED = "E0439"
 DISCARDED_ERROR_UNION = "E0440"
+MISSING_ENUM_VALUE = "E0441"
 
 
 def _span_of(node):
@@ -241,7 +242,28 @@ class Sema:
             if item.repr_type is not None:
                 enum.repr_type = self._resolve_type(item.repr_type, {})
                 for v in item.variants:
-                    value = self._const_eval_int(v.value, {}) if v.value is not None else None
+                    if v.value is None:
+                        # syntax.md §4.3's own grammar makes "= expr"
+                        # optional syntactically, but neither it nor
+                        # any other spec document ever states an
+                        # auto-increment rule for the omitted case
+                        # (checked, not assumed) -- silently defaulting
+                        # to one would be inventing behavior the spec
+                        # never wrote down, not implementing it. A
+                        # clear diagnostic here, instead of a confusing
+                        # failure much later at `lower.py`'s own
+                        # lowering stage (constructing the variant, or
+                        # using it in `match`/`is`), is strictly
+                        # better either way this question is
+                        # eventually settled.
+                        self.diags.error(
+                            MISSING_ENUM_VALUE, _span_of(v),
+                            "integer enum variant '{}' has no '= N' value".format(v.name),
+                            "give it an explicit value, e.g. '{} = 0'; auto-increment is not specified "
+                            "anywhere in the spec".format(v.name))
+                        value = None
+                    else:
+                        value = self._const_eval_int(v.value, {})
                     enum.variants.append(t.EnumVariant(v.name, [], value))
             else:
                 seen = set()
