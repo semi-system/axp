@@ -4,7 +4,10 @@ tests/sema/type_errors.axp:8:33: error: E0441: integer enum variant 'B' has no '
 tests/sema/type_errors.axp:11:12: error: E0426: match is not exhaustive; missing: Empty
 tests/sema/type_errors.axp:17:18: error: E0404: the error type is 24 bytes; an error union's error type must fit in 8 bytes
   fix-it: use an enum error, a pointer, or a narrower integer type
-tests/sema/type_errors.axp:22:5: error: E0402: '$y' is not declared
-tests/sema/type_errors.axp:22:10: error: E0402: '$x' is not declared
-tests/sema/type_errors.axp:23:19: error: E0420: expected 'int64', found 'string'
-tests/sema/type_errors.axp:24:14: error: E0421: expected 2 argument(s), found 3
+tests/sema/type_errors.axp:19:28: error: E0404: the error type is 24 bytes; an error union's error type must fit in 8 bytes
+  fix-it: use an enum error, a pointer, or a narrower integer type
+tests/sema/type_errors.axp:20:22: error: E0442: 'try' is not allowed inside a 'defer'/'errdefer' body
+tests/sema/type_errors.axp:27:5: error: E0402: '$y' is not declared
+tests/sema/type_errors.axp:27:10: error: E0402: '$x' is not declared
+tests/sema/type_errors.axp:28:19: error: E0420: expected 'int64', found 'string'
+tests/sema/type_errors.axp:29:14: error: E0421: expected 2 argument(s), found 3

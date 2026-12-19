@@ -60,6 +60,7 @@ BAD_CALL_TARGET = "E0438"
 BOUND_NOT_SATISFIED = "E0439"
 DISCARDED_ERROR_UNION = "E0440"
 MISSING_ENUM_VALUE = "E0441"
+TRY_IN_DEFER = "E0442"
 
 
 def _span_of(node):
@@ -106,6 +107,8 @@ class FnContext:
         self.self_mutates = self_mutates  # whether $self is a mutable reference in this context
         self.loop_labels = []              # stack of (label_or_None,)
         self.generic_scope = {}            # name -> TypeVar, active generics in this function
+        self.in_defer_depth = 0            # > 0 while checking a defer/errdefer body (syntax.md §6.7:
+                                            # "try is an error inside a defer/errdefer body")
 
 
 class Program:
@@ -662,10 +665,12 @@ class Sema:
             elif not ctx.loop_labels:
                 self.diags.error(BAD_BREAK_CONTINUE, _span_of(stmt), "not inside a loop")
         elif isinstance(stmt, ast.DeferStmt):
+            ctx.in_defer_depth += 1
             if isinstance(stmt.body, ast.Block):
                 self._check_block(stmt.body, scope, ctx)
             else:
                 self._check_expr(stmt.body.expr, scope, ctx)
+            ctx.in_defer_depth -= 1
         elif isinstance(stmt, ast.UsingStmt):
             self._check_expr(stmt.target, scope, ctx)
             self._check_block(stmt.body, scope, ctx)
@@ -835,6 +840,15 @@ class Sema:
         if isinstance(expr, ast.UnaryExpr):
             return self._check_unary(expr, scope, ctx)
         if isinstance(expr, ast.TryExpr):
+            if ctx.in_defer_depth > 0:
+                # syntax.md §6.7: "try is an error inside a defer/
+                # errdefer body" -- a defer's own cleanup already runs
+                # during unwinding (including an error unwind, for
+                # errdefer), so a `try` inside one would need to
+                # itself propagate an error out of a scope that is
+                # already in the middle of exiting through one.
+                self.diags.error(TRY_IN_DEFER, _span_of(expr), "'try' is not allowed inside a "
+                                  "'defer'/'errdefer' body")
             inner = self._check_expr(expr.operand, scope, ctx)
             if not isinstance(inner, t.ErrorUnion):
                 if not isinstance(inner, t.ErrorType):
