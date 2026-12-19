@@ -1,0 +1,27 @@
+module run.slices;
+
+// M6 (self-host pivot): slices ('[]T') -- a 16-byte {ptr, len} value
+// (layout.py's own spec), address-backed in `self.mem` exactly like a
+// fixed array or struct local already is. `alloc_slice<T>($n)`
+// (memory.md §1) heap-allocates the data and stores {ptr, n}; `.len`
+// reads the second word; indexing loads the data pointer first, then
+// reuses the exact same dynamic-`gep` machinery checkpoint 21's fixed
+// arrays already completed. A fixed array's own `.len` is a plain
+// compile-time constant, no runtime storage at all, checked here too.
+function main(): int32 {
+    var $s: []int32 = alloc_slice<int32>(4);
+    var $i: int32 = 0;
+    while $i < 4 {
+        $s[$i] = ($i + 1) * 10;
+        $i += 1;
+    }
+    var $sum: int32 = 0;
+    $i = 0;
+    while $i < $s.len as int32 {
+        $sum += $s[$i];
+        $i += 1;
+    }
+    let $a: [3]int32 = [1, 2, 3];
+    return $sum + ($a.len as int32);
+    // sum = 10+20+30+40 = 100; a.len = 3; total = 103
+}
