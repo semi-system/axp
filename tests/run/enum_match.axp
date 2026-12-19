@@ -1,0 +1,47 @@
+module run.enum_match;
+
+// M6 (self-host pivot): integer enums + `match`/`is` (PLAN §4.4b,
+// AXP-core). Scoped to a fieldless *integer* enum scrutinee only --
+// `ir_scalar_type` treats it as an ordinary `i32` (layout.py's own
+// `EnumLayout` already short-circuits an integer enum to a bare
+// `repr_type`-sized value, no tag+payload struct at all), so every
+// existing scalar-typed code path (parameters, locals, comparisons)
+// handles it for free. A payload enum, field-binding patterns
+// (`Variant($x)`), and plain-integer/literal-pattern scrutinees are
+// carried forward.
+enum Color: int32 {
+    Red = 1,
+    Green = 2,
+    Blue = 3,
+}
+
+function weight($c: Color): int32 {
+    return match $c {
+        Color.Red => 10 as int32,
+        Color.Green | Color.Blue => 20 as int32,
+        else => -1 as int32,
+    };
+}
+
+function describe($c: Color) {
+    match $c {
+        Color.Red => {
+            return;
+        },
+        else => {
+            return;
+        },
+    }
+}
+
+function main(): int32 {
+    let $a = weight(Color.Red);      // 10
+    let $b = weight(Color.Green);    // 20
+    let $c = weight(Color.Blue);     // 20
+    let $is_red = Color.Red is Color.Red;        // true
+    let $is_blue_red = Color.Blue is Color.Red;  // false
+    describe(Color.Red);             // exercises the Block-arm/else path (no value produced)
+    describe(Color.Green);
+    return $a + $b + $c + ($is_red as int32) * 100 - ($is_blue_red as int32) * 100;
+    // 10+20+20 + 100 - 0 = 150
+}

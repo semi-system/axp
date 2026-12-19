@@ -41,8 +41,10 @@ Last updated: 2026-12-19 (self-host pivot, M6 checkpoint 18: errdefer merged, CI
       pivot's first step
   18. `errdefer` (an error-only-exit cleanup frame) -- plus a real pre-existing bug fix found along the
       way: `try`'s own error-propagation path never ran any cleanup at all, not just `errdefer`
-  See the M6 checklist below for what's next (`using`, then the larger self-host-blocking frontend gaps
-  -- enum+match, interfaces, generics codegen, slices). The transcendental `std.math`
+  19. integer enums (fieldless, explicit `repr_type`) + `match`/`is` over them -- payload (tagged-union)
+      enums stay carried forward, a much larger piece of their own
+  See the M6 checklist below for what's next (interfaces, generics codegen, slices, payload enums). The
+  transcendental `std.math`
   functions, vDSO and the formal benchmark are carried forward, deprioritized by the pivot above.
 - **Target:** x86_64. The arm64 track is not started; it waits for x86_64 M9.
 - **Branch:** `main` (`m5/isel-regalloc` merged `--no-ff`, CI green); this round is on `m6/runtime`.
@@ -1188,6 +1190,55 @@ subtly, never threaded "is this exit an error exit" through `_emit_cleanup` at a
       awareness that a `try` inside it is invalid
 - [x] CI green on `main` for this checkpoint (merge commit `b817b82`)
 
+### M6, checkpoint 19: integer enums + `match`/`is` (self-host pivot, step 3)
+PLAN §4.4b / AXP-core: `enum Color: int32 { Red = 1, ... }` (a fieldless, explicitly-reprensented
+integer enum -- `types.Enum.is_integer_enum`), plus `match`/`is` over it. `sema.py` already fully
+type-checked both (exhaustiveness via `_check_match`, pattern typing via `_check_pattern`); `lower.py`
+had zero enum/match/is support at all (its own module docstring listed both as out of scope since M3).
+Scoped deliberately narrow, the same risk-ordering `std.math` already used: a *payload* enum (tagged
+union, `EnumVariant.fields`) needs real tag+payload construction and match-arm field binding, a much
+larger piece carried forward; an integer enum needs none of that, since `layout.py`'s own `_enum_layout`
+already short-circuits it to a bare `repr_type`-sized value with no tag/payload at all.
+- [x] `ir_scalar_type` now returns an integer enum's `repr_type`'s own scalar IR type (`i8`/`i16`/
+      `i32`/`i64`) instead of `None` -- the one change that makes every *existing* scalar-typed code
+      path (function parameters, locals, `addr_taken`, comparisons) handle an integer enum for free,
+      with no new dispatch needed anywhere else in the file for the common "just pass it around" case.
+      A payload enum still correctly returns `None` (untouched, goes through `_resolve_base`/`mem`)
+- [x] `EnumName.Variant` as a bare value (`_lower_enum_value`): an integer enum's variant lowers to a
+      plain `ir.Const`, the same shape an ordinary int literal already produces -- exactly like the
+      existing single-segment named-`const` `PathExpr` branch right above it, just keyed on a 2-segment
+      path and `self.program.enums` instead of `self.program.consts`
+- [x] `_resolve_enum_pattern_value`/`_collect_pattern_values`: shared helpers `match` and `is` both use
+      to learn a pattern's enum type and the set of tag values it matches (`None` for a `Wildcard`/
+      `BindPattern`, meaning "matches unconditionally") -- found by searching through an `OrPattern`'s
+      own alternatives, since lower.py has no general type-of-expression pass to lean on instead (same
+      reason `_classify_return_arm` exists). A `CtorPattern` that binds fields (`Variant($x)`) raises a
+      clear `LowerError`, not a silent miscompile, same as an unassigned (auto-increment) variant's value
+- [x] `_lower_match`: each non-`else`, non-wildcard arm becomes one `icmp.eq`-chain (`or`-ed together for
+      an `OrPattern`'s several variants) guarding its own body block, chained exactly like `_lower_if`'s
+      own `then`/`else` recursion. `sema.py`'s own exhaustiveness check (`_check_match`) already
+      guarantees every variant is covered when there is no `else` arm, so the dead fallthrough after the
+      last arm ends in a real `unreachable` terminator, not an assumption. A value-producing `match`
+      (`expected is not None`) requires every arm to actually produce one, enforced the same way
+      `catch { }` already enforces it on its own block-bodied arm
+- [x] `_lower_is`: `$x is Enum.A | Enum.B` is the exact same `icmp.eq`-chain as one `match` arm,
+      standalone, returning the `i8` condition directly
+- [x] `tests/run/enum_match.axp` (exit 150): `weight()` -- a value-producing `match` with a single-
+      variant arm, an `OrPattern` arm, and an `else` arm; `describe()` -- a void-producing `match` whose
+      arms are `Block`s (the statement-style use); two `is` expressions, one true and one false. Checked
+      via the interpreter, both codegen tiers, and the full suite (33/33 fixtures, all four
+      `--regalloc-limit` values)
+- [ ] **Carry-forwards:** payload (tagged-union) enums entirely -- construction with field args, `match`
+      field-binding patterns, `@error_of(Enum)` error-set embedding (types.md §7.3); auto-incrementing
+      enum variants with no explicit `= N` (sema.py's own `EnumVariant.value` is simply `None` for one
+      today -- a pre-existing gap, not introduced here, now surfaced with a clear `LowerError` instead of
+      a silent crash); `LiteralPattern`/`RangePattern` over a plain (non-enum) integer scrutinee (no
+      general type-of-expression pass to resolve the scrutinee's width from); an unsigned-`repr_type`
+      integer enum used in a signed-sensitive op (`<`/`>`/`/`) -- `_is_unsigned`'s own `isinstance(...,
+      t.Primitive)` check does not see through an `Enum`, equality/`match`/`is` are unaffected since they
+      never consult signedness, but this stays a latent gap for anything that would need it later
+- [ ] CI green on `main` for this checkpoint (not yet pushed/merged)
+
 ## Next steps
 1. ~~Push `m5/isel-regalloc`, confirm CI is green, merge to `main`.~~ Done (merge commit `b51ee92`, CI
    green on `main`).
@@ -1226,14 +1277,20 @@ subtly, never threaded "is this exit an error exit" through `_emit_cleanup` at a
     `099fcb1`, CI green on `main`).
 17. ~~M6 checkpoint 18: `errdefer` (and the `try`-cleanup bug fix).~~ Done (merge commit `b817b82`, CI
     green on `main`).
-18. Next, in the order decided with the project owner: `using` (the rest of M6's own self-host-relevant
-    gaps -- it needs a real `Allocator` abstraction first, carried forward since checkpoint 10), then
-    enum + `match`/`is`, then interfaces (real dispatch, not just the clear-error rejection checkpoint 17
-    added), then generics in codegen (monomorphization currently only bound-checks, per the M2 note),
-    then arrays/slices. Closures after that. `using { }`'s own Allocator-swap semantics, `try` inside a
-    `defer`/`errdefer` body (checkpoint 18's own carry-forward -- syntax.md §6.7 makes it an error, not
-    diagnosed yet), the transcendental `std.math` functions, vDSO `clock_gettime`, and the formal
-    `10^8`-allocation benchmark all stay carried forward until self-host lands.
+18. M6 checkpoint 19: integer enums + `match`/`is`, lowering done and fixture green locally (interpreter,
+    both codegen tiers, full suite); not yet pushed/merged.
+19. **`using` confirmed blocked, not just carried forward:** memory.md §26 specs `Allocator`/`Arena` as
+    real *interfaces* (`alloc($size, $align): *void`, `free`, `reset`/`release`), so `using $alloc { }`
+    needs real interface dispatch to exist first -- exactly the item checkpoint 17 already deferred as
+    "its own, larger self-host-blocking item". It cannot be done out of the order below.
+20. Next, in the order decided with the project owner: interfaces (real dispatch, not just the clear-
+    error rejection checkpoint 17 added), then generics in codegen (monomorphization currently only
+    bound-checks, per the M2 note), then arrays/slices, then `using` (now unblocked by interfaces) and
+    payload (tagged-union) enums. Closures after that. `try` inside a `defer`/`errdefer` body
+    (checkpoint 18's own carry-forward -- syntax.md §6.7 makes it an error, not diagnosed yet),
+    auto-incrementing enum variants with no explicit `= N` (checkpoint 19's own carry-forward), the
+    transcendental `std.math` functions, vDSO `clock_gettime`, and the formal `10^8`-allocation
+    benchmark all stay carried forward until self-host lands.
 
 ## Environment notes
 - **Development machine:** Windows 10 IoT Enterprise LTSC 2021.
@@ -1349,6 +1406,9 @@ subtly, never threaded "is this exit an error exit" through `_emit_cleanup` at a
 | 2026-12-19 | Struct methods (checkpoint 17) always pass `$self` by pointer (`*Struct`), never by value, regardless of `method.mutates_self` -- uniform with how an ordinary `*T` parameter already works for both reading and writing fields (`struct_ptr.axp`'s own pre-existing pattern), so no special-casing is needed for a mutating vs. a non-mutating method at the lowering stage | lower.py |
 | 2026-12-19 | `errdefer` (checkpoint 18) is threaded through `_emit_cleanup` as a single `is_err_exit` boolean the caller passes in, not a second parallel cleanup stack -- every exit site already knew statically whether it was an error exit (`_classify_return_arm`'s own "ok"/"err" split, or `_lower_try`'s dedicated `err_block`), so no new bookkeeping was needed beyond passing that fact one level down | lower.py |
 | 2026-12-19 | Fixing `_lower_try`'s missing-cleanup bug was done in the same checkpoint as `errdefer`, not split into its own, because the fix is one `_emit_cleanup` call reusing machinery `errdefer` itself needed anyway, and no fixture could have exercised the bug in isolation without first having `errdefer` (or a `defer`+`try` combination) to prove it with | lower.py, PROGRESS.md |
+| 2026-12-19 | Checkpoint 19 scopes `match`/`is` (and enums generally) to a fieldless *integer* enum only -- the same risk-ordering `std.math` already used (simple, zero-ambiguity instructions before a genuinely larger piece) -- because a payload (tagged-union) enum needs real tag+payload construction and match-arm field binding, while an integer enum needs none of that at all: `layout.py`'s own `_enum_layout` already short-circuits it to a bare `repr_type`-sized value | layout.py, lower.py, PLAN §4.4b |
+| 2026-12-19 | `ir_scalar_type` treating an integer enum as its own `repr_type`'s scalar IR type (checkpoint 19) was chosen over adding enum-specific branches throughout `lower.py` -- every existing scalar-typed code path (parameters, locals, `addr_taken`, comparisons) then handles an integer enum for free, with zero new dispatch needed anywhere outside the handful of genuinely new constructs (`EnumName.Variant` as a value, `match`, `is`) | lower.py |
+| 2026-12-19 | `using` is confirmed *blocked on interface dispatch*, not just lower-priority -- memory.md §26 specs `Allocator`/`Arena` as real interfaces, so it cannot be attempted before checkpoint 17's own deferred "larger self-host-blocking item" (real interface dispatch) exists; the "Next steps" ordering was updated to put interfaces ahead of it for this reason, not just by the project owner's original list order | memory.md §26, PROGRESS.md |
 
 ## Bugs found and fixed while writing M5 (kept here as a record, not in code comments, per RULE §9)
 - **`regalloc.py`'s two register pools silently shared physical registers without the allocator knowing
