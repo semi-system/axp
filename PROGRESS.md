@@ -11,10 +11,10 @@ Last updated: 2026-12-19 (self-host pivot, M6 checkpoint 30: optional pointers m
   enum + `match`, interfaces (dispatch), generics (codegen), closures, arrays/slices -- plus `using`/
   `errdefer`. Decided with the project owner; see the decision log below.
 - **Active milestone:** M6 — runtime + core std (Context, `r14` cold path, VM arena, `using`/`temp`/
-  `defer`, panic, `static`, constructors, debug allocator). M0 through M5 are done and merged. Sixteen
-  M6 checkpoints are done -- see the checkpoint sections below for each one's own detail, hand-
-  verification (`strace`/`objdump` throughout) and carry-forwards. A 17th checkpoint, struct methods, is
-  the self-host pivot's first step (below):
+  `defer`, panic, `static`, constructors, debug allocator). M0 through M5 are done and merged. Thirty M6
+  checkpoints are done -- the first 16 are M6's own original checklist; checkpoints 17-30 are the self-
+  host pivot (struct methods through optional pointers) -- see the checkpoint sections below for each
+  one's own detail, hand-verification (`strace`/`objdump` throughout) and carry-forwards:
   1. `static` module-level globals (a real third ELF `PT_LOAD`/`.data`/`.bss` segment)
   2. Context (`r15`)/`r14`'s lazy-commit bump allocator/VM arena (real `mmap`+`mprotect`)
   3. `temp { }` blocks
@@ -99,7 +99,7 @@ directly in AXP inside `compiler/`, never implemented in Python first.
 | M3 | AXP-IR, Braun SSA, verifier, interpreter | Done |
 | M4 | x86_64 encoder (base + SSE2 + VEX), relocation, ELF writer | Done |
 | M5 | ISel, two-address, linear scan, frame, AXP-ABI, atomics | Done (error unions, `select`, atomics, `become`, `syscall6`, struct-by-value params, and a real SSA linear-scan register allocator; merged, CI green on `main`) |
-| M6 | Runtime + core std, vDSO, debug allocator | In progress -- checkpoints 1-16 done (see "Current status" above); `using`/the transcendental `std.math` functions/vDSO not started |
+| M6 | Runtime + core std, vDSO, debug allocator | In progress -- checkpoints 1-30 done (see "Current status" above), including all of the self-host pivot's own AXP-core work (methods, errdefer, enums, generics, arrays/slices, closures, optional pointers); `using { }`, the transcendental `std.math` functions and vDSO stay carried forward, not needed for M9 self-host (PLAN §7) |
 | M9 | Self-host (`axpc2 == axpc3`); `bootstrap/axpc0` frozen afterward | Not started -- moved up, right after M6 |
 | M7 | Core optimizer | Not started -- written in AXP inside `compiler/`, after M9 |
 | M8 | SIMD, EVEX, `.altinstructions`, `@cpu_dispatch` | Not started -- written in AXP inside `compiler/`, after M9 |
