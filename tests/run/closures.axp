@@ -1,0 +1,35 @@
+module run.closures;
+
+// M6 (self-host pivot): closures -- non-capturing function values and
+// indirect calls, PLAN §5's own AXP-core item. sema.py was already
+// fully type-checked for both (`_check_closure_non_capture` enforces
+// "no capture"; `_check_call`'s own generic `t.FunctionPtr` fallback
+// already handles calling through any value of that type); the gap
+// was entirely in lower.py/codegen.py, which had never produced or
+// consumed a function value at all.
+//
+// A named function used as a value (`add_one`, no parens) lowers to
+// an `ir.Global`, loaded via the completed `load_into`'s new case
+// (a plain `lea [rip+disp32]`, reusing the function's own `.text`
+// symbol); an anonymous function literal lowers to a real, uniquely-
+// named top-level function the exact same way. Both are called
+// indirectly (`call.indirect`, `call rax` after a push/pop-protected
+// `lea`) -- a real native-codegen bug surfaced along the way: the
+// register allocator did not know `call.indirect` clobbers caller-
+// saved registers the same way a plain `call` does, silently
+// corrupting a value left live across one (fixed in liveness.py's
+// own `_CALL_LIKE` set).
+function add_one($x: int32): int32 {
+    return $x + 1;
+}
+
+function main(): int32 {
+    let $f: function(int32): int32 = add_one;
+    let $r1 = $f(10);
+
+    let $g: function(int32): int32 = function($x: int32): int32 => $x * 2;
+    let $r2 = $g(10);
+
+    return $r1 + $r2;
+    // 11 + 20 = 31
+}

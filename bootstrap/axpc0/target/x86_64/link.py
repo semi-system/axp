@@ -629,8 +629,16 @@ def link_module(ir_module, module_path, regalloc_limit=None, naive=False):
                 target_addr = rodata_vaddr + rodata_offset[target]
             elif target.startswith("__axp_global$") and target[len("__axp_global$"):] in global_addr:
                 target_addr = global_addr[target[len("__axp_global$"):]]
+            elif target in func_offset:
+                # A function used as a value (M9 self-host checkpoint:
+                # closures/function values) -- `lea_rip` loading a
+                # function's own `.text` address, same fixup kind as
+                # any other RIP-relative reference, just resolved
+                # against the function table instead of rodata/data.
+                target_addr = text_vaddr + func_offset[target]
             else:
-                raise codegen.CodegenError("reference to undefined rodata/global label '{}'".format(target))
+                raise codegen.CodegenError(
+                    "reference to undefined rodata/global/function label '{}'".format(target))
         else:
             raise codegen.CodegenError("unknown fixup kind '{}'".format(kind))
         insn_end = text_vaddr + patch_off + 4

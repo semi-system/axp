@@ -58,6 +58,8 @@ def cases():
         ("jmp rel32(0)", _b(E.jmp_rel32(0))),
         ("je rel32(0)", _b(E.jcc_rel32("e", 0))),
         ("call rel32(0)", _b(E.call_rel32(0))),
+        ("call rax", _b(E.call_r64(R.RAX))),
+        ("call r11", _b(E.call_r64(R.R11))),
         ("ret", _b(E.ret())),
         ("push r12", _b(E.push(R.R12))),
         ("pop r12", _b(E.pop(R.R12))),

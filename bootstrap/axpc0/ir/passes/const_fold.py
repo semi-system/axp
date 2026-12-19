@@ -13,7 +13,7 @@ from bootstrap.axpc0.ir import ir
 from bootstrap.axpc0.ir import interp as _interp
 
 _NOT_FOLDABLE = {
-    "alloca", "global_addr", "load", "store", "gep", "call", "call.intrinsic", "call.err",
+    "alloca", "global_addr", "load", "store", "gep", "call", "call.indirect", "call.intrinsic", "call.err",
     "br", "cbr", "switch", "ret", "ret.err", "unreachable", "select", "musttail",
     "atomic.load", "atomic.store", "atomic.rmw.add", "atomic.rmw.sub", "atomic.cas", "fence", "syscall",
     "temp_bump", "temp_cursor_get", "temp_cursor_set", "temp_poison", "scope_enter", "scope_exit",
