@@ -261,17 +261,35 @@ class FuncCodegen:
         if op in ("scope_enter", "scope_exit"):
             return  # pure compile-time bookkeeping for ir/verify.py's ScopeBalance check; no native effect
         if op == "load":
+            # A real, previously-unexercised gap found during M9's
+            # payload-enum work (checkpoint 23): `load_into` (both
+            # tiers) only ever handles a GP value, so a float-typed
+            # `load` through an arbitrary address -- never attempted
+            # before since every prior float value came straight from
+            # a parameter/arithmetic result, never a generic memory
+            # load -- crashed. `movs_load_rbp` already takes an
+            # arbitrary base register despite its name (its only
+            # caller so far happened to always pass `R.RBP`), so no
+            # new encoder op is needed, only this dispatch split.
             w = _width(instr.ty)
             self.load_into(R.RAX, instr.operands[0])
-            self.ops.append(("load", w, R.RCX, R.RAX, 0, False))
-            self.store_from(R.RCX, instr)
+            if instr.ty in ir.FLOAT_TYPES:
+                self.ops.append(("movs_load_rbp", w, R.XMM_SCRATCH_A, R.RAX, 0))
+                self.store_float_from(R.XMM_SCRATCH_A, instr)
+            else:
+                self.ops.append(("load", w, R.RCX, R.RAX, 0, False))
+                self.store_from(R.RCX, instr)
             return
         if op == "store":
             addr, value = instr.operands
             self.load_into(R.RAX, addr)
-            self.load_into(R.RCX, value)
-            w = _width(value.ty)
-            self.ops.append(("store", w, R.RAX, 0, R.RCX))
+            if value.ty in ir.FLOAT_TYPES:
+                self.load_float_into(R.XMM_SCRATCH_A, value)
+                self.ops.append(("movs_store_rbp", _width(value.ty), R.RAX, 0, R.XMM_SCRATCH_A))
+            else:
+                self.load_into(R.RCX, value)
+                w = _width(value.ty)
+                self.ops.append(("store", w, R.RAX, 0, R.RCX))
             return
         if op == "gep":
             # ir.md §5's full "gep base, index, scale, offset" -- M9's

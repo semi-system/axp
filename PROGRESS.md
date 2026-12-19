@@ -50,8 +50,10 @@ Last updated: 2026-12-19 (self-host pivot, M6 checkpoint 22: slices merged, CI g
       implemented dynamic-offset form along the way (ir.md §5). Slices (`[]T`) stay carried forward
   22. slices (`[]T`) -- `alloc_slice<T>($n)`, `.len`, and indexing, reusing checkpoint 21's address-
       backed-local and dynamic-`gep` machinery almost unchanged
-  See the M6 checklist below for what's next (generic structs/methods, payload enums, slice parameters/
-  returns). The transcendental `std.math`
+  23. payload (tagged-union) enums -- construction and `match` field-binding, plus a real native-codegen
+      bug fix along the way (float `load`/`store` through an arbitrary address, never exercised before)
+  See the M6 checklist below for what's next (generic structs/methods, slice parameters/returns). The
+  transcendental `std.math`
   functions, vDSO and the formal benchmark are carried forward, deprioritized by the pivot above.
 - **Target:** x86_64. The arm64 track is not started; it waits for x86_64 M9.
 - **Branch:** `main` (`m5/isel-regalloc` merged `--no-ff`, CI green); this round is on `m6/runtime`.
@@ -1375,6 +1377,49 @@ checkpoint 21's own completed `gep` dynamic-indexing machinery already lives.
       bounds checking (still none at all, same carried-forward note as checkpoint 21)
 - [x] CI green on `main` for this checkpoint (merge commit `e5f3796`)
 
+### M6, checkpoint 23: payload (tagged-union) enums (self-host pivot, step 7)
+PLAN §4.4b / AXP-core, the checkpoint 19 carry-forward: construction (`Shape.Circle(5.0)`) and `match`
+with field-binding patterns (`Shape.Circle($r) => ...`) over a real tagged union. `sema.py` already
+fully type-checked both (the enum-constructor branch of `_check_call`, and `_check_pattern`'s own
+`CtorPattern` field-arity/sub-pattern checking); the gap was entirely in `lower.py`.
+- [x] Construction (`_lower_decl`): address-backed in `self.mem` exactly like a struct constructor
+      already is -- tag at offset 0 (`EnumLayout.tag_size`), payload fields at their own
+      `variant_offsets` within `payload_offset`. **`EnumVariant.tag` is never actually assigned
+      anywhere in `sema.py`** (confirmed by reading it, not assumed) -- the tag this file uses is each
+      variant's own position in `enum.variants` (declaration order, deterministic), the same positional
+      scheme both the construction side and `_collect_pattern_values` use
+- [x] `_lower_function_with_params`/`_prepare_call_for` (the by-value struct-parameter/-argument
+      expansion checkpoint 17 and M5 already have) generalized to also classify a payload enum the
+      same "small aggregate, N eightbytes" way (abi.md §2) -- it only ever needed `EnumLayout.size`/
+      `.align` in place of `StructLayout.size`/`.align`, the rest of the expansion logic is identical
+- [x] `_lower_match`/`_collect_pattern_values` generalized for a payload-enum scrutinee: resolved to
+      its own *address* (never a bare scalar, like a struct), its tag loaded from the shared offset 0
+      every variant has; a matching arm's own field-binding pattern is bound via the new
+      `_bind_payload_fields` (scoped to a plain `$name` per field -- a nested/literal sub-pattern is
+      carried forward) right before its body lowers. `is` stays scoped to integer enums (a field-
+      binding pattern has nowhere to bind *into* in a bare expression, carried forward separately)
+- [x] **A real, previously-unexercised native-codegen bug, found while passing a payload enum by
+      value, not introduced by it:** the generic `load`/`store` ops' operand handling (`codegen.py`,
+      shared by both tiers) called `load_into` unconditionally regardless of the value's type --
+      `load_into` only ever handles a GP value (`mov_imm` for a `Const`), with no float check at all,
+      so a `float64` field's own `store` during construction crashed trying to feed a raw Python
+      `float` into `mov_imm64`. Never caught before because every prior float value came straight from
+      a parameter or an arithmetic result (checkpoint 14's own scope), never a generic memory load/
+      store through an arbitrary address. Fixed by splitting `load`/`store` on the value's own type,
+      routing a float through `load_float_into`/`store_float_from` plus the *already-generic* (despite
+      its name) `movs_load_rbp`/`movs_store_rbp` ops with an arbitrary base register -- no new encoder
+      function needed, only the dispatch split
+- [x] `tests/run/payload_enum.axp` (exit 24): `Shape.Circle($r)`/`Shape.Rect($w, $h)`/`Shape.Point()`
+      constructed, passed by value to a function, and matched with field binding on two of the three
+      variants. Checked via the interpreter, both codegen tiers, and the full suite (37/37 fixtures,
+      all four `--regalloc-limit` values)
+- [ ] **Carry-forwards:** a nested or literal sub-pattern inside a field-binding `CtorPattern`
+      (`Shape.Circle(0.0)` as a pattern, or `Shape.Circle(Vec2($x, $y))`); `is` with a field-binding
+      payload pattern; `@error_of(Enum)` error-set embedding (types.md §7.3); a payload enum field of
+      struct type (rejected today with a clear `LowerError`, same restriction checkpoint 21/22 already
+      have for an array/slice element)
+- [ ] CI green on `main` for this checkpoint (not yet pushed/merged)
+
 ## Next steps
 1. ~~Push `m5/isel-regalloc`, confirm CI is green, merge to `main`.~~ Done (merge commit `b51ee92`, CI
    green on `main`).
@@ -1429,14 +1474,25 @@ checkpoint 21's own completed `gep` dynamic-indexing machinery already lives.
     CI green on `main`).
 22. ~~M6 checkpoint 22: slices (`[]T`) -- `alloc_slice<T>`, `.len`, indexing.~~ Done (merge commit
     `e5f3796`, CI green on `main`).
-23. Next, in the order decided with the project owner: generic structs/methods (checkpoint 20's own
-    carry-forward) and payload (tagged-union) enums (checkpoint 19's own carry-forward). Closures after
-    that. Slicing syntax (`arr[a..b]`) and a slice-typed parameter/return (both checkpoint 22's own
-    carry-forwards), `try` inside a `defer`/`errdefer` body (checkpoint 18's own carry-forward --
-    syntax.md §6.7 makes it an error, not diagnosed yet), auto-incrementing enum variants with no
-    explicit `= N` (checkpoint 19's own carry-forward), bounds checking on array/slice indexing
-    (checkpoint 21's own carry-forward), the transcendental `std.math` functions, vDSO `clock_gettime`,
-    and the formal `10^8`-allocation benchmark all stay carried forward until self-host lands.
+23. **Generic structs re-examined, found to need `sema.py` surgery, not just `lower.py`:** unlike
+    every checkpoint since 17, `_resolve_type_path` (`sema.py`'s own type resolver) returns the *bare*
+    generic struct for `Box<int32>`, completely ignoring the type arguments -- confirmed by reading it,
+    not assumed. Real generic structs need `sema.py` itself to build/cache a substituted concrete
+    `t.Struct` per instantiation, a materially bigger and riskier change than any self-host checkpoint
+    so far (every other one only ever needed `lower.py`, since `sema.py` had already fully type-checked
+    the feature). Payload enums were sema-complete already (confirmed the same way) and taken next
+    instead, in this order's place.
+24. ~~M6 checkpoint 23: payload (tagged-union) enums.~~ Lowering done and fixture green locally
+    (interpreter, both codegen tiers, full suite); not yet pushed/merged.
+25. Next, in the order decided with the project owner: generic structs/methods (now confirmed to need
+    `sema.py` changes, see above) and closures. Slicing syntax (`arr[a..b]`) and a slice-typed
+    parameter/return (both checkpoint 22's own carry-forwards), a nested/literal sub-pattern inside a
+    field-binding `CtorPattern` and `is` with a field-binding pattern (both checkpoint 23's own carry-
+    forwards), `try` inside a `defer`/`errdefer` body (checkpoint 18's own carry-forward -- syntax.md
+    §6.7 makes it an error, not diagnosed yet), auto-incrementing enum variants with no explicit `= N`
+    (checkpoint 19's own carry-forward), bounds checking on array/slice indexing (checkpoint 21's own
+    carry-forward), the transcendental `std.math` functions, vDSO `clock_gettime`, and the formal
+    `10^8`-allocation benchmark all stay carried forward until self-host lands.
 
 ## Environment notes
 - **Development machine:** Windows 10 IoT Enterprise LTSC 2021.
@@ -1563,6 +1619,9 @@ checkpoint 21's own completed `gep` dynamic-indexing machinery already lives.
 | 2026-12-19 | An array/slice bounds-checking op (`gep`'s dynamic form has none at all right now) is carried forward rather than added speculatively alongside indexing itself -- debug-mode bounds checks are a `std`-level policy decision (which checks run in which build mode, what a failure does) the same way `@error_of`'s error-set embedding is, not something to default-guess while just making indexing work at all | PROGRESS.md |
 | 2026-12-19 | Checkpoint 22 (slices) needed almost no new lowering machinery because `_resolve_base`/`_resolve_index` already return the identical `(addr, t.Array)` shape for both a fixed array and a slice -- the slice carry-forward from checkpoint 21 turned out to be "one extra `load` for the data pointer," not a parallel implementation, confirming the "address-backed local, like a struct" design choice generalizes cleanly | lower.py |
 | 2026-12-19 | A slice-typed function parameter/return is carried forward from checkpoint 22, not attempted alongside construction -- it needs the same "small aggregate, N eightbytes" ABI classification checkpoint 17's struct-by-value parameters already use, generalized to also recognize a slice's fixed 2-eightbyte shape, a distinct piece of work from "a slice exists as a local variable at all" | lower.py |
+| 2026-12-19 | A payload enum variant's tag (checkpoint 23) is this file's own choice -- each variant's position in `enum.variants`, declaration order -- rather than adding a new field sema.py never populates. `EnumVariant.tag` ("assigned tag index for a payload enum") exists in types.py's own docstring but is never actually set anywhere in sema.py, confirmed by reading it, not assumed; the positional scheme is used consistently on both the construction side and the `match` side, so it never needs to be compared against anything sema.py produced | types.py, lower.py |
+| 2026-12-19 | Generic structs were re-scoped behind payload enums (reordering the self-host pivot's own priority list) after discovering `sema.py`'s own `_resolve_type_path` ignores a generic struct's type arguments entirely (`Box<int32>` resolves to the bare generic `Box`) -- a materially bigger, riskier change than any checkpoint since 17, all of which only ever needed `lower.py` because `sema.py` had already fully type-checked the feature. Payload enums were confirmed sema-complete the same way (reading `_check_call`'s enum-constructor branch and `_check_pattern`'s `CtorPattern` handling) and taken first instead | sema.py, PROGRESS.md |
+| 2026-12-19 | **A real, previously-unexercised native-codegen bug found while implementing payload enums, not introduced by them:** the generic `load`/`store` ops called `load_into` unconditionally with no float check, so a `float64` field's own construction crashed feeding a raw Python `float` into the integer-only `mov_imm64`. Fixed by splitting `load`/`store` on the value's own type in `codegen.py` (shared by both tiers), reusing the *already-generic* (despite its name) `movs_load_rbp`/`movs_store_rbp` ops with an arbitrary base register -- no new encoder function needed. Never caught before because every prior float value came straight from a parameter or an arithmetic result (checkpoint 14's own scope), never a generic memory load/store through an arbitrary address | codegen.py |
 
 ## Bugs found and fixed while writing M5 (kept here as a record, not in code comments, per RULE §9)
 - **`regalloc.py`'s two register pools silently shared physical registers without the allocator knowing

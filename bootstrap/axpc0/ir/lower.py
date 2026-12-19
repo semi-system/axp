@@ -380,21 +380,28 @@ class Lower:
     def _lower_function_with_params(self, name, method, params):
         param_irtypes = []
         param_names = []
-        expansions = []  # ("scalar", name, ir_ty, axp_type) | ("struct", name, (struct, n))
+        # ("scalar", name, ir_ty, axp_type) | ("struct", name, (struct, n)) |
+        # ("enum", name, (enum, n)) -- a payload enum (checkpoint 23) is the
+        # exact same "small aggregate, N eightbytes" shape a small struct
+        # already is (abi.md §2), just classified via `EnumLayout` instead
+        # of `StructLayout`; both only ever need `.size`/`.align` here.
+        expansions = []
         for p in params:
-            if isinstance(p.type, t.Struct):
-                slayout = layout.ensure_struct_layout(p.type, None, None)
-                if slayout.size == 0 or slayout.size > 32 or slayout.size % 8 != 0:
+            if isinstance(p.type, t.Struct) or (isinstance(p.type, t.Enum) and not p.type.is_integer_enum):
+                kind = "struct" if isinstance(p.type, t.Struct) else "enum"
+                agg_layout = (layout.ensure_struct_layout(p.type, None, None) if kind == "struct"
+                              else layout.ensure_enum_layout(p.type, None, None))
+                if agg_layout.size == 0 or agg_layout.size > 32 or agg_layout.size % 8 != 0:
                     raise LowerError(
-                        "function '{}': parameter '{}' struct type '{}' is not passed by value in M5 "
+                        "function '{}': parameter '{}' type '{}' is not passed by value in M5 "
                         "(needs <=32 bytes and a multiple of 8, abi.md §2's eightbyte classification; "
                         "anything else needs the hidden-pointer ABI, not yet implemented)".format(
                             name, p.name, p.type.qualified_name))
-                n = slayout.size // 8
+                n = agg_layout.size // 8
                 for i in range(n):
                     param_irtypes.append("i64")
                     param_names.append("{}.{}".format(p.name, i))
-                expansions.append(("struct", p.name, (p.type, n)))
+                expansions.append((kind, p.name, (p.type, n)))
             else:
                 ir_ty = ir_scalar_type(p.type)
                 if ir_ty is None or ir_ty == "void":
@@ -432,8 +439,8 @@ class Lower:
 
         flat_i = 0
         for expansion in expansions:
-            if expansion[0] == "struct":
-                _kind, p_name, (struct, n) = expansion
+            if expansion[0] in ("struct", "enum"):
+                kind, p_name, (agg_ty, n) = expansion
                 flat_params = []
                 for _ in range(n):
                     param = ir.BlockParam("i64", param_names[flat_i])
@@ -441,12 +448,13 @@ class Lower:
                     param.block = entry
                     flat_params.append(param)
                     flat_i += 1
-                slayout = layout.ensure_struct_layout(struct, None, None)
-                addr = b.alloca(slayout.size, slayout.align)
+                agg_layout = (layout.ensure_struct_layout(agg_ty, None, None) if kind == "struct"
+                              else layout.ensure_enum_layout(agg_ty, None, None))
+                addr = b.alloca(agg_layout.size, agg_layout.align)
                 for i, param in enumerate(flat_params):
                     eightbyte_addr = b.emit("gep", "ptr", [addr], {"offset": i * 8})
                     b.emit("store", None, [eightbyte_addr, param], {"align": 8})
-                fl.mem[p_name] = (addr, struct)
+                fl.mem[p_name] = (addr, agg_ty)
             else:
                 _kind, p_name, ir_ty, p_type = expansion
                 param = ir.BlockParam(ir_ty, param_names[flat_i])
@@ -740,15 +748,23 @@ class FnLower:
         for arg, param in zip(call_expr.args, method.params):
             if arg.name is not None:
                 raise LowerError("named call arguments are not lowered in M5")
-            if isinstance(param.type, t.Struct):
-                struct_addr, kind = self._resolve_base(arg.value)
-                if not isinstance(kind, t.Struct) or kind.qualified_name != param.type.qualified_name:
+            if isinstance(param.type, t.Struct) or (isinstance(param.type, t.Enum) and
+                                                      not param.type.is_integer_enum):
+                # A payload enum argument (checkpoint 23) is expanded
+                # exactly like a struct one -- the same "small
+                # aggregate, N eightbytes" shape, just via
+                # `EnumLayout` instead of `StructLayout`.
+                agg_addr, kind = self._resolve_base(arg.value)
+                same_kind = (isinstance(kind, type(param.type))
+                             and getattr(kind, "qualified_name", None) == param.type.qualified_name)
+                if not same_kind:
                     raise LowerError(
-                        "'{}': the argument for struct parameter '{}' must be a struct lvalue of "
+                        "'{}': the argument for parameter '{}' must be a struct/enum lvalue of "
                         "exactly that type in M5".format(label, param.name))
-                slayout = layout.ensure_struct_layout(kind, None, None)
-                for i in range(slayout.size // 8):
-                    eightbyte_addr = self.b.emit("gep", "ptr", [struct_addr], {"offset": i * 8})
+                agg_layout = (layout.ensure_struct_layout(kind, None, None) if isinstance(kind, t.Struct)
+                              else layout.ensure_enum_layout(kind, None, None))
+                for i in range(agg_layout.size // 8):
+                    eightbyte_addr = self.b.emit("gep", "ptr", [agg_addr], {"offset": i * 8})
                     args.append(self.b.emit("load", "i64", [eightbyte_addr], {"align": 8}))
             else:
                 ir_ty = ir_scalar_type(param.type)
@@ -861,6 +877,47 @@ class FnLower:
                              layout.ensure_struct_layout(struct, None, None).align)
             self._store_struct_ctor(addr, struct, value_expr)
             self.mem[name] = (addr, struct)
+            return
+
+        if (isinstance(value_expr, ast.CallExpr) and isinstance(value_expr.callee, ast.PathExpr)
+                and len(value_expr.callee.segments) == 2
+                and value_expr.callee.segments[0] in self.program.enums):
+            # `EnumName.Variant(args)` (checkpoint 23, payload enums):
+            # address-backed in `self.mem` exactly like a struct
+            # constructor just above -- the tag goes at offset 0
+            # (every variant's own fixed position, `layout.py`'s own
+            # `EnumLayout.tag_size`), the payload fields at their own
+            # `variant_offsets` within `payload_offset`. The tag value
+            # itself is this variant's position in `enum.variants`
+            # (declaration order) -- `EnumVariant.tag` is never
+            # actually assigned anywhere in `sema.py`, confirmed by
+            # reading it, not assumed; `_collect_pattern_values` uses
+            # this exact same positional scheme on the `match` side.
+            enum = self.program.enums[value_expr.callee.segments[0]]
+            variant_name = value_expr.callee.segments[1]
+            variant = enum.variant(variant_name)
+            if variant is None:
+                raise LowerError("'{}' has no variant '{}'".format(enum.qualified_name, variant_name))
+            if enum.is_integer_enum:
+                raise LowerError(
+                    "'{}.{}(...)' -- an integer enum's variant is a bare value ('{}.{}'), never "
+                    "constructed with a call".format(enum.qualified_name, variant_name,
+                                                       enum.qualified_name, variant_name))
+            elayout = layout.ensure_enum_layout(enum, None, None)
+            tag_ir = ir_scalar_type(elayout.tag_type)
+            tag_index = next(i for i, v in enumerate(enum.variants) if v.name == variant_name)
+            addr = b.alloca(elayout.size, elayout.align)
+            b.emit("store", None, [addr, ir.Const(tag_ir, tag_index)], {"align": elayout.tag_size})
+            voffsets = elayout.variant_offsets[variant_name]
+            for arg, field in zip(value_expr.args, variant.fields):
+                field_kind = self.field_kind(field.type)
+                if isinstance(field_kind, t.Struct):
+                    raise LowerError("a payload enum field of struct type is not lowered in M9")
+                foff = elayout.payload_offset + voffsets[field.name]
+                faddr = b.emit("gep", "ptr", [addr], {"offset": foff})
+                val = self.lower_expr(arg.value, field_kind)
+                b.emit("store", None, [faddr, val], {"align": _align_of_ir(field_kind)})
+            self.mem[name] = (addr, enum)
             return
 
         if isinstance(value_expr, ast.ArrayLit):
@@ -1332,31 +1389,44 @@ class FnLower:
             return None
         return None
 
-    def _collect_pattern_values(self, pattern):
-        """The set of tag values `pattern` matches, or `None` for a
+    def _collect_pattern_values(self, pattern, enum):
+        """The set of *tag* values `pattern` matches, or `None` for a
         `WildcardPattern`/`BindPattern` (matches every remaining value,
-        unconditionally). Field-binding `Enum.Variant($x, ...)` patterns
-        and anything over a non-enum scrutinee (`LiteralPattern`,
-        `RangePattern`) are carried forward -- see `_lower_match`."""
+        unconditionally). For an integer enum the tag *is* the
+        variant's own assigned value; for a payload enum (checkpoint
+        23) there is no `EnumVariant.tag` ever assigned anywhere in
+        `sema.py` (confirmed by reading it, not assumed), so the tag is
+        this file's own choice -- each variant's position in
+        `enum.variants` (`sema.py` builds that list in declaration
+        order, so this is deterministic the same way `sorted()`
+        elsewhere in this file is). A field-binding pattern
+        (`Variant($x, ...)`) only ever matches that one variant, same
+        as a payload-free one -- `_lower_match` itself does the actual
+        binding once the arm is known to have matched. `LiteralPattern`/
+        `RangePattern` over a non-enum scrutinee are carried forward."""
         if isinstance(pattern, (ast.WildcardPattern, ast.BindPattern)):
             return None
         if isinstance(pattern, ast.CtorPattern):
             _enum, variant = self._resolve_enum_pattern_value(pattern)
-            if pattern.args:
-                raise LowerError(
-                    "'{}(...)' -- a match pattern that binds a payload variant's fields is not lowered "
-                    "in M9 (only a payload-free 'Enum.Variant' over an integer enum is)".format(
-                        pattern.path[-1]))
-            if variant.value is None:
-                raise LowerError(
-                    "enum variant '{}' has no assigned value (auto-increment variants without an "
-                    "explicit '= N' are not assigned a value in sema.py yet) -- not lowered in "
-                    "M9".format(pattern.path[-1]))
-            return [variant.value]
+            if enum.is_integer_enum:
+                if pattern.args:
+                    raise LowerError(
+                        "'{}(...)' -- a match pattern that binds fields over an *integer* enum is not "
+                        "lowered in M9 (it has none)".format(pattern.path[-1]))
+                if variant.value is None:
+                    raise LowerError(
+                        "enum variant '{}' has no assigned value (auto-increment variants without an "
+                        "explicit '= N' are not assigned a value in sema.py yet) -- not lowered in "
+                        "M9".format(pattern.path[-1]))
+                return [variant.value]
+            if pattern.args and len(pattern.args) != len(variant.fields):
+                raise LowerError("'{}' has {} field(s), pattern gives {}".format(
+                    variant.name, len(variant.fields), len(pattern.args)))
+            return [next(i for i, v in enumerate(enum.variants) if v.name == variant.name)]
         if isinstance(pattern, ast.OrPattern):
             values = []
             for alt in pattern.alternatives:
-                sub = self._collect_pattern_values(alt)
+                sub = self._collect_pattern_values(alt, enum)
                 if sub is None:
                     return None
                 values.extend(sub)
@@ -1364,21 +1434,54 @@ class FnLower:
         raise LowerError("this match-arm pattern shape ('{}') is not lowered over an enum scrutinee "
                           "in M9".format(type(pattern).__name__))
 
+    def _bind_payload_fields(self, pattern, enum, scrut_addr):
+        """`Enum.Variant($x, $y)` (checkpoint 23): once an arm's guard
+        has already proven the scrutinee's tag matches this exact
+        variant, loads each payload field from `scrut_addr` (the
+        scrutinee's own address -- a payload enum is always address-
+        backed, like a struct local, never a bare scalar) and binds it
+        to the pattern's own `$name`, exactly like an ordinary
+        parameter binding (`b.declare_var`/`write_var`). Scoped to a
+        plain `$name` sub-pattern in each position -- a nested or
+        literal sub-pattern is carried forward."""
+        _e, variant = self._resolve_enum_pattern_value(pattern)
+        elayout = layout.ensure_enum_layout(enum, None, None)
+        voffsets = elayout.variant_offsets[variant.name]
+        for arg_pattern, field in zip(pattern.args, variant.fields):
+            if not isinstance(arg_pattern, ast.BindPattern):
+                raise LowerError("only a plain '$name' binds a payload field in M9 (a nested or "
+                                  "literal sub-pattern is not lowered yet)")
+            field_kind = self.field_kind(field.type)
+            if isinstance(field_kind, t.Struct):
+                raise LowerError("a payload enum field of struct type is not lowered in M9")
+            foff = elayout.payload_offset + voffsets[field.name]
+            faddr = self.b.emit("gep", "ptr", [scrut_addr], {"offset": foff})
+            val = self.b.emit("load", field_kind, [faddr], {"align": _align_of_ir(field_kind)})
+            self.b.declare_var(arg_pattern.name, field_kind)
+            self.b.write_var(arg_pattern.name, self.b.current, val)
+
     def _lower_match(self, expr, expected):
         """`match $scrutinee { Enum.A => ..., Enum.B | Enum.C => ..., $x
-        => ..., else => ... }` (M9 self-host checkpoint), scoped to an
-        integer-enum scrutinee only: every arm's pattern is lowered to
-        an `icmp.eq`-chain test against the scrutinee's own integer
-        value, exactly like a hand-written `if`/`else if` chain over
-        the enum's `repr_type` would be -- `sema.py`'s own exhaustiveness
-        check (`_check_match`) already guarantees every variant is
-        covered when there is no 'else' arm, so the trailing fallthrough
-        after the last arm is provably dead code in any program this
-        file ever sees, not just assumed to be: it ends in `unreachable`,
-        never a silent wrong answer. A value-producing match (`expected`
-        is not `None`) requires every arm to actually produce one --
-        a `Block`-bodied arm must terminate itself (`return`/`break`/
-        `continue`), the same rule `catch { }` already enforces."""
+        => ..., else => ... }` (M9 self-host checkpoint): every arm's
+        pattern is lowered to an `icmp.eq`-chain test against the
+        scrutinee's own tag, exactly like a hand-written `if`/`else if`
+        chain would be -- `sema.py`'s own exhaustiveness check
+        (`_check_match`) already guarantees every variant is covered
+        when there is no 'else' arm, so the trailing fallthrough after
+        the last arm is provably dead code in any program this file
+        ever sees, not just assumed to be: it ends in `unreachable`,
+        never a silent wrong answer. A value-producing match
+        (`expected` is not `None`) requires every arm to actually
+        produce one -- a `Block`-bodied arm must terminate itself
+        (`return`/`break`/`continue`), the same rule `catch { }`
+        already enforces. Checkpoint 23 adds the payload-enum case:
+        the scrutinee is then resolved to its own *address* (a payload
+        enum is address-backed, like a struct local, never a bare
+        scalar), its tag loaded from the fixed offset 0 every variant
+        shares, and a matching arm's own field-binding pattern (if any)
+        bound via `_bind_payload_fields` before its body lowers --
+        plain-integer (non-enum) scrutinees stay carried forward, same
+        as before."""
         b = self.b
         enum = None
         for arm in expr.arms:
@@ -1387,14 +1490,21 @@ class FnLower:
                 if found is not None:
                     enum = found[0]
                     break
-        if enum is None or not enum.is_integer_enum:
+        if enum is None:
             raise LowerError(
-                "'match' is only lowered over an integer-enum scrutinee in M9 (self-host checkpoint) "
-                "-- every match needs at least one 'Enum.Variant' pattern to resolve the scrutinee's "
-                "type without a general type-of-expression pass; payload enums and plain-integer "
-                "scrutinees are carried forward")
-        tag_ir = ir_scalar_type(enum.repr_type)
-        scrut = self.lower_expr(expr.scrutinee, tag_ir)
+                "'match' is only lowered over an enum scrutinee in M9 (self-host checkpoint) -- "
+                "every match needs at least one 'Enum.Variant' pattern to resolve the scrutinee's "
+                "type without a general type-of-expression pass; a plain-integer scrutinee is "
+                "carried forward")
+        scrut_addr = None
+        if enum.is_integer_enum:
+            tag_ir = ir_scalar_type(enum.repr_type)
+            scrut_tag = self.lower_expr(expr.scrutinee, tag_ir)
+        else:
+            elayout = layout.ensure_enum_layout(enum, None, None)
+            tag_ir = ir_scalar_type(elayout.tag_type)
+            scrut_addr, _kind = self._resolve_base(expr.scrutinee)
+            scrut_tag = b.emit("load", tag_ir, [scrut_addr], {"align": elayout.tag_size})
 
         merge = b.new_block("match.merge")
         produces_value = expected is not None
@@ -1426,7 +1536,7 @@ class FnLower:
             if arm.is_else:
                 lower_arm_body(arm)
                 return
-            values = self._collect_pattern_values(arm.pattern)
+            values = self._collect_pattern_values(arm.pattern, enum)
             if values is None:
                 lower_arm_body(arm)
                 return
@@ -1434,12 +1544,14 @@ class FnLower:
             next_blk = b.new_block("match.next")
             cond = None
             for v in values:
-                eq = b.emit("icmp.eq", "i8", [scrut, ir.Const(tag_ir, v)])
+                eq = b.emit("icmp.eq", "i8", [scrut_tag, ir.Const(tag_ir, v)])
                 cond = eq if cond is None else b.emit("or", "i8", [cond, eq])
             b.cbr(cond, arm_blk, [], next_blk, [])
             b.seal_block(arm_blk)
             b.seal_block(next_blk)
             b.set_block(arm_blk)
+            if not enum.is_integer_enum and isinstance(arm.pattern, ast.CtorPattern) and arm.pattern.args:
+                self._bind_payload_fields(arm.pattern, enum, scrut_addr)
             lower_arm_body(arm)
             b.set_block(next_blk)
             chain(i + 1)
@@ -1455,12 +1567,17 @@ class FnLower:
     def _lower_is(self, expr):
         """`$scrutinee is Enum.Variant` / `... is Enum.A | Enum.B`
         (M9 self-host checkpoint) -> `bool`, the same `icmp.eq`-chain
-        `_lower_match` builds for one conditional arm, standalone."""
+        `_lower_match` builds for one conditional arm, standalone.
+        Scoped to an integer-enum pattern still -- `is` with a
+        field-binding payload pattern (`$x is Shape.Circle($r)`) needs
+        the same address-backed tag-load `_lower_match` now has, plus
+        somewhere for `$r` to actually bind to (an `is` expression has
+        no body of its own to bind into), carried forward separately."""
         found = self._resolve_enum_pattern_value(expr.pattern)
         if found is None or not found[0].is_integer_enum:
             raise LowerError("'is' is only lowered over an integer-enum pattern in M9")
         enum = found[0]
-        values = self._collect_pattern_values(expr.pattern)
+        values = self._collect_pattern_values(expr.pattern, enum)
         if values is None:
             raise LowerError(
                 "'is' with a wildcard/bind pattern is trivially always true and not lowered in M9 "

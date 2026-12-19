@@ -1,0 +1,45 @@
+module run.payload_enum;
+
+// M6 (self-host pivot): payload (tagged-union) enums -- construction
+// and `match` with field-binding patterns (checkpoint 19's own
+// carry-forward). Address-backed in `self.mem` exactly like a struct
+// local already is: the tag at offset 0, the payload fields at their
+// own `variant_offsets` within `payload_offset` (layout.py's own
+// `EnumLayout`, unchanged). `EnumVariant.tag` is never actually
+// assigned anywhere in `sema.py` (confirmed by reading it) -- the tag
+// value this file uses is each variant's own position in
+// `enum.variants` (declaration order), on both the construction side
+// and the `match` side.
+//
+// Passing a payload enum by value (the `area` parameter below) also
+// surfaced a real, previously-unexercised native-codegen bug: the
+// generic `load`/`store` ops' float dispatch only ever handled a
+// value already in its own dedicated float slot, never a float
+// loaded through an arbitrary address -- fixed in codegen.py by
+// splitting `load`/`store` on the value's own type, reusing the
+// existing `movs_load_rbp`/`movs_store_rbp` ops (which already take
+// an arbitrary base register despite their name).
+enum Shape {
+    Circle($r: float64),
+    Rect($w: float64, $h: float64),
+    Point,
+}
+
+function area($s: Shape): float64 {
+    return match $s {
+        Shape.Circle($r) => $r * $r * 3.0,
+        Shape.Rect($w, $h) => $w * $h,
+        Shape.Point() => 0.0,
+    };
+}
+
+function main(): int32 {
+    let $c = Shape.Circle(2.0);
+    let $r = Shape.Rect(3.0, 4.0);
+    let $p = Shape.Point();
+    let $ac = area($c);
+    let $ar = area($r);
+    let $ap = area($p);
+    return (($ac + $ar + $ap) as int32);
+    // Circle: 2*2*3=12; Rect: 3*4=12; Point: 0; total = 24
+}
